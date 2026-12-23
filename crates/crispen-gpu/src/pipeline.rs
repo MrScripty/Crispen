@@ -218,6 +218,11 @@ impl GpuGradingPipeline {
         });
         if output.width != source.width || output.height != source.height {
             *output = GpuImageHandle::create_output(&self.device, source.width, source.height);
+            // Invalidate dimension-dependent staging buffers.
+            self.scope_buffers = None;
+            self.readback = None;
+            self.async_readback = None;
+            self.image_readback_staging = None;
         }
 
         let cfg = self.scope_config;
@@ -485,6 +490,9 @@ impl GpuGradingPipeline {
         });
         if output.width != source.width || output.height != source.height {
             *output = GpuImageHandle::create_output(&self.device, source.width, source.height);
+            // Invalidate dimension-dependent staging buffers.
+            self.async_readback = None;
+            self.scope_buffers = None;
         }
 
         let cfg = self.scope_config;

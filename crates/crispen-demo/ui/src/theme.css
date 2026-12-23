@@ -1,18 +1,18 @@
 /*
  * Crispen color theme
  *
- * Copied from Pantograph (src/styles.css) and extended with
+ * Dark grey theme based on Pantograph (src/styles.css), extended with
  * Crispen-specific semantic tokens.  Every color in the UI should
  * reference one of these variables — no hardcoded hex values.
  */
 
 :root {
-  /* ── Pantograph base variables ─────────────────────────────── */
+  /* ── Base variables ──────────────────────────────────────────── */
   --color-bg-inner: #0a0a0a;
   --color-bg-outer: #262626;
   --color-grid: rgba(255, 255, 255, 0.05);
   --color-ruler: #404040;
-  --color-accent: #3b82f6;
+  --color-accent: #888;
 
   /* ── Backgrounds ───────────────────────────────────────────── */
   --color-bg-surface: #252525;
@@ -48,9 +48,9 @@
   --color-canvas-identity: rgba(255, 255, 255, 0.2);
 
   /* ── Accent / interactive ──────────────────────────────────── */
-  --color-accent-15: rgba(59, 130, 246, 0.15);
-  --color-accent-30: rgba(59, 130, 246, 0.3);
-  --color-accent-50: rgba(59, 130, 246, 0.5);
+  --color-accent-15: rgba(136, 136, 136, 0.15);
+  --color-accent-30: rgba(136, 136, 136, 0.3);
+  --color-accent-50: rgba(136, 136, 136, 0.5);
 
   /* ── Scope / channel colors (color science, not decorative) ── */
   --color-channel-r: #ff4444;

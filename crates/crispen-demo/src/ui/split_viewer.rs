@@ -7,7 +7,7 @@ use crispen_bevy::resources::ImageState;
 
 use super::theme;
 use super::toolbar::ToolbarState;
-use super::viewer;
+use super::viewer::{self, linear_to_srgb_u8};
 use super::viewer_nav::{PICKABLE_IGNORE, ViewerFrame, ViewerImageWrapper};
 
 /// Handle to the source-image texture used by the split viewer.
@@ -41,8 +41,8 @@ pub fn setup_source_image(mut commands: Commands, mut images: ResMut<Assets<Imag
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // 16 bytes for Rgba32Float
-        TextureFormat::Rgba32Float,
+        &[0, 0, 0, 255], // opaque black, Rgba8UnormSrgb
+        TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     let handle = images.add(placeholder);
@@ -249,21 +249,31 @@ pub fn update_source_texture(
         height: source.height,
         depth_or_array_layers: 1,
     };
-    let bytes = bytemuck::cast_slice(source.pixels.as_slice()).to_vec();
+
+    // Convert linear f32 RGBA to sRGB u8, matching the graded viewer path.
+    let pixel_count = source.pixels.len();
+    let mut srgb_bytes = vec![0u8; pixel_count * 4];
+    for (i, px) in source.pixels.iter().enumerate() {
+        let di = i * 4;
+        srgb_bytes[di] = linear_to_srgb_u8(px[0]);
+        srgb_bytes[di + 1] = linear_to_srgb_u8(px[1]);
+        srgb_bytes[di + 2] = linear_to_srgb_u8(px[2]);
+        srgb_bytes[di + 3] = (px[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    }
 
     if let Some(existing) = images.get_mut(&source_image.handle) {
         if existing.texture_descriptor.size != new_size
-            || existing.texture_descriptor.format != TextureFormat::Rgba32Float
+            || existing.texture_descriptor.format != TextureFormat::Rgba8UnormSrgb
         {
             *existing = Image::new(
                 new_size,
                 TextureDimension::D2,
-                bytes,
-                TextureFormat::Rgba32Float,
+                srgb_bytes,
+                TextureFormat::Rgba8UnormSrgb,
                 RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
             );
         } else {
-            existing.data = Some(bytes);
+            existing.data = Some(srgb_bytes);
         }
     }
 }

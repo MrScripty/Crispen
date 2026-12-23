@@ -89,7 +89,7 @@ fn f16_to_f32(lo: u8, hi: u8) -> f32 {
 
 /// Convert a single linear-light channel value to an sRGB-encoded `u8`.
 #[inline]
-fn linear_to_srgb_u8(v: f32) -> u8 {
+pub(super) fn linear_to_srgb_u8(v: f32) -> u8 {
     let c = v.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 {
         12.92 * c
