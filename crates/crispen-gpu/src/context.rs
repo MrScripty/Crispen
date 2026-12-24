@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// A device shared by renderers and, optionally, a user interface.
 #[derive(Clone)]
@@ -32,20 +32,25 @@ pub enum GpuError {
 }
 
 impl Context {
-    /// The way into the graphics drivers, set up by wgpu's environment variables.
+    /// The program's one way into the graphics drivers, set up by wgpu's
+    /// environment variables the first time and then kept until the program ends.
     ///
-    /// Unlike wgpu's own default, debug builds do not name objects in the driver
-    /// unless `WGPU_DEBUG=1` asks for it: several Vulkan loaders look the device
-    /// up for that without a lock, and crash when another thread opens or closes
-    /// a device at the same moment.
+    /// Drivers and their loader share data between instances, and tests have
+    /// crashed inside them while several threads opened and closed their own.
+    /// For the same reason debug builds do not name objects in the driver, as
+    /// wgpu would by default, unless `WGPU_DEBUG=1` asks for it.
     pub fn instance() -> wgpu::Instance {
-        let mut flags = wgpu::InstanceFlags::default();
-        flags.remove(wgpu::InstanceFlags::DEBUG);
-        let descriptor = wgpu::InstanceDescriptor {
-            flags,
-            ..Default::default()
+        static SHARED: OnceLock<wgpu::Instance> = OnceLock::new();
+        let open = || {
+            let mut flags = wgpu::InstanceFlags::default();
+            flags.remove(wgpu::InstanceFlags::DEBUG);
+            let descriptor = wgpu::InstanceDescriptor {
+                flags,
+                ..Default::default()
+            };
+            wgpu::Instance::new(&descriptor.with_env())
         };
-        wgpu::Instance::new(&descriptor.with_env())
+        SHARED.get_or_init(open).clone()
     }
 
     /// Open the fastest GPU without a window.
@@ -59,6 +64,9 @@ impl Context {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, GpuError> {
+        // One device at a time, see `instance`.
+        static OPENING: Mutex<()> = Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -73,6 +81,7 @@ impl Context {
                 required_limits: adapter.limits(),
                 ..Default::default()
             }))?;
+        drop(opening);
         tracing::info!(adapter = %adapter.get_info().name, "opened GPU");
         let pipelines = Arc::new(crate::renderer::Pipelines::new(&device));
         Ok(Self {
