@@ -14,6 +14,7 @@ pub mod icc;
 mod media;
 mod mov;
 mod nvenc;
+mod raster;
 mod sound;
 mod split;
 mod still;

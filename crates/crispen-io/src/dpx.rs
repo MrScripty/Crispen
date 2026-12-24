@@ -2,6 +2,7 @@
 //! RGB and RGBA at 8, 10, 12 and 16 bits.
 
 use crispen_core::color::ColorSpace;
+use rayon::prelude::*;
 
 use crate::{Picture, PixelBuffer};
 
@@ -155,12 +156,15 @@ pub fn encode(width: u32, height: u32, pixels: &[[u16; 4]], space: ColorSpace) -
     put(808, &(HEADER as u32).to_be_bytes());
     put(812, &0u32.to_be_bytes());
     put(816, &0u32.to_be_bytes());
-    b.reserve(pixels.len() * 4);
-    for p in pixels {
-        let q = |v: u16| (v as u32 * 1023 + 32767) / 65535;
-        let word = q(p[0]) << 22 | q(p[1]) << 12 | q(p[2]) << 2;
-        b.extend(word.to_be_bytes());
-    }
+    b.resize(size, 0);
+    const PART: usize = 1 << 14;
+    let words = b[HEADER..].as_chunks_mut::<4>().0.par_chunks_mut(PART);
+    words.zip(pixels.par_chunks(PART)).for_each(|(to, from)| {
+        for (to, p) in to.iter_mut().zip(from) {
+            let q = |v: u16| (v as u32 * 1023 + 32767) / 65535;
+            *to = (q(p[0]) << 22 | q(p[1]) << 12 | q(p[2]) << 2).to_be_bytes();
+        }
+    });
     b
 }
 

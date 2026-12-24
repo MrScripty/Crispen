@@ -1210,3 +1210,74 @@ fn objects_of_a_render_are_picked_in_the_viewer() {
         .unwrap();
     d.shot("09-render-graded");
 }
+
+#[test]
+fn a_film_is_split_at_its_cuts_and_exported_for_hdr10() {
+    let Some(mut d) = Desk::new("cuts") else {
+        return;
+    };
+    // After 5 frames everything is upside down.
+    let files: Vec<_> = (1..=10)
+        .map(|i| {
+            let (w, h, mut px) = scene(0.0);
+            if i > 5 {
+                px.reverse();
+            }
+            let path = d.dir.join(format!("film.{i:04}.exr"));
+            let px = PixelBuffer::F32(px);
+            save(
+                &path,
+                StillFormat::Exr16,
+                w,
+                h,
+                &px,
+                ColorSpace::LINEAR_SRGB,
+            )
+            .unwrap();
+            path
+        })
+        .collect();
+    d.import(&files);
+    {
+        let mut s = lock(&d.session);
+        s.edit(None, |p| {
+            p.color.output.space = "rec2100-pq".parse().unwrap();
+            Ok::<_, crispen::Error>(())
+        })
+        .unwrap();
+    }
+    d.shell.app.left_tab = 3;
+    d.settle();
+    // "Split at every cut" is the last entry.
+    d.input.mouse = [55.0, 570.0];
+    d.frame();
+    d.button(1, true);
+    d.button(1, false);
+    d.shot("42-clip-menu");
+    d.click(120.0, 708.0);
+    (0..12).for_each(|_| d.frame());
+    d.shot("43-split");
+    let ranges: Vec<_> = {
+        let s = lock(&d.session);
+        s.project().clips.iter().map(|c| c.range).collect()
+    };
+    assert_eq!(ranges, [Some([0, 4]), Some([5, 9])]);
+
+    if !crispen::io::ffmpeg_available() {
+        return;
+    }
+    d.click(17.0, 267.0);
+    let out = d.dir.join("out.mov");
+    let s = d.session.clone();
+    d.shell
+        .app
+        .use_files(&mut lock(&s), Ask::ExportClip, std::slice::from_ref(&out))
+        .unwrap();
+    let job = lock(&s).exports()[0].clone();
+    while job.status().state == crispen::JobState::Running {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(job.status().state, crispen::JobState::Done);
+    assert!(job.status().light.unwrap().max_cll > 100);
+    d.shot("44-hdr10");
+}
