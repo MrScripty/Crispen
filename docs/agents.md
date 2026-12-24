@@ -45,6 +45,17 @@ crispen-rpc call get_exports
   background; `get_object` reports on it. View `highlight` to check.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. Smooth skin with `midtone_detail` below 0; keep it subtle.
+- A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
+  `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.
+  `get_scene` lists its objects, `pick_object` tells what is at a place, and
+  `set_scene` moves the camera (`orbit`, `look_at`, `camera`) and sets the light.
+  `grade_object` adds a node for one object in the picture. To grade its textures
+  instead, pass `"scope": {"textures": ID}` to `adjust_node` and the other node
+  methods; `export_textures` writes them to files.
+- OpenEXR renders with Cryptomattes work alike: `pick_object` returns `layers`, and
+  `grade_object` takes a `layer`.
+- A host program can offer its own live picture. Its clips have paths such as
+  `live:NAME` and objects that are found and graded like those of a render.
 - `find_depth` works out how near everything in a clip is; `get_depth` reports on
   it. After that `depth` in `adjust_node` limits a node to a range of distances
   (`low` 0 and `high` 0.4 is the background) and `relight` adds a light.

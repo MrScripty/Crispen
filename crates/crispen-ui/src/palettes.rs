@@ -1512,8 +1512,16 @@ impl App {
         };
         ui.note(r.take_top(24.0), &text, Align::Left);
         let row = r.take_top(24.0);
-        if ui.button(row.column(0, 4, 6.0), "Choose…") {
+        if ui.button(row.column(0, 5, 6.0), "Choose…") {
             self.ask(Ask::Matte, String::new());
+        }
+        let picking = self.viewer.picker == Picker::Rendered;
+        if ui.toggle(row.column(1, 5, 6.0), "Pick object", picking) {
+            self.viewer.picker = if picking {
+                Picker::None
+            } else {
+                Picker::Rendered
+            };
         }
         if m.path.is_empty() {
             return;
@@ -1527,14 +1535,14 @@ impl App {
         ];
         let now = channels.iter().position(|c| c.1 == m.channel).unwrap_or(0);
         let names = || channels.map(|c| c.0.to_owned()).to_vec();
-        let menu = row.column(1, 4, 6.0);
+        let menu = row.column(2, 5, 6.0);
         if let Some(i) = ui.dropdown(menu, "matte channel", channels[now].0, names, Some(now)) {
             m.channel = channels[i].1;
         }
-        if ui.toggle(row.column(2, 4, 6.0), "Invert", m.invert) {
+        if ui.toggle(row.column(3, 5, 6.0), "Invert", m.invert) {
             m.invert ^= true;
         }
-        if ui.button(row.column(3, 4, 6.0), "Remove") {
+        if ui.button(row.column(4, 5, 6.0), "Remove") {
             *m = ExternalMatte::default();
             return;
         }

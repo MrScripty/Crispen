@@ -20,6 +20,7 @@ mod analysis;
 mod conform;
 mod engine;
 mod export;
+mod live;
 mod masks;
 #[cfg(feature = "objects")]
 mod objects;
@@ -49,6 +50,7 @@ pub use crispen_scene as scene3d;
 pub use crispen_segment as segment;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
 pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState};
+pub use live::{LiveColor, LiveObjects, LivePicture};
 pub use masks::MaskLibrary;
 #[cfg(feature = "objects")]
 pub use objects::{ObjectJob, ObjectStatus, Search};

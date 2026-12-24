@@ -828,6 +828,7 @@ dependencies = [
  "crispen-ofx",
  "crispen-scene",
  "crispen-segment",
+ "exr",
  "rayon",
  "serde",
  "serde_json",

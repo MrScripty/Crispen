@@ -98,7 +98,7 @@ pub struct State {
     active: Option<Id>,
     grab: [f32; 2],
     last_mouse: [f32; 2],
-    moved: bool,
+    pub(crate) moved: bool,
     /// Names the present mouse press, so edits made during it can be merged.
     pub press: u64,
     last_click: Option<(Id, f64)>,

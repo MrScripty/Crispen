@@ -891,7 +891,7 @@ impl SceneRenderer {
                 if p.shapes.is_empty() {
                     continue;
                 }
-                let weights = &pose.shapes[o.id as usize];
+                let weights = &pose.shapes[o.node];
                 let known = self.moving.get(&(i, j));
                 if known.is_some_and(|(_, w)| w == weights) {
                     continue;

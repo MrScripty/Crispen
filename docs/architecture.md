@@ -3,7 +3,7 @@
 ```
 crispen-ui ──► crispen-rpc ──► crispen ──► crispen-gpu ─┐
  (window)       (HTTP, MCP)    (Session) ─► crispen-io ─┼─► crispen-core
-                                        └► ocio, oiio, ofx, segment
+                                        └► ocio, oiio, ofx, scene, segment
 ```
 
 `Session` is the only place that changes a project. The API and the application
@@ -86,6 +86,26 @@ the picture too. It belongs to the media file, since it says nothing about a
 grade. Relighting takes the lean of each surface from it. Where depth jumps, one
 thing ends in front of another and there is no surface to light, so jumps count as
 flat.
+
+A 3D scene is a clip whose frames are drawn instead of decoded. `crispen-scene`
+draws them with four samples a pixel, in linear Rec.709 and half float, into a
+texture that enters the plan like any other source. Next to the color, each sample
+keeps the number of the object it shows. An object's matte counts those samples, so
+it fits the picture's smooth edges exactly; it is requested like a matte from a
+file, with the scene as the file and the object as the layer. `Scope::Textures`
+holds an object's texture grade: the engine runs each of its color maps through the
+ordinary renderer, from sRGB to linear light and without tone mapping, and the scene
+is drawn with the result. Drawn frames are cached by everything that decides what
+they look like. Color textures are decoded from sRGB by our own table, because
+graphics cards only do it to within 0.3 percent.
+
+Light follows the glTF specification's metallic-roughness model. Tests hold it to a
+"white furnace": in even light all around, a white surface must not be brighter or
+darker than its surroundings.
+
+A host's own picture enters at the same place (`live.rs`): a path that starts with
+`live:` stands for the latest one, and object mattes are counted from the numbers
+that came with it.
 
 An OpenFX node hands the picture to its plug-in through `EffectHost`, a trait
 the renderers know nothing more about. On the GPU this costs a copy to the CPU

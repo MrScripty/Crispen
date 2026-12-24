@@ -22,6 +22,9 @@ use crate::thumbs::{Subject, Thumbs};
 use crate::ui::{Cursor, Input, Key, State, Ui, id, number};
 use crate::viewer::{Picker, Viewer};
 
+/// The tab on the left that only 3D scenes have.
+const SCENE_TAB: usize = 4;
+
 /// When the next frame is needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Next {
@@ -52,6 +55,10 @@ pub enum Ask {
     /// An edit list, then the folder that holds its media.
     ImportEdit,
     ColorTrace,
+    /// A picture that lights a 3D scene.
+    Environment,
+    /// The folder for an object's graded textures.
+    Textures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,6 +107,7 @@ pub struct App {
     pub(crate) window: usize,
     pub(crate) warp: Option<(u32, u32)>,
     pub(crate) scopes: crate::scopes::Panel,
+    pub(crate) selection: crate::scene::Selection,
     pub(crate) nodes: crate::nodes::Canvas,
     pub(crate) still: Option<StillId>,
     pub(crate) tracking: Option<Tracking>,
@@ -220,6 +228,7 @@ impl App {
             window: 0,
             warp: None,
             scopes: Default::default(),
+            selection: Default::default(),
             nodes: Default::default(),
             still: None,
             tracking: None,
@@ -336,6 +345,13 @@ impl App {
         if clip.group.is_none() && matches!(self.scope, Scope::GroupPre | Scope::GroupPost) {
             self.scope = Scope::Clip;
         }
+        if clip.scene.is_none() {
+            self.selection = Default::default();
+            self.left_tab = self.left_tab.min(SCENE_TAB - 1);
+            if matches!(self.scope, Scope::Textures(_)) {
+                self.scope = Scope::Clip;
+            }
+        }
         if let Some(g) = self.target().and_then(|t| p.grade(t).ok())
             && g.graph.node(self.node).is_err()
         {
@@ -353,6 +369,7 @@ impl App {
             self.playing = None;
             self.node = NodeId::MAX;
             self.viewer.picker = Picker::None;
+            self.select_object(None);
         }
     }
 
@@ -400,6 +417,11 @@ impl App {
                         .add_filter("Crispen project", &["crispen"])
                         .pick_file()),
                     Ask::RightEye => one(d.set_title("Choose the right eye").pick_file()),
+                    Ask::Environment => one(d
+                        .set_title("Choose an equirectangular picture")
+                        .add_filter("Pictures", &["exr", "hdr", "tif", "tiff", "png", "jpg"])
+                        .pick_file()),
+                    Ask::Textures => one(d.set_title("Folder for the textures").pick_folder()),
                     Ask::Matte => one(d.set_title("Choose a matte").pick_file()),
                     _ => one(d.set_title("Save as").set_file_name(name).save_file()),
                 };
@@ -436,8 +458,12 @@ impl App {
                     }
                     let clip = s.import(&f, None)?;
                     self.select_clip(clip);
+                    if s.project().clip(clip)?.scene.is_some() {
+                        self.left_tab = SCENE_TAB;
+                    }
                 }
             }
+            (Ask::Environment | Ask::Textures, _) => self.use_scene_file(s, what, first)?,
             (Ask::OpenProject, _) => self.leave(s, Leaving::Open(first.clone())),
             (Ask::SaveProject, _) => {
                 let path = if first.extension().is_some() {
@@ -689,14 +715,17 @@ impl App {
         ui.d.fill(r, 0.0, PANEL);
         let head = r.take_top(28.0);
         ui.d.fill(head, 0.0, HEADER);
-        if let Some(t) = ui.tabs(head, &["Stills", "LUTs", "Color", "Export"], self.left_tab) {
+        let p = s.snapshot();
+        let tabs = ["Stills", "LUTs", "Color", "Export", "Scene"];
+        let count = tabs.len() - usize::from(self.scene_settings(&p).is_none());
+        if let Some(t) = ui.tabs(head, &tabs[..count], self.left_tab) {
             self.left_tab = t;
         }
-        let p = s.snapshot();
         match self.left_tab {
             0 => self.stills(ui, &p, r),
             1 => self.luts(ui, s, &p, r),
             2 => self.color(ui, s, &p, r),
+            SCENE_TAB => self.scene_panel(ui, s, &p, r),
             _ => self.export(ui, s, r),
         }
     }

@@ -49,6 +49,9 @@ make ci-lint   # Strict Clippy on the whole workspace
 make ci-build  # Build and test everything, and the library without a GPU
 ```
 
+Set `CRISPEN_BLENDER` to include the test that converts scenes with Blender when it
+is not on the `PATH`; without Blender the test is skipped.
+
 The GitHub workflow runs both on Ubuntu with a software Vulkan driver. It does not
 open the application's window, and the tests that need neural networks, a
 Blackmagic RAW clip or Resolve's tables are not run there.

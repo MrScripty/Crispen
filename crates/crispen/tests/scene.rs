@@ -1,6 +1,7 @@
 //! 3D scenes: exact colors, and grades of single objects both in the picture and
 //! in their textures. Drawing needs a GPU; `CRISPEN_REQUIRE_GPU=1` makes its
 //! absence a failure.
+#![cfg(feature = "gpu")]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -363,14 +364,19 @@ fn an_exported_sequence_matches_what_is_shown() {
 fn light_reaches_what_faces_it() {
     let d = Dir::new("light");
     let lit = json!([
-        {"name": "white", "pbrMetallicRoughness": {
+        {"name": "blue", "doubleSided": true, "pbrMetallicRoughness": {
             "baseColorFactor": [BLUE[0], BLUE[1], BLUE[2], 1.0], "metallicFactor": 0.0,
             "roughnessFactor": 1.0}},
         {"name": "glow", "emissiveFactor": RED,
          "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 0.0, 1.0], "metallicFactor": 0.0,
             "roughnessFactor": 1.0}},
     ]);
-    let Some((mut s, clip)) = open(&write_scene(&d.0, lit)) else {
+    let path = write_scene(&d.0, lit);
+    // Mirroring an object does not turn its front away from the light.
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["nodes"][1]["scale"] = json!([-1.0, 1.0, 1.0]);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let Some((mut s, clip)) = open(&path) else {
         return;
     };
     let mut settings = s.project().clip(clip).unwrap().scene.clone().unwrap();
@@ -385,6 +391,7 @@ fn light_reaches_what_faces_it() {
     s.set_scene(clip, settings.clone(), None).unwrap();
     let day = colors(&render(&mut s, clip, 0));
     assert!(day[0][2] > 0.1 && day[0][2] > day[0][0] * 3.0, "{day:?}");
+    close(day[2], day[0], 0.0005);
     // Twice the light in one stop.
     settings.exposure = 1.0;
     s.set_scene(clip, settings, None).unwrap();
@@ -460,4 +467,21 @@ fn surfaces_neither_make_nor_lose_light() {
         println!("metal {metal} rough {rough}: {seen:?}");
         close(seen, [1.0; 3], 0.001);
     }
+}
+
+#[test]
+fn other_formats_open_through_blender() {
+    if !scene3d::blender_available() {
+        eprintln!("skipped: Blender is not installed");
+        return;
+    }
+    let d = Dir::new("blender");
+    let path = d.0.join("wall.obj");
+    let wall = "o Wall\nv -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nf 1 2 3 4\n";
+    std::fs::write(&path, wall).unwrap();
+    let scene = scene3d::Scene::open(&path).unwrap();
+    let names: Vec<_> = scene.objects.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["Wall"]);
+    std::fs::write(d.0.join("bad.fbx"), "not a scene").unwrap();
+    assert!(scene3d::Scene::open(&d.0.join("bad.fbx")).is_err());
 }

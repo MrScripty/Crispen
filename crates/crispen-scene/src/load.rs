@@ -14,6 +14,19 @@ use crate::{
     Part, Place, Scene, SceneError, Skin, Steps, Texels, Texture, Values, Vertex, Wrap,
 };
 
+/// A number for a name (FNV-1a), the next free one if it is taken.
+fn number(name: &str, taken: &[Object]) -> u32 {
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    // Short enough to be read and typed.
+    let mut id = hash % 1_000_000;
+    while taken.iter().any(|o| o.id == id) {
+        id += 1;
+    }
+    id
+}
+
 pub(crate) fn load(path: &Path) -> Result<Scene, SceneError> {
     let fail = |reason: String| SceneError::Read {
         path: path.to_owned(),
@@ -100,9 +113,11 @@ pub(crate) fn load(path: &Path) -> Result<Scene, SceneError> {
         if let Some(mesh) = n.mesh().filter(|m| !meshes[m.index()].is_empty()) {
             let parts = &meshes[mesh.index()];
             let name = n.name().or(mesh.name()).unwrap_or("Object").to_owned();
+            let name = unique(&mut names, name);
             objects.push(Object {
-                id: *i as u32,
-                name: unique(&mut names, name),
+                id: number(&name, &objects),
+                name,
+                node: *i,
                 triangles: parts.iter().map(|p| p.indices.len() / 3).sum(),
                 textured: parts.iter().any(|p| {
                     let m = &materials[p.material];
@@ -218,6 +233,9 @@ fn explain(bytes: &[u8], e: &gltf::Error) -> String {
         Ok(glb) => glb.json.into_owned(),
         Err(_) => bytes.to_vec(),
     };
+    if e.to_string().contains("missing field `nodes`") {
+        return "there is nothing in it to see".into();
+    }
     let needed = serde_json::from_slice::<serde_json::Value>(&json)
         .ok()
         .and_then(|v| v.get("extensionsRequired")?.as_array().cloned())

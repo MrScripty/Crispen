@@ -210,3 +210,57 @@ fn layers_of_an_openexr_file_can_be_read_alone() {
         .to_string();
     assert!(e.contains("hero"), "{e}");
 }
+
+#[test]
+fn renders_tell_which_object_covers_which_pixel() {
+    use exr::prelude::*;
+    let dir = Dir::new("cryptomatte");
+    let (ball, floor) = (0x3f80_1234_u32, 0x4120_abcd_u32);
+    // Ball alone, both, floor alone, nothing.
+    let first = [ball, floor, floor, 0].map(f32::from_bits).to_vec();
+    let second = [0, ball, 0, 0].map(f32::from_bits).to_vec();
+    let channel = |name: &str, v: Vec<f32>| AnyChannel::new(name, FlatSamples::F32(v));
+    let mut attributes = LayerAttributes::default();
+    let mut tell = |key: &str, value: &str| {
+        let key = Text::from(format!("cryptomatte/abc1234/{key}").as_str());
+        attributes
+            .other
+            .insert(key, AttributeValue::Text(value.into()));
+    };
+    tell("name", "View.CryptoObject");
+    tell("hash", "MurmurHash3_32");
+    tell("conversion", "uint32_to_float32");
+    tell("manifest", r#"{"Big/Ball":"3f801234","Floor":"4120abcd"}"#);
+    let list = vec![
+        channel("R", vec![0.5; 4]),
+        channel("G", vec![0.5; 4]),
+        channel("B", vec![0.5; 4]),
+        channel("View.CryptoObject00.r", first),
+        channel("View.CryptoObject00.g", vec![1.0, 0.75, 1.0, 0.0]),
+        channel("View.CryptoObject00.b", second),
+        channel("View.CryptoObject00.a", vec![0.0, 0.25, 0.0, 0.0]),
+    ];
+    let part = Layer::new(
+        (4, 1),
+        attributes,
+        Encoding::UNCOMPRESSED,
+        AnyChannels::sort(list.into()),
+    );
+    let path = dir.0.join("render.exr");
+    Image::from_layer(part).write().to_file(&path).unwrap();
+
+    let layers = Media::layers(&path).unwrap();
+    let ball = "View.CryptoObject/Big/Ball";
+    assert!(layers.iter().any(|l| l == ball), "{layers:?}");
+    let matte = |layer: &str| {
+        let mut m = Media::open_layer(&path, layer).unwrap();
+        let i = m.read(0).unwrap().to_image();
+        [0, 1, 2, 3].map(|x| i.at(x, 0)[0])
+    };
+    assert_eq!(matte(ball), [1.0, 0.25, 0.0, 0.0]);
+    assert_eq!(matte("View.CryptoObject/Floor"), [0.0, 0.75, 1.0, 0.0]);
+    let seen = |x: f32| Media::objects_at(&path, 0, [x, 0.5]).unwrap();
+    assert_eq!(seen(0.1), [ball]);
+    assert_eq!(seen(0.3), ["View.CryptoObject/Floor"]);
+    assert!(seen(0.9).is_empty());
+}

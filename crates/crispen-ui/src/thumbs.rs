@@ -90,6 +90,7 @@ fn picture(s: &mut Session, of: Subject, frame: u32) -> Vec<u8> {
     let drawn: crispen::Result<Rendered> = match of {
         Subject::Clip(c) => s.render(c, frame, &o),
         Subject::Still(id) => s.render_still(id, &o),
+        Subject::Node(c, Scope::Textures(_), _) => s.render(c, frame, &o),
         Subject::Node(c, scope, node) => {
             s.render(c, frame, &o.view(FrameView::Node { scope, node }))
         }

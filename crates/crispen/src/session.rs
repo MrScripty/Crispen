@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, FrameOptions, Rendered, Shot};
 use crate::export::{ExportJob, ExportRequest};
+use crate::live::is_live;
 use crate::masks::{ClipMasks, MaskLibrary, SavedDepth, SavedObject};
 use crate::project::*;
 use crate::{Error, Result, not_found, shared};
@@ -139,6 +140,10 @@ impl Session {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.revision += 1;
     }
 
     /// Changes whenever a render could look different.
@@ -282,10 +287,14 @@ impl Session {
     /// Add a still, numbered sequence (`shot.####.exr`) or video. Without a
     /// `space`, the file's own tag or the convention for its type is used.
     pub fn import(&mut self, path: &Path, space: Option<ColorSpace>) -> Result<ClipId> {
-        let path = std::path::absolute(path)
-            .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+        let path = if is_live(path) {
+            path.to_owned()
+        } else {
+            std::path::absolute(path)
+                .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?
+        };
         self.engine.forget(&path);
-        let (scene, info) = if crispen_scene::is_scene(&path) {
+        let (scene, info) = if !is_live(&path) && crispen_scene::is_scene(&path) {
             let (settings, info) = self.engine.open_scene(&path)?;
             (Some(settings), info)
         } else {
@@ -498,6 +507,9 @@ impl Session {
 
     /// Layers of an OpenEXR file that a node's matte can be read from.
     pub fn matte_layers(&self, file: &Path) -> Result<Vec<String>> {
+        if is_live(file) {
+            return Ok(self.engine.live(file)?.names());
+        }
         if crispen_scene::is_scene(file) {
             let scene = crispen_scene::Scene::open(file)?;
             return Ok(scene.objects.iter().map(|o| o.name.clone()).collect());

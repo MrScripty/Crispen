@@ -14,9 +14,10 @@ use crispen_core::{Image, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizin
 use crispen_io::{Media, MediaInfo, Picture, PixelBuffer, RawSettings};
 use crispen_scene::Scene;
 
+use crate::live::{Live, LiveColor, is_live};
 use crate::masks::ClipMasks;
 use crate::project::{Clip, ColorSettings, Grade, Group, Scope};
-use crate::{Error, Result};
+use crate::{Error, Result, not_found};
 
 /// Which picture of a clip to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -118,6 +119,8 @@ pub struct Engine {
     /// Most recently used last.
     cache: Vec<Cached>,
     pub(crate) scenes: HashMap<PathBuf, Arc<Scene>>,
+    /// Pictures from the host program.
+    live: HashMap<PathBuf, Live>,
     #[cfg(feature = "gpu")]
     pub(crate) stages: HashMap<PathBuf, crate::scene::Stage>,
     #[cfg(feature = "ofx")]
@@ -179,6 +182,7 @@ impl Engine {
             media: HashMap::new(),
             cache: Vec::new(),
             scenes: HashMap::new(),
+            live: HashMap::new(),
             #[cfg(feature = "gpu")]
             stages: HashMap::new(),
             #[cfg(feature = "ofx")]
@@ -193,13 +197,13 @@ impl Engine {
 
     /// Another engine on the same device, for work on another thread.
     pub fn sibling(&self) -> Self {
-        #[cfg_attr(not(feature = "gpu"), expect(unused_mut))]
         let mut new = match &self.backend {
             #[cfg(feature = "gpu")]
             Backend::Gpu(r) => Self::on_gpu(r.context()),
             Backend::Cpu => Self::on_cpu(),
         };
         new.scenes = self.scenes.clone();
+        new.live = self.live.clone();
         #[cfg(feature = "gpu")]
         for (path, s) in &self.stages {
             new.stages.insert(path.clone(), s.sibling());
@@ -230,13 +234,31 @@ impl Engine {
         }
     }
 
+    pub(crate) fn set_live(&mut self, picture: Live) {
+        let path = picture.info.path.clone();
+        self.forget(&path);
+        self.live.insert(path, picture);
+    }
+
+    pub(crate) fn live(&self, path: &Path) -> Result<&Live> {
+        let missing = || not_found("live picture from the host program", path.display());
+        self.live.get(path).ok_or_else(missing)
+    }
+
     pub fn info(&mut self, path: &Path) -> Result<&MediaInfo> {
+        if is_live(path) {
+            return Ok(&self.live(path)?.info);
+        }
         Ok(self.media(path, "")?.info())
     }
 
     /// About a file used as a matte.
     pub fn matte_info(&mut self, file: &MatteFile) -> Result<&MediaInfo> {
-        Ok(self.media(Path::new(&file.path), &file.layer)?.info())
+        let path = Path::new(&file.path);
+        if is_live(path) {
+            return self.info(path);
+        }
+        Ok(self.media(path, &file.layer)?.info())
     }
 
     fn media(&mut self, path: &Path, layer: &str) -> Result<&mut Media> {
@@ -361,6 +383,9 @@ impl Engine {
         frame: u32,
         raw: &RawSettings,
     ) -> Result<(Loaded, [u32; 2], usize)> {
+        if is_live(path) {
+            return self.place_live(self.live(path)?, layer);
+        }
         #[cfg(feature = "gpu")]
         if matches!(self.backend, Backend::Gpu(_))
             && let Some((layout, code)) = self.media(path, layer)?.coded(frame)
@@ -377,6 +402,34 @@ impl Engine {
             p => p.bits() as usize,
         };
         Ok((self.place(picture)?, size, bits))
+    }
+
+    fn place_live(&self, live: &Live, layer: &str) -> Result<(Loaded, [u32; 2], usize)> {
+        let [width, height] = [live.info.width, live.info.height];
+        if !layer.is_empty() {
+            let matte = Picture {
+                width,
+                height,
+                pixels: PixelBuffer::U16(live.matte(layer)),
+                space: None,
+            };
+            return Ok((self.place(matte)?, [width, height], 16));
+        }
+        let data = match (&live.color, &self.backend) {
+            (LiveColor::Image(i), Backend::Cpu) => Loaded::Cpu(i.clone()),
+            #[cfg(feature = "gpu")]
+            (LiveColor::Image(i), Backend::Gpu(r)) => {
+                Loaded::Gpu(r.upload(width, height, crispen_gpu::Pixels::F32(&i.pixels))?)
+            }
+            #[cfg(feature = "gpu")]
+            (LiveColor::Texture(s), Backend::Gpu(_)) => Loaded::Gpu(s.clone()),
+            #[cfg(feature = "gpu")]
+            (LiveColor::Texture(_), Backend::Cpu) => {
+                let e = "a texture needs an engine on the same GPU device";
+                return Err(Error::Invalid(e.into()));
+            }
+        };
+        Ok((data, [width, height], 32))
     }
 
     fn place(&self, p: Picture) -> Result<Loaded> {

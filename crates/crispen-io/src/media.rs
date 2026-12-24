@@ -87,6 +87,23 @@ impl Media {
         }
     }
 
+    /// The layers with the objects seen at a point of a frame, in fractions of
+    /// width and height. Only renders with Cryptomattes know them.
+    pub fn objects_at(path: &Path, frame: u32, at: [f32; 2]) -> Result<Vec<String>, IoError> {
+        if extension(path) != "exr" {
+            return Ok(Vec::new());
+        }
+        let file = match pattern(path) {
+            Some(p) => {
+                let files = expand(path, p)?.1;
+                let frame = (frame as usize).min(files.len() - 1);
+                files[frame].clone()
+            }
+            None => path.to_owned(),
+        };
+        crate::exr_file::objects_at(&file, at)
+    }
+
     /// Open one of the [`Self::layers`] of a file as a picture.
     pub fn open_layer(path: &Path, layer: &str) -> Result<Self, IoError> {
         let is_video = VIDEO.contains(&extension(path).as_str()) || extension(path) == "braw";

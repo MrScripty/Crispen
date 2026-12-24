@@ -10,7 +10,7 @@ use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
 use crispen::io::MediaInfo;
 use crispen::{
-    ClipId, Eyes, FrameOptions, FrameView, Level, NodePlacement, Project, Rendered, Session,
+    ClipId, Eyes, FrameOptions, FrameView, Level, NodePlacement, Project, Rendered, Scope, Session,
     StillId,
 };
 
@@ -38,6 +38,8 @@ pub(crate) enum Picker {
     Object {
         exclude: bool,
     },
+    /// Limit the node to an object that the renderer told apart.
+    Rendered,
     /// Outline a new window; with smooth corners or straight ones.
     Pen {
         smooth: bool,
@@ -266,7 +268,7 @@ impl App {
         let Some(clip) = self.clip else {
             ui.note(
                 r,
-                "Drop images or video here, or press Ctrl+I to import.",
+                "Drop images, video or 3D scenes here, or press Ctrl+I to import.",
                 Align::Center,
             );
             return;
@@ -288,7 +290,8 @@ impl App {
         let fit = (room.w / source[0]).min(room.h / source[1]);
         let factor = |z: f32| if z == 0.0 { fit } else { z / scale };
         let mut k = factor(self.viewer.zoom);
-        if ui.hovering(r) && ui.i.wheel != 0.0 {
+        let moves = self.moves_in_scene(&p);
+        if ui.hovering(r) && ui.i.wheel != 0.0 && (!moves || ui.i.mods.alt) {
             let c = r.center();
             let next = (k * 1.2f32.powf(ui.i.wheel)).clamp(fit * 0.25, 32.0 / scale);
             for i in 0..2 {
@@ -355,6 +358,9 @@ impl App {
         ui.d.picture(r, image, mode, wipe, clear);
         self.overlays(ui, s, &p, image);
         self.point_at_picture(ui, s, image);
+        if self.viewer.picker == Picker::None && !ui.i.mods.alt {
+            self.move_in_scene(ui, s, &p, r, image, &info);
+        }
         self.hint(ui, foot);
         ui.d.pop_clip();
     }
@@ -370,6 +376,8 @@ impl App {
         let v = &mut self.viewer;
         let view = match v.look {
             _ if v.bypass => FrameView::Ungraded,
+            // What a texture grade does is seen on the object.
+            _ if matches!(scope, Scope::Textures(_)) => FrameView::Final,
             Look::Final => FrameView::Final,
             Look::Highlight => FrameView::Highlight { scope, node },
             Look::Matte => FrameView::Matte { scope, node },
@@ -586,6 +594,7 @@ impl App {
             Picker::Object { exclude: false } => "Click the person or thing to grade.",
             #[cfg(feature = "objects")]
             Picker::Object { exclude: true } => "Click a part to leave out.",
+            Picker::Rendered => "Click the object to grade.",
             Picker::Pen { .. } => {
                 "Click to place points. Click the first point or press Enter to close."
             }
@@ -706,6 +715,25 @@ impl App {
             Picker::White if res.clicked => self.act(move |_, s| s.pick_white(t, node, frame, at)),
             Picker::Level(level) if res.clicked => {
                 self.act(move |_, s| s.pick_level(t, node, frame, at, level));
+            }
+            Picker::Rendered if res.clicked => {
+                let c = s.project().clip(t.clip).ok().cloned();
+                let Some((c, info)) = c.zip(s.media_info(t.clip).ok()) else {
+                    return;
+                };
+                let size = [info.width, info.height];
+                let at = c.framing(frame, size).to_source(size, at);
+                self.act(move |a, s| {
+                    let found = s.rendered_objects(t.clip, frame, at)?;
+                    let Some(layer) = found.into_iter().next() else {
+                        a.say("The file does not say what is there");
+                        return Ok(());
+                    };
+                    s.edit_node(t, node, None, |n| {
+                        n.matte.path = c.path.to_string_lossy().into_owned();
+                        (n.matte.layer, n.matte.enabled) = (layer, true);
+                    })
+                });
             }
             Picker::HueCurve if res.clicked => {
                 let curve = self.hue_curve;

@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{Lens, LightKind, Object, Scene, SceneError, pose::Pose};
+use crate::{
+    Lens, LightKind, Object, Scene, SceneError,
+    pose::{Pose, placed},
+};
 
 /// A camera that circles a point.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -184,6 +188,27 @@ impl SceneSettings {
             SceneCamera::Orbit(o) => self.around(o, bounds),
             SceneCamera::File(_) => self.around(self.framing(scene), bounds),
         }
+    }
+
+    /// The part of the picture an object lies in: left, top, right and bottom in
+    /// fractions. Nothing if it is out of sight, but not if others hide it.
+    pub fn outline(&self, scene: &Scene, object: &Object, frame: u32) -> Option<[f32; 4]> {
+        let pose = scene.pose(self.animation, self.time(frame) as f32);
+        let (eye, lens) = self.eye(scene, &pose);
+        let project = lens * eye.inverse();
+        let own = scene.matrices(object, &pose);
+        let empty = || (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        let (low, high) = scene.meshes[object.mesh]
+            .par_iter()
+            .flat_map(|p| &p.vertices)
+            .filter_map(|v| {
+                let p = project * placed(v, &own).extend(1.0);
+                (p.w > 0.0).then(|| Vec2::new(p.x, -p.y) / p.w * 0.5 + 0.5)
+            })
+            .fold(empty, |b, p| (b.0.min(p), b.1.max(p)))
+            .reduce(empty, |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let (low, high) = (low.max(Vec2::ZERO), high.min(Vec2::ONE));
+        (low.cmplt(high).all()).then(|| [low.x, low.y, high.x, high.y])
     }
 
     /// Seconds into the animation at a frame.

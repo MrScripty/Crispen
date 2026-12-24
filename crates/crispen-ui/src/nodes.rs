@@ -36,16 +36,15 @@ impl App {
             .clip
             .and_then(|c| p.clip(c).ok())
             .is_some_and(|c| c.group.is_some());
-        let scopes: &[(&str, Scope)] = if grouped {
-            &[
-                ("Clip", Scope::Clip),
-                ("Group before", Scope::GroupPre),
-                ("Group after", Scope::GroupPost),
-                ("Timeline", Scope::Timeline),
-            ]
-        } else {
-            &[("Clip", Scope::Clip), ("Timeline", Scope::Timeline)]
-        };
+        let mut scopes = vec![("Clip", Scope::Clip)];
+        if grouped {
+            scopes.push(("Group before", Scope::GroupPre));
+            scopes.push(("Group after", Scope::GroupPost));
+        }
+        scopes.push(("Timeline", Scope::Timeline));
+        if let Some(object) = self.selection.object {
+            scopes.push(("Textures", Scope::Textures(object)));
+        }
         let current = scopes.iter().position(|t| t.1 == self.scope).unwrap_or(0);
         let add = head.take_right(64.0);
         let names: Vec<&str> = scopes.iter().map(|t| t.0).collect();

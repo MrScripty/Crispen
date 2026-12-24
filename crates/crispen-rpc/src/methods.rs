@@ -271,11 +271,21 @@ methods! {
     read get_scene(ClipOnly) = |s, p| scene_json(s, p.clip).and_then(data);
     /// Change how a 3D scene is seen and lit. Only what is given changes.
     edit set_scene(SetScene) = set_scene;
-    /// The object seen at a place in a 3D scene's picture, or null. Counted before the clip's own sizing.
-    read pick_object(PickObject) = |s, p| data(json!({"object": s.pick_object(p.clip, p.frame, [p.x, p.y])?}));
-    /// Add a node that grades one object in the finished picture of a 3D scene. Its matte is exactly what can be seen of the object, in every frame. Change the grade with `adjust_node`.
-    edit grade_object(ObjectOnly) = |s, p| {
-        let node = s.grade_object(p.clip, p.object)?;
+    /// What is seen at a place in the picture: the `object` of a 3D scene, or null. For OpenEXR renders with Cryptomattes, the `layers` that hold it. Counted before the clip's own sizing.
+    read pick_object(PickObject) = |s, p| {
+        let at = [p.x, p.y];
+        if s.project().clip(p.clip)?.scene.is_none() {
+            return data(json!({"object": null, "layers": s.rendered_objects(p.clip, p.frame, at)?}));
+        }
+        data(json!({"object": s.pick_object(p.clip, p.frame, at)?}))
+    };
+    /// Add a node that grades one object in the finished picture. Its matte is exactly what can be seen of it, in every frame. Name an `object` of a 3D scene, or for renders with Cryptomattes a `layer` from `pick_object` or `list_layers`. Change the grade with `adjust_node`.
+    edit grade_object(GradeObject) = |s, p| {
+        let node = match (p.object, p.layer) {
+            (Some(object), None) => s.grade_object(p.clip, object)?,
+            (None, Some(layer)) => s.grade_layer(p.clip, &layer)?,
+            _ => return Err(invalid("give either `object` or `layer`")),
+        };
         node_result(s, p.clip, GradeScope::Clip, node)
     };
     /// Write an object's color textures with their grade as 16-bit PNG files into a folder, and return their paths. The scene's own files are not changed.
@@ -773,7 +783,7 @@ params! {
         /// 0 at the upper edge, 1 at the lower one.
         y: f32,
     }
-    ObjectOnly { clip: u32, object: u32, }
+    GradeObject { clip: u32, object: Option<u32>, layer: Option<String>, }
     ExportTextures {
         clip: u32,
         object: u32,

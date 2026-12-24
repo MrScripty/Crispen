@@ -82,6 +82,8 @@ struct Out {
     @location(3) uv: vec4<f32>,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) id: u32,
+    // Mirrored objects show their front where the graphics card sees the back.
+    @location(6) @interpolate(flat) mirrored: u32,
 }
 
 fn matrix_of(v: In) -> mat4x4<f32> {
@@ -112,6 +114,7 @@ fn place(v: In) -> Out {
     o.uv = v.uv;
     o.color = v.color;
     o.id = objects[v.object].id;
+    o.mirrored = select(0u, 1u, side < 0.0);
     return o;
 }
 
@@ -233,7 +236,8 @@ fn normal_of(v: Out, front: bool) -> vec3<f32> {
     return select(-n, n, front);
 }
 
-fn shade(v: Out, front: bool) -> vec4<f32> {
+fn shade(v: Out, facing: bool) -> vec4<f32> {
+    let front = facing != (v.mirrored == 1u);
     let base = base_color(v);
     let glow = M.emission.rgb * M.emission.w * textureSample(emission_map, emission_sampler, uv_of(1u, v.uv)).rgb;
     let mr = textureSample(rough_map, rough_sampler, uv_of(2u, v.uv));

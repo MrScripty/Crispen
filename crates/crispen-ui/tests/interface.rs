@@ -1017,3 +1017,117 @@ fn depth_is_found_and_a_light_is_dragged() {
         l.position
     );
 }
+
+/// Three boxes on a floor.
+fn boxes(dir: &std::path::Path) -> PathBuf {
+    use serde_json::json;
+    let mut bytes: Vec<u8> = Vec::new();
+    // Faces do not share corners, so that they stay flat.
+    for axis in 0..3 {
+        for side in [-0.5f32, 0.5] {
+            let mut face = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+            if side < 0.0 {
+                face.reverse();
+            }
+            for i in [0, 1, 2, 0, 2, 3] {
+                let mut p = [0.0; 3];
+                p[axis] = side;
+                (p[(axis + 1) % 3], p[(axis + 2) % 3]) = (face[i][0], face[i][1]);
+                bytes.extend(p.iter().flat_map(|v| v.to_le_bytes()));
+            }
+        }
+    }
+    std::fs::write(dir.join("box.bin"), &bytes).unwrap();
+    let paint = |rgb: [f32; 3]| {
+        json!({"pbrMetallicRoughness": {
+            "baseColorFactor": [rgb[0], rgb[1], rgb[2], 1.0],
+            "metallicFactor": 0.0, "roughnessFactor": 0.5}})
+    };
+    let mesh = |m: u32| json!({"primitives": [{"attributes": {"POSITION": 0}, "material": m}]});
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2, 3]}],
+        "nodes": [
+            {"name": "Floor", "mesh": 0, "translation": [0.0, -0.55, 0.0], "scale": [6.0, 0.1, 4.0]},
+            {"name": "Red box", "mesh": 1, "translation": [-1.4, 0.0, 0.0]},
+            {"name": "Green box", "mesh": 2},
+            {"name": "Blue box", "mesh": 3, "translation": [1.4, 0.0, 0.0]},
+        ],
+        "meshes": [mesh(0), mesh(1), mesh(2), mesh(3)],
+        "materials": [paint([0.4; 3]), paint([0.6, 0.05, 0.04]), paint([0.05, 0.4, 0.08]),
+            paint([0.04, 0.1, 0.6])],
+        "buffers": [{"uri": "box.bin", "byteLength": bytes.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": bytes.len()}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 36, "type": "VEC3",
+            "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]}],
+    });
+    let path = dir.join("boxes.gltf");
+    std::fs::write(&path, file.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn a_scene_is_explored_and_its_objects_graded() {
+    use crispen::Scope;
+    use crispen::scene3d::{Orbit, SceneCamera};
+    let Some(mut d) = Desk::new("boxes") else {
+        return;
+    };
+    let path = std::env::var_os("CRISPEN_SCENE").map_or_else(|| boxes(&d.dir), PathBuf::from);
+    d.import(&[path]);
+    d.shot("08-scene");
+    let orbit = |d: &Desk| -> Orbit {
+        let s = lock(&d.session);
+        let settings = s.project().clips[0].scene.clone().unwrap();
+        let SceneCamera::Orbit(o) = settings.camera else {
+            panic!("a free camera");
+        };
+        o
+    };
+    // The middle of the picture shows the box in the middle.
+    let middle = [735.0, 290.0];
+    let start = orbit(&d);
+    d.drag(middle, [835.0, 290.0]);
+    let turned = orbit(&d);
+    assert!(turned.yaw < start.yaw - 10.0, "{turned:?}");
+    assert_eq!(turned.target, start.target);
+    d.input.wheel = 3.0;
+    d.frame();
+    assert!(orbit(&d).distance < start.distance * 0.8);
+    d.key(Key::Char('z'), ctrl());
+    d.key(Key::Char('z'), ctrl());
+    d.settle();
+    assert_eq!(orbit(&d), start);
+
+    d.click(middle[0], middle[1]);
+    d.settle();
+    d.shot("08-scene-selected");
+    // Both ways to grade it are buttons of the panel.
+    d.click(60.0, 284.0);
+    d.settle();
+    assert_eq!(d.shell.app.scope, Scope::Clip);
+    let c = d.grade();
+    assert_eq!(c.matte.layer, "Green box");
+    let node = d.shell.app.node;
+    d.click(60.0, 284.0);
+    d.settle();
+    assert_eq!(d.shell.app.node, node, "the node is used again");
+    d.click(172.0, 284.0);
+    d.settle();
+    let green = lock(&d.session)
+        .scene(1)
+        .unwrap()
+        .named("Green box")
+        .unwrap()
+        .id;
+    assert_eq!(d.shell.app.scope, Scope::Textures(green));
+    let t = Target {
+        clip: 1,
+        scope: d.shell.app.scope,
+    };
+    lock(&d.session)
+        .edit_node(t, 1, None, |c| c.primaries.hue = 120.0)
+        .unwrap();
+    d.shot("08-scene-textures");
+}

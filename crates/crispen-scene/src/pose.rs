@@ -11,6 +11,7 @@ pub(crate) struct Pose {
     /// By node, from its own space to the scene's.
     pub world: Vec<Mat4>,
     /// By node, how much of each shape its mesh takes on.
+    #[cfg_attr(not(feature = "gpu"), expect(dead_code))]
     pub shapes: Vec<Vec<f32>>,
 }
 
@@ -99,7 +100,7 @@ impl Scene {
                     .map(|(j, inverse)| pose.world[*j] * *inverse)
                     .collect()
             }
-            None => vec![pose.world[o.id as usize]],
+            None => vec![pose.world[o.node]],
         }
     }
 

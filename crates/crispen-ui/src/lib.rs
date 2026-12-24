@@ -8,6 +8,7 @@ mod effects;
 pub mod gfx;
 mod nodes;
 mod palettes;
+mod scene;
 mod scopes;
 mod theme;
 mod thumbs;

@@ -12,6 +12,7 @@ Serves as the color module for Studio Whip.
 | `crispen-core` | Color science, grading tools, node graphs, scopes and the CPU reference renderer. |
 | `crispen-gpu` | The same renderer as wgpu compute shaders, tested against the CPU one. |
 | `crispen-braw` | Blackmagic RAW, through Blackmagic's own library if it is installed. |
+| `crispen-scene` | Reads 3D scenes and draws them in scene-linear light, knowing which object covers which pixel. |
 | `crispen-segment` | Finds the outline of a clicked object, and the depth of a picture, with small neural networks. |
 | `crispen-io` | OpenEXR, DPX, TIFF, PNG, JPEG, sequences, and video through FFmpeg. |
 | `crispen-rpc` | Library and program: JSON-RPC, MCP and a command line. |
@@ -50,7 +51,10 @@ let rgba8 = session.read_rgba8(&frame)?;
 
 `cargo run -p crispen --example grade -- in.exr out.tif` is a complete program.
 A host with its own wgpu device can share it and use frames as textures without
-copying (`Engine::on_gpu`). With `default-features = false` there is no GPU code
+copying (`Engine::on_gpu`). It can also hand over pictures it rendered itself, as a
+texture or in memory, with a number for the object in each pixel:
+`Session::set_live` returns a path to import, and `grade_layer` then grades one
+object of the live view. With `default-features = false` there is no GPU code
 and everything runs on the CPU.
 
 ## Tools
@@ -63,7 +67,7 @@ and everything runs on the CPU.
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows with tracking; objects selected with a click and
   followed through the shot; the skin, eyes or lips of a
-  face; mattes from other files and OpenEXR layers; keys and
+  face; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse; a key as the transparency of the finished picture; a range of
   depth
 - **Relighting** a sun or a lamp that follows the shapes in the picture
@@ -75,6 +79,8 @@ and everything runs on the CPU.
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
+- **3D scenes** seen from any side or through their cameras; graded as a whole, or object by
+  object in the picture or in the textures
 - **Lightbox** all clips at once, graded or not, next to the live viewer
 - **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
   recovery; DNG and other stills
@@ -94,6 +100,33 @@ and everything runs on the CPU.
 - **HDR** PQ and HLG output and export. The viewer shows them at their real
   brightness where the system gives windows an HDR (scRGB) surface: Windows, and
   Linux desktops that support it. Elsewhere it shows them converted to sRGB.
+
+### 3D scenes
+
+Import a glTF scene (`.gltf`, `.glb`) like any other media. Drag in the picture to
+look around, with Shift to move sideways, and turn the wheel to come closer. The
+Scene tab holds cameras, light, animations and the list of objects.
+
+- The clip's nodes grade the whole picture, with every tool.
+- **Grade in picture** adds a node for the selected object. Its matte is exactly
+  what can be seen of the object, also in motion.
+- **Grade textures** gives the object's color textures, or its plain colors, a
+  grade of their own before the scene is lit, so highlights and reflections keep
+  the color of the light. Maps that hold no color, such as normals and roughness,
+  are left alone. **Export textures** writes the result as 16-bit PNG files; the
+  scene's own files are never changed.
+
+Click an object in the picture or in the list to select it; a double click in the
+list goes there. Grades belong to the object's name, so they survive a new version
+of the scene.
+
+Blender files, FBX, OBJ, USD and Alembic open too if [Blender](https://www.blender.org/)
+is installed, which converts them in the background. Set `CRISPEN_BLENDER` to its
+path if it is not on the `PATH`. Scripts inside files are not run.
+
+Finished renders work the same way when they are OpenEXR files with Cryptomattes,
+which Blender, Arnold, V-Ray and others write: **Pick object** in the Key tab limits
+a node to what was clicked.
 
 ### Objects, faces and depth
 
@@ -117,6 +150,17 @@ Linux; `CRISPEN_BRAW` names another one.
 
 ### Limits worth knowing
 
+- 3D scenes need a GPU. They are drawn for grading, not as a final render: light
+  comes from a picture of the surroundings, a sun, and the lamps in the file, but
+  does not bounce from object to object, and only the brightest sun casts a shadow.
+  Of glTF's material extensions, `unlit`, `emissive_strength` and
+  `texture_transform` are used; clear coat, transmission and others are not, and
+  compressed files (Draco, meshopt, KTX2) are refused.
+- See-through objects are selected where they are more than half opaque. The
+  object matte does not tell apart what lies behind them.
+- Blender takes a moment to convert a scene, and more than a minute for thousands
+  of objects, each time the project is opened. Save such scenes as `.glb`. Area
+  lights become wide spots.
 - OpenFX plug-ins run on the CPU inside the program, one frame at a time, and
   see only the frame they are given. Those that need OpenGL, CUDA or a second
   picture are listed as unusable.
@@ -240,6 +284,10 @@ Crispen 77, 67, 106 and 103. File sizes depend on the clip, since Crispen aims a
 a fixed high quality: here its H.264 was less than half the size of Resolve's and
 its H.265 a tenth smaller, but on a noisier clip they were three and twelve times
 as large.
+
+A 3D scene is drawn anew for every frame. At UHD, with four samples a pixel and
+graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects with
+1.6 million triangles together, and 12 ms for 5,400 objects.
 
 ProRes 422 is decoded and encoded on the graphics card. ProRes 4444, interlaced
 files and files with transparency go through FFmpeg, which is slower.

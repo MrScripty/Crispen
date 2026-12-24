@@ -1,6 +1,7 @@
 //! 3D scenes as pictures to grade: reads a file, poses and draws it in
 //! scene-linear light, and tells exactly which object covers which pixel.
 
+mod convert;
 mod load;
 mod pose;
 mod settings;
@@ -17,6 +18,7 @@ use crispen_core::Image;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
+pub use convert::blender_available;
 #[cfg(feature = "gpu")]
 pub use draw::{Drawn, GradedMap, GradedMaps, SceneRenderer, SharedScene};
 pub use settings::{Environment, Orbit, SceneCamera, SceneSettings};
@@ -32,14 +34,20 @@ pub enum SceneError {
     Gpu(#[from] crispen_gpu::GpuError),
 }
 
+fn extension(path: &Path) -> String {
+    let ext = path.extension().and_then(|e| e.to_str());
+    ext.unwrap_or("").to_ascii_lowercase()
+}
+
 /// Whether a file is a 3D scene, by its name.
 pub fn is_scene(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    ["glb", "gltf"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+    let ext = extension(path);
+    matches!(&*ext, "glb" | "gltf") || convert::FORMATS.contains(&&*ext)
 }
 
 /// Something in the scene that can be selected and graded on its own. The number
-/// belongs to the file and stays the same as long as the file does.
+/// follows from the name, so that grades find their object again in a newer
+/// version of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Object {
     pub id: u32,
@@ -47,6 +55,8 @@ pub struct Object {
     pub triangles: usize,
     /// Whether it has color textures, rather than plain colors.
     pub textured: bool,
+    #[serde(skip)]
+    pub(crate) node: usize,
     #[serde(skip)]
     pub(crate) mesh: usize,
     #[serde(skip)]
@@ -152,6 +162,7 @@ pub(crate) struct Part {
     pub indices: Vec<u32>,
     pub material: usize,
     /// Offsets of position and normal for each vertex of each shape.
+    #[cfg_attr(not(feature = "gpu"), expect(dead_code))]
     pub shapes: Vec<Vec<[Vec3; 2]>>,
 }
 
@@ -273,7 +284,18 @@ pub struct Scene {
 
 impl Scene {
     pub fn open(path: &Path) -> Result<Arc<Self>, SceneError> {
-        load::load(path).map(Arc::new)
+        let kind = extension(path);
+        if !convert::FORMATS.contains(&&*kind) {
+            return load::load(path).map(Arc::new);
+        }
+        let fail = |reason| SceneError::Read {
+            path: path.to_owned(),
+            reason,
+        };
+        let folder = convert::convert(path, &kind).map_err(fail)?;
+        let mut scene = load::load(&folder.scene())?;
+        scene.path = path.to_owned();
+        Ok(Arc::new(scene))
     }
 
     pub fn object(&self, id: u32) -> Option<&Object> {

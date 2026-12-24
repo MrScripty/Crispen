@@ -47,5 +47,8 @@ required-features = ["objects"]
 name = "ocio"
 required-features = ["ocio"]
 
+[dev-dependencies]
+exr = "1.74"
+
 [lints]
 workspace = true

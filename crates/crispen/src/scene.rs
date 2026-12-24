@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 #[cfg(feature = "gpu")]
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "gpu")]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crispen_core::color::ColorSpace;
@@ -25,6 +27,7 @@ use crispen_scene::{Object, Scene, SceneSettings};
 use crate::engine::Engine;
 #[cfg(feature = "gpu")]
 use crate::engine::{Rendered, Shot};
+use crate::live::is_live;
 #[cfg(feature = "gpu")]
 use crate::project::Grade;
 use crate::project::{Clip, ClipId, Scope, Target};
@@ -46,7 +49,7 @@ fn info(scene: &Scene, s: &SceneSettings) -> MediaInfo {
         frames: s.frames(scene),
         fps: s.fps,
         timecode: None,
-        codec: "glTF".into(),
+        codec: "3D scene".into(),
         bits: 16,
         tagged_space: Some(SPACE),
         raw: None,
@@ -63,12 +66,14 @@ impl Engine {
         Ok(scene)
     }
 
+    #[cfg(not(feature = "gpu"))]
+    pub(crate) fn open_scene(&mut self, _: &Path) -> Result<(SceneSettings, MediaInfo)> {
+        Err(needs_gpu())
+    }
+
+    #[cfg(feature = "gpu")]
     pub(crate) fn open_scene(&mut self, path: &Path) -> Result<(SceneSettings, MediaInfo)> {
-        #[cfg(feature = "gpu")]
         self.gpu()?;
-        #[cfg(not(feature = "gpu"))]
-        return Err(needs_gpu());
-        #[cfg_attr(not(feature = "gpu"), expect(unreachable_code))]
         let scene = self.scene(path)?;
         let settings = SceneSettings::suited(&scene);
         let info = info(&scene, &settings);
@@ -86,6 +91,9 @@ impl Engine {
     /// Whether a matte can be read from this file.
     pub(crate) fn check_matte(&mut self, file: &MatteFile) -> Result<()> {
         let path = Path::new(&file.path);
+        if is_live(path) {
+            return self.live(path)?.check(&file.layer);
+        }
         if crispen_scene::is_scene(path) {
             let scene = self.scene(path)?;
             let found = scene.named(&file.layer);
@@ -395,13 +403,46 @@ impl Session {
     /// exactly what the object covers.
     pub fn grade_object(&mut self, clip: ClipId, object: u32) -> Result<NodeId> {
         let layer = self.scene_object(clip, object)?.name;
+        self.add_matte_node(clip, layer)
+    }
+
+    /// The layers with the objects seen at a place in a rendered picture, in
+    /// fractions from its upper left corner, before the clip's sizing. Renderers
+    /// write them into OpenEXR files as Cryptomattes; host programs pass them to
+    /// [`set_live`](Self::set_live).
+    pub fn rendered_objects(
+        &mut self,
+        clip: ClipId,
+        frame: u32,
+        at: [f32; 2],
+    ) -> Result<Vec<String>> {
+        let path = self.project().clip(clip)?.path.clone();
+        if is_live(&path) {
+            return Ok(self.engine.live(&path)?.at(at).into_iter().collect());
+        }
+        Ok(crispen_io::Media::objects_at(&path, frame, at)?)
+    }
+
+    /// Add a node limited to a layer of the clip's own file, such as one from
+    /// [`rendered_objects`](Self::rendered_objects).
+    pub fn grade_layer(&mut self, clip: ClipId, layer: &str) -> Result<NodeId> {
+        let path = self.project().clip(clip)?.path.clone();
+        self.engine.check_matte(&MatteFile {
+            path: path.to_string_lossy().into_owned(),
+            layer: layer.to_owned(),
+        })?;
+        self.add_matte_node(clip, layer.to_owned())
+    }
+
+    fn add_matte_node(&mut self, clip: ClipId, layer: String) -> Result<NodeId> {
         self.edit(None, |p| {
             let path = p.clip(clip)?.path.to_string_lossy().into_owned();
             let graph = &mut p.grade_mut(Target::clip(clip))?.graph;
             let mut c = Corrector::default();
             (c.matte.path, c.matte.layer) = (path, layer.clone());
             let id = graph.append(c);
-            graph.node_mut(id)?.label = layer;
+            let short = layer.rsplit('/').next().unwrap_or_default();
+            graph.node_mut(id)?.label = short.to_owned();
             Ok(id)
         })
     }
