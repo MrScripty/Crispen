@@ -2,7 +2,7 @@
 //! judges how near everything in a picture is, and finds faces and their parts.
 //!
 //! The work is done by small published models that run on the CPU,
-//! EfficientSAM, Depth Anything V2 and YuNet. Their files are not part of this crate:
+//! SAM 2.1, Depth Anything V2 and YuNet. Their files are not part of this crate:
 //! [`Model::open`], [`DepthModel::open`] and [`FaceModel::open`] read them from a folder and accept
 //! only the exact files they were written for.
 

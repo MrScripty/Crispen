@@ -131,8 +131,8 @@ a node to what was clicked.
 
 ### Objects, faces and depth
 
-Selecting objects needs [EfficientSAM](https://github.com/yformer/EfficientSAM)
-(Apache 2.0, 41 MB). Depth and relighting need
+Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)
+(Apache 2.0, 156 MB). Depth and relighting need
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
 (Apache 2.0, 95 MB). Face parts need
 [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
@@ -140,7 +140,7 @@ part of this repository. `make models` downloads all to `~/.local/share/crispen/
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
 They run on the CPU. On a 24-core machine that was also doing other work, a click
-took about two seconds, following one to two a frame, depth about one and a
+took about four seconds, following two to three a frame, depth about one and a
 half a frame, and a face a tenth of a second a frame.
 
 ### Blackmagic RAW
@@ -298,15 +298,15 @@ averages in dB, higher is closer, with the best of the settings tried for each s
 | AI UltraNR and temporal | none | 36.2 | none | 41.8 |
 
 Crispen has no counterpart to UltraNR, which is the better choice for mild noise
-and keeps more fine structure.
+and keeps more fine structure. A free network, DRUNet, after Crispen's temporal step
+reached 37.1 and 41.9 dB in a trial, but took about 0.9 seconds for an HD frame on a fast
+GPU, so it is not built in.
 
 Selecting objects and estimating depth use neural networks in both, and there is no
 right answer to measure against. On the same shots:
 
-- One click usually selects the same thing, but not always as much of it. Three or
-  four clicks select a whole person in both; the selections overlap by 59 to 95
-  percent. Resolve's are more complete: Crispen missed an arm twice, and took
-  a microphone for part of the singer.
+- Three or four clicks select a whole person in both, and the selections overlap by
+  69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
 - Both order the picture by depth nearly alike, with a rank correlation of 0.94 to
   0.98, and 0.82 in a shot with a large blurred head in front. Resolve's edges are
   cleaner.

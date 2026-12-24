@@ -3,7 +3,7 @@
 Finds the outline of an object from a click and follows it between frames, and
 judges how near everything in a picture is, and finds faces.
 
-`Model` runs EfficientSAM-Ti, which suggests several outlines for a point: a
+`Model` runs SAM 2.1 (small), which suggests several outlines for a point: a
 shirt, or the person in it. `select` picks the one that fits all points, and
 `follow` finds the object again near where it should be in the next picture.
 Both take the suggestions through a closure, and anything that implements

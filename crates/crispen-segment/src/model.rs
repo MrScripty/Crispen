@@ -1,4 +1,4 @@
-//! Runs the two halves of EfficientSAM.
+//! Runs the two halves of SAM 2.1 (small).
 
 use std::path::Path;
 
@@ -8,26 +8,40 @@ use tract_onnx::prelude::*;
 
 use crate::{GRID, SIDE, SegmentError};
 
-const ENCODER: (&str, &str) = (
-    "efficient_sam_vitt_encoder.onnx",
-    "84ed466ffcc5c1f8d08409bc34a23bb364ab2c15e402cb12d4335a42be0e0951",
-);
-const DECODER: (&str, &str) = (
-    "efficient_sam_vitt_decoder.onnx",
-    "a62f8fa5ea080447c0689418d69e58f1e83e0b7adf9c142e2bd9bcc8045c0b11",
-);
+/// Each half is a file with its structure, which names the one with its numbers.
+const ENCODER: [(&str, &str); 2] = [
+    (
+        "sam2.1_small/vision_encoder.onnx",
+        "aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119",
+    ),
+    (
+        "sam2.1_small/vision_encoder.onnx_data",
+        "260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456",
+    ),
+];
+const DECODER: [(&str, &str); 2] = [
+    (
+        "sam2.1_small/prompt_encoder_mask_decoder.onnx",
+        "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f",
+    ),
+    (
+        "sam2.1_small/prompt_encoder_mask_decoder.onnx_data",
+        "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864",
+    ),
+];
 
 const STEEPNESS: f32 = 4.0;
 
-/// Prompt points the decoder takes; unused ones are marked as such.
-const POINTS: usize = 6;
-const UNUSED: f32 = -1.0;
-const ON_OBJECT: f32 = 1.0;
-const TOP_LEFT: f32 = 2.0;
-const BOTTOM_RIGHT: f32 = 3.0;
+/// Mean and spread of the colors that the encoder expects.
+const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 
-/// Shape of a [`View`].
-const VIEW: [usize; 4] = [1, 256, 64, 64];
+const ON_OBJECT: i64 = 1;
+const TOP_LEFT: i64 = 2;
+const BOTTOM_RIGHT: i64 = 3;
+
+/// Shapes of the parts of a [`View`], from fine to coarse.
+const VIEW: [[usize; 4]; 3] = [[1, 32, 256, 256], [1, 64, 128, 128], [1, 256, 64, 64]];
 
 pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 
@@ -60,7 +74,6 @@ pub trait Segment: Send + Sync {
 /// Where the object is, in fractions of the picture's width and height.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prompt {
-    /// At most four are used together with an area, six without.
     pub points: Vec<[f32; 2]>,
     /// Left, top, right and bottom.
     pub area: Option<[f32; 4]>,
@@ -97,20 +110,21 @@ pub(crate) fn read(folder: &Path, (name, hash): (&str, &str)) -> Result<Vec<u8>,
 }
 
 pub(crate) fn load(bytes: Vec<u8>, inputs: Vec<InferenceFact>) -> TractResult<Runnable> {
-    let mut model = tract_onnx::onnx()
-        // Some files name sizes that are fixed here.
+    prepare(reader().model_for_read(&mut bytes.as_slice())?, inputs)
+}
+
+fn reader() -> tract_onnx::Onnx {
+    // Some files name sizes that are fixed here.
+    tract_onnx::onnx()
         .with_ignore_value_info(true)
         .with_ignore_output_shapes(true)
-        .model_for_read(&mut bytes.as_slice())?;
+}
+
+fn prepare(mut model: InferenceModel, inputs: Vec<InferenceFact>) -> TractResult<Runnable> {
     for (i, fact) in inputs.into_iter().enumerate() {
         model = model.with_input_fact(i, fact)?;
     }
     model.into_optimized()?.into_runnable()
-}
-
-/// The decoder reports outlines at its own resolution for this picture size.
-fn frame_size() -> Tensor {
-    tensor1(&[GRID as i64, GRID as i64])
 }
 
 fn cores() -> usize {
@@ -127,21 +141,24 @@ pub(crate) fn share(sharing: usize) -> Executor {
 
 impl Model {
     pub fn open(folder: &Path) -> Result<Self, SegmentError> {
-        let (encoder, decoder) = (read(folder, ENCODER)?, read(folder, DECODER)?);
+        for file in ENCODER.into_iter().chain(DECODER) {
+            read(folder, file)?;
+        }
+        let model = |half: [(&str, &str); 2]| reader().model_for_path(folder.join(half[0].0));
         let fact = |shape: &[usize]| f32::fact(shape).into();
-        let encoder = load(encoder, vec![fact(&[1, 3, SIDE, SIDE])])?;
-        let decoder = load(
-            decoder,
-            vec![
-                fact(&VIEW),
-                fact(&[1, 1, POINTS, 2]),
-                fact(&[1, 1, POINTS]),
-                InferenceFact::from(frame_size()),
-            ],
-        )?;
+        let encoder = prepare(model(ENCODER)?, vec![fact(&[1, 3, SIDE, SIDE])])?;
+        let decoder = model(DECODER)?;
+        let points: TDim = decoder.symbols.sym("points").into();
+        let mut inputs = vec![
+            f32::fact([1.into(), 1.into(), points.clone(), 2.into()]).into(),
+            i64::fact([1.into(), 1.into(), points]).into(),
+            // Areas are given as corner points instead.
+            fact(&[1, 0, 4]),
+        ];
+        inputs.extend(VIEW.iter().map(|shape| fact(shape)));
         Ok(Self {
             encoder,
-            decoder,
+            decoder: prepare(decoder, inputs)?,
             threads: Executor::multithread(cores().div_ceil(2)),
         })
     }
@@ -158,45 +175,45 @@ impl Segment for Model {
         for i in 0..plane {
             let c = pixel(i % SIDE, i / SIDE);
             for k in 0..3 {
-                planes[k * plane + i] = c[k].clamp(0.0, 1.0);
+                planes[k * plane + i] = (c[k].clamp(0.0, 1.0) - MEAN[k]) / SPREAD[k];
             }
         }
         let input = Tensor::from_shape(&[1, 3, SIDE, SIDE], &planes)?;
         let out = multithread_tract_scope(share(sharing), || {
             self.encoder.run(tvec!(input.into_tvalue()))
         })?;
-        Ok(View(
-            out[0]
-                .to_plain_array_view::<f32>()?
-                .iter()
-                .copied()
-                .collect(),
-        ))
+        let mut view = Vec::new();
+        for part in out.iter() {
+            view.extend(part.to_plain_array_view::<f32>()?.iter());
+        }
+        Ok(View(view))
     }
 
     fn outlines(&self, view: &View, prompt: &Prompt) -> Result<Vec<Candidate>, SegmentError> {
-        let mut points = [[UNUSED; 2]; POINTS];
-        let mut labels = [UNUSED; POINTS];
         let corners = prompt
             .area
             .map(|[l, t, r, b]| [([l, t], TOP_LEFT), ([r, b], BOTTOM_RIGHT)]);
-        let all = corners
+        let (points, labels): (Vec<_>, Vec<_>) = corners
             .into_iter()
             .flatten()
-            .chain(prompt.points.iter().map(|p| (*p, ON_OBJECT)));
-        for (i, (p, label)) in all.take(POINTS).enumerate() {
-            points[i] = p.map(|v| v.clamp(0.0, 1.0) * GRID as f32);
-            labels[i] = label;
+            .chain(prompt.points.iter().map(|p| (*p, ON_OBJECT)))
+            .map(|(p, label)| (p.map(|v| v.clamp(0.0, 1.0) * SIDE as f32), label))
+            .unzip();
+        let n = points.len();
+        let mut inputs = tvec!(
+            Tensor::from_shape(&[1, 1, n, 2], points.as_flattened())?.into_tvalue(),
+            Tensor::from_shape(&[1, 1, n], &labels)?.into_tvalue(),
+            Tensor::zero::<f32>(&[1, 0, 4])?.into_tvalue(),
+        );
+        let mut rest = view.0.as_slice();
+        for shape in VIEW {
+            let part = rest.split_off(..shape.iter().product());
+            let part =
+                part.ok_or_else(|| SegmentError::Model("not a view of this model".into()))?;
+            inputs.push(Tensor::from_shape(&shape, part)?.into_tvalue());
         }
-        let out = multithread_tract_scope(self.threads.clone(), || -> TractResult<_> {
-            self.decoder.run(tvec!(
-                Tensor::from_shape(&VIEW, &view.0)?.into_tvalue(),
-                Tensor::from_shape(&[1, 1, POINTS, 2], points.as_flattened())?.into_tvalue(),
-                Tensor::from_shape(&[1, 1, POINTS], &labels)?.into_tvalue(),
-                frame_size().into_tvalue(),
-            ))
-        })?;
-        let (outlines, scores) = (
+        let out = multithread_tract_scope(self.threads.clone(), || self.decoder.run(inputs))?;
+        let (scores, outlines) = (
             out[0].to_plain_array_view::<f32>()?,
             out[1].to_plain_array_view::<f32>()?,
         );

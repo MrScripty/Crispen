@@ -25,8 +25,8 @@ use crate::{Error, Result, not_found};
 /// Pictures studied at the same time while following an object
 /// (about half a gigabyte each).
 const AT_ONCE: usize = 4;
-/// Studied pictures that are kept, at 4 MB each.
-const KEPT: usize = 32;
+/// Studied pictures that are kept, at 17 MB each.
+const KEPT: usize = 16;
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

@@ -6,24 +6,26 @@ FEATURES := crispen-rpc/ocio,crispen-rpc/oiio,crispen-ui/ocio,crispen-ui/oiio
 
 # The networks that select objects, judge depth and find faces. The commits fix which files
 # are fetched.
-MODEL_SOURCE := https://raw.githubusercontent.com/yformer/EfficientSAM/d525f622e6f640acf5a0fc37c7ca1f243da5bde0/weights
+MODEL_SOURCE := https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx
 DEPTH_SOURCE := https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx
 FACE_SOURCE := https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx
 MODEL_FOLDER := $(or $(CRISPEN_MODELS),$(or $(XDG_DATA_HOME),$(HOME)/.local/share)/crispen/models)
 
 models:
-	mkdir -p "$(MODEL_FOLDER)"
+	mkdir -p "$(MODEL_FOLDER)/sam2.1_small"
 	cd "$(MODEL_FOLDER)" && \
-	for half in encoder decoder; do \
-		curl --fail --location --remote-name "$(MODEL_SOURCE)/efficient_sam_vitt_$$half.onnx" || exit 1; \
+	for file in {vision_encoder,prompt_encoder_mask_decoder}.onnx{,_data}; do \
+		curl --fail --location --output "sam2.1_small/$$file" "$(MODEL_SOURCE)/$$file" || exit 1; \
 	done && \
 	curl --fail --location --output depth_anything_v2_small.onnx "$(DEPTH_SOURCE)" && \
 	curl --fail --location --remote-name "$(FACE_SOURCE)" && \
 	printf '%s  %s\n' \
 		afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c depth_anything_v2_small.onnx \
 		8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4 face_detection_yunet_2023mar.onnx \
-		84ed466ffcc5c1f8d08409bc34a23bb364ab2c15e402cb12d4335a42be0e0951 efficient_sam_vitt_encoder.onnx \
-		a62f8fa5ea080447c0689418d69e58f1e83e0b7adf9c142e2bd9bcc8045c0b11 efficient_sam_vitt_decoder.onnx \
+		aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119 sam2.1_small/vision_encoder.onnx \
+		260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456 sam2.1_small/vision_encoder.onnx_data \
+		079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f sam2.1_small/prompt_encoder_mask_decoder.onnx \
+		f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864 sam2.1_small/prompt_encoder_mask_decoder.onnx_data \
 		| sha256sum --check
 
 # Strict linting of everything (requires system OIIO/OCIO dev packages).

@@ -8,10 +8,12 @@ fn files_are_required_and_checked() {
     std::fs::create_dir_all(&folder).unwrap();
     let missing = Model::open(&folder).err().unwrap();
     assert!(matches!(missing, SegmentError::Missing(_)), "{missing}");
-    for half in ["encoder", "decoder"] {
-        let name = format!("efficient_sam_vitt_{half}.onnx");
-        std::fs::write(folder.join(name), b"something else").unwrap();
-    }
+    std::fs::create_dir(folder.join("sam2.1_small")).unwrap();
+    std::fs::write(
+        folder.join("sam2.1_small/vision_encoder.onnx"),
+        b"something else",
+    )
+    .unwrap();
     let missing = DepthModel::open(&folder).err().unwrap();
     assert!(matches!(missing, SegmentError::Missing(_)), "{missing}");
     let wrong = Model::open(&folder).err().unwrap();
