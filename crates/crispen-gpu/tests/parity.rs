@@ -323,6 +323,10 @@ fn every_tool_matches_the_reference() {
             c.primaries.saturation = 0.2;
         }),
         Case::new("blur", |c| c.blur.blur = [0.03, 0.01, 0.1]),
+        Case::new("soft detail", |c| {
+            (c.blur.sharpen, c.blur.sharpen_mix) = (0.5, 0.4);
+            c.blur.sharpen_radius = 0.01;
+        }),
         Case::new("sharpen", |c| {
             (c.blur.sharpen, c.blur.sharpen_radius) = (0.8, 0.01)
         }),

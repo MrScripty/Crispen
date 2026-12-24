@@ -1375,15 +1375,9 @@ impl<'a> Builder<'a> {
                 &[c.primaries.midtone_detail],
             );
         }
-        if c.blur.sharpen > 0.0 {
+        if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
-            g = self.pass(
-                Op::Sharpen,
-                &[g, soft],
-                size,
-                &[],
-                &[c.blur.sharpen, c.blur.coring],
-            );
+            g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
         }
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
@@ -2037,7 +2031,7 @@ fn is_spatial(c: &Corrector) -> bool {
     c.primaries.midtone_detail != 0.0
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
-        || c.blur.sharpen > 0.0
+        || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0

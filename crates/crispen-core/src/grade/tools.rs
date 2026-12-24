@@ -842,11 +842,22 @@ params! {
     /// Blur and sharpening. Radii are fractions of image height.
     BlurSharpen {
         blur: [f32; 3] = [0.0; 3],
-        /// 0..2.
+        /// 0..4.
         sharpen: f32 = 0.0,
         sharpen_radius: f32 = 0.0015,
+        /// 0..1 share of the sharpened detail that is kept. Below 1 it softens
+        /// into a haze that still has sharp edges, the mist of DaVinci Resolve.
+        sharpen_mix: f32 = 1.0,
         /// Differences below this level are left alone.
         coring: f32 = 0.0,
+    }
+}
+
+impl BlurSharpen {
+    /// How much of the detail to add, or to take away if negative.
+    pub fn detail(&self) -> Option<f32> {
+        let amount = self.sharpen_mix * (1.0 + self.sharpen) - 1.0;
+        (amount != 0.0).then_some(amount)
     }
 }
 

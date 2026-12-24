@@ -2405,7 +2405,7 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         "Sharpen",
         "blur.sharpen",
         &mut b.sharpen,
-        &number(0.0, 2.0, 0.0),
+        &number(0.0, 4.0, 0.0),
     );
     ui.slider(
         right.take_top(28.0),
@@ -2414,12 +2414,20 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut b.sharpen_radius,
         &number(0.0003, 0.01, 0.0015).decimals(4),
     );
-    ui.slider(
-        right.take_top(28.0),
+    let row = right.take_top(28.0);
+    ui.field(
+        row.column(0, 2, 8.0),
         "Coring",
         "blur.coring",
         &mut b.coring,
-        &number(0.0, 0.1, 0.0).decimals(3),
+        &number(0.0, 0.1, 0.0).decimals(3).speed(0.0001),
+    );
+    ui.field(
+        row.column(1, 2, 8.0),
+        "Mix",
+        "blur.sharpen_mix",
+        &mut b.sharpen_mix,
+        &number(0.0, 1.0, 1.0).speed(0.002),
     );
     right.take_top(8.0);
     if heading(ui, right.take_top(22.0), "Motion blur", "motion blur") {
