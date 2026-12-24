@@ -1,3 +1,6 @@
+> **Superseded.** This describes the first version, built on Bevy, CEF and Svelte.
+> The present design is in [docs/architecture.md](docs/architecture.md).
+
 # Crispen — Agent Prompts
 
 Detailed prompts for each parallel agent. Each agent should be given its prompt in full. All agents share the frozen contracts defined in Phase 0.

@@ -1,3 +1,6 @@
+> **Superseded.** This describes the first version, built on Bevy, CEF and Svelte.
+> The present design is in [docs/architecture.md](docs/architecture.md).
+
 # Crispen UI — Agent Prompts
 
 Detailed prompts for each agent phase. See `UI-PLAN.md` for the full architecture.
