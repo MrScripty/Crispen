@@ -50,28 +50,30 @@ jobs:
           ulimit -c unlimited
           make ci-build
 
-      - name: Show where a test crashed
-        if: failure()
-        env:
-          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
-        run: |
-          sudo apt-get install -y gdb > /dev/null
-          for core in /tmp/core.*; do
-            [ -e "$core" ] || continue
-            program=$(file "$core" | sed -E "s/.*execfn: '([^']*)'.*/\1/")
-            gdb -q -batch -ex "set debuginfod enabled on" -ex bt -ex "x/3i \$pc" \
-              -ex "info registers" -ex "thread apply all bt 12" "$program" "$core"
-          done
-
       - name: Count crashes (temporary)
-        if: failure()
+        if: always()
         run: |
+          grep -m1 'model name' /proc/cpuinfo; grep -o -m1 avx512f /proc/cpuinfo | head -1
+          ulimit -c unlimited
           cd crates/crispen
           for name in session objects; do
             test=$(find ../../target/debug -name "$name-*" -type f -perm -u+x | head -1)
             for setting in "A=1" "LP_NATIVE_VECTOR_WIDTH=256" "RUST_TEST_THREADS=1"; do
               bad=0
-              for i in 1 2 3 4 5 6 7 8; do env "$setting" timeout 300 "$test" > /tmp/out 2>&1 || bad=$((bad + 1)); done
-              echo "COUNT $name $setting: $bad of 8 failed"
+              for i in $(seq 15); do env "$setting" timeout 300 "$test" > /tmp/out 2>&1 || bad=$((bad + 1)); done
+              echo "COUNT $name $setting: $bad of 15 failed"
             done
+          done
+
+      - name: Show where a test crashed
+        if: always()
+        env:
+          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
+        run: |
+          sudo apt-get install -y gdb > /dev/null
+          for core in $(ls /tmp/core.* 2>/dev/null | head -4); do
+            [ -e "$core" ] || continue
+            program=$(file "$core" | sed -E "s/.*execfn: '([^']*)'.*/\1/")
+            gdb -q -batch -ex "set debuginfod enabled on" -ex bt -ex "x/3i \$pc" \
+              -ex "info registers" -ex "thread apply all bt 12" "$program" "$core"
           done
