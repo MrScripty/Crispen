@@ -992,17 +992,23 @@ fn an_object_is_graded_alone_after_a_click() {
 #[test]
 fn depth_is_found_and_a_light_is_dragged() {
     use crispen::core::grade::LightKind;
-    use crispen::segment::{GRID, SeeDepth, SegmentError};
+    use crispen::segment::{DEPTH_GRID, SeeDepth, SegmentError};
 
     /// The right side is near.
     struct Slope;
     impl SeeDepth for Slope {
+        fn side(&self) -> usize {
+            100
+        }
+
         fn depth(
             &self,
             _: usize,
             _: &dyn Fn(usize, usize) -> [f32; 3],
         ) -> Result<Vec<f32>, SegmentError> {
-            Ok((0..GRID * GRID).map(|i| (i % GRID) as f32).collect())
+            Ok((0..DEPTH_GRID * DEPTH_GRID)
+                .map(|i| (i % DEPTH_GRID) as f32)
+                .collect())
         }
     }
 

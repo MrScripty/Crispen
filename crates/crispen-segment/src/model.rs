@@ -45,9 +45,9 @@ const VIEW: [[usize; 4]; 3] = [[1, 32, 256, 256], [1, 64, 128, 128], [1, 256, 64
 
 pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 
-/// Another way to run the encoder, which takes nearly all of the time. It gets the
-/// picture as [`SIDE`]² pixels, already scaled as the network expects, and returns
-/// the three results one after the other.
+/// Another way to run a network, or its part that takes nearly all of the time. It
+/// gets the picture row by row, already scaled as the network expects, and returns
+/// all results one after the other.
 pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
 
 enum Encoder {

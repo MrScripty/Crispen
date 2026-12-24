@@ -10,8 +10,8 @@ use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
-    DEPTH_SIDE, DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point,
-    SIDE, SeeDepth, Segment, SegmentError, View, follow, select,
+    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point, SIDE,
+    SeeDepth, Segment, SegmentError, View, follow, select,
 };
 use serde::Serialize;
 
@@ -77,9 +77,13 @@ impl Finder {
         })
     }
 
-    fn depth_model(&self) -> Result<Arc<dyn SeeDepth>> {
+    fn depth_model(&self, engine: &Engine) -> Result<Arc<dyn SeeDepth>> {
         opened(&self.depth, || {
-            Ok(Arc::new(DepthModel::open(&crate::model_folder())?))
+            let other = |file: &[u8]| engine.depth_network(file);
+            Ok(Arc::new(DepthModel::open_with(
+                &crate::model_folder(),
+                other,
+            )?))
         })
     }
 
@@ -340,7 +344,7 @@ impl Work {
     }
 
     fn depth(&mut self, frames: &[u32]) -> Result<()> {
-        let model = self.finder.depth_model()?;
+        let model = self.finder.depth_model(&self.engine)?;
         let mut steady = Steady::default();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
@@ -352,7 +356,7 @@ impl Work {
                 pictures.push(self.picture(*f)?);
             }
             let judged = std::thread::scope(|threads| {
-                let judge = |p| model.depth(some.len(), &square(p, DEPTH_SIDE));
+                let judge = |p| model.depth(some.len(), &square(p, model.side()));
                 let started: Vec<_> = pictures
                     .iter()
                     .map(|p| threads.spawn(move || judge(p)))
@@ -620,7 +624,7 @@ impl Session {
                 "the first frame comes after the last".into(),
             ));
         }
-        self.finder.depth_model()?;
+        self.finder.depth_model(&self.engine)?;
         for job in &self.objects {
             if job.search == Search::Depth && job.target.clip == clip {
                 job.cancel();

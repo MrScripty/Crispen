@@ -19,6 +19,7 @@ use crate::color::perceptual;
 use crate::color::render::{self, OutputTransform, ToneMap, ToneScale};
 use crate::color::space::ColorSpace;
 use crate::color::white;
+use crate::depth::DEPTH_SIZE;
 use crate::grade::curve::{Curve, Domain};
 use crate::grade::graph::{
     BlendMode, Effect, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
@@ -804,14 +805,14 @@ impl<'a> Builder<'a> {
         self.resample(source)
     }
 
-    /// The ungraded picture as framed and as small as an outline, and where a
-    /// framed pixel lies in the small one. Outlines and depth are fitted to it.
-    fn guides(&mut self) -> ([TexId; 2], [f32; 6]) {
+    /// The ungraded picture as framed and as small as an outline or depth map, and
+    /// where a framed pixel lies in the small one. The maps are fitted to it.
+    fn guides(&mut self, cells: usize) -> ([TexId; 2], [f32; 6]) {
         let source = self.source(self.frame);
         let framed = self.framed();
-        let [w, h] = self.rq.source_size.map(|s| s as f32 / MASK_SIZE as f32);
+        let [w, h] = self.rq.source_size.map(|s| s as f32 / cells as f32);
         let f = [w, 0.0, 0.0, 0.0, h, 0.0, w.min(h).max(1.0)];
-        let small = self.pass(Op::Resample, &[source], [MASK_SIZE as u32; 2], &[], &f);
+        let small = self.pass(Op::Resample, &[source], [cells as u32; 2], &[], &f);
         let [a, b, x, c, d, y, _] = self.framing().placement(self.rq.source_size, self.size());
         ([framed, small], [a / w, b / w, x / w, c / h, d / h, y / h])
     }
@@ -825,7 +826,7 @@ impl<'a> Builder<'a> {
         };
         let at = self.params.len();
         self.params.extend(mask.values());
-        let (guides, f) = self.guides();
+        let (guides, f) = self.guides(MASK_SIZE);
         let k = self.pass(Op::Object, &guides, size, &[at as u32], &f);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
         let k = self.fit_to_source(k, o.post_filter);
@@ -856,7 +857,7 @@ impl<'a> Builder<'a> {
         let depth = self.rq.masks.depth(self.frame)?;
         let at = self.params.len();
         self.params.extend(depth.values());
-        let (guides, f) = self.guides();
+        let (guides, f) = self.guides(DEPTH_SIZE);
         Some(self.pass(Op::Depth, &guides, self.size(), &[at as u32], &f))
     }
 

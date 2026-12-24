@@ -55,7 +55,7 @@ impl MaskSource for Disc {
 
     /// A ball in front of a wall that recedes to the right.
     fn depth(&self, frame: u32) -> Option<Depth> {
-        let n = mask::MASK_SIZE;
+        let n = crispen_core::depth::DEPTH_SIZE;
         let values: Vec<f32> = (0..n * n)
             .map(|i| {
                 let at = |v: usize| v as f32 / n as f32 - 0.5;

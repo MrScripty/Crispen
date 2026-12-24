@@ -83,7 +83,7 @@ makes undo work.
 Parts of a face are masks too, drawn as ovals around the eyes, nose and mouth that
 a small network finds on each frame.
 
-Depth is the same kind of grid, found the same way, and its edges are fitted to
+Depth is a grid of 512 cells square, found the same way, and its edges are fitted to
 the picture too. It belongs to the media file, since it says nothing about a
 grade. Relighting takes the lean of each surface from it. Where depth jumps, one
 thing ends in front of another and there is no surface to light, so jumps count as

@@ -81,7 +81,7 @@ fn a_floor_comes_nearer_towards_the_bottom() {
     let model = DepthModel::open(&folder).unwrap();
     // A checkered floor under a plain sky.
     let pixel = |x: usize, y: usize| {
-        let [x, y] = [x, y].map(|v| (v as f32 + 0.5) / DEPTH_SIDE as f32);
+        let [x, y] = [x, y].map(|v| (v as f32 + 0.5) / model.side() as f32);
         let below = y - 0.45;
         if below <= 0.0 {
             return [0.55, 0.7, 0.9];
@@ -94,8 +94,9 @@ fn a_floor_comes_nearer_towards_the_bottom() {
         }
     };
     let near = model.depth(1, &pixel).unwrap();
-    let row = |y: usize| near[y * GRID..][..GRID].iter().sum::<f32>() / GRID as f32;
-    let rows = [0.2, 0.6, 0.75, 0.95].map(|y| row((y * GRID as f32) as usize));
+    let row =
+        |y: usize| near[y * DEPTH_GRID..][..DEPTH_GRID].iter().sum::<f32>() / DEPTH_GRID as f32;
+    let rows = [0.2, 0.6, 0.75, 0.95].map(|y| row((y * DEPTH_GRID as f32) as usize));
     assert!(rows.is_sorted(), "{rows:?}");
 }
 

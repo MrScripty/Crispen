@@ -8,6 +8,7 @@ use super::block::{light, output};
 use super::plan::{EffectError, EffectHost, NoEffects, Op, Pass, Plan};
 use super::point::{self, LUMA, Params, Site};
 use crate::color::transfer::{decode_rgb, encode_rgb};
+use crate::depth::DEPTH_SIZE;
 use crate::image::Image;
 use crate::mask::MASK_SIZE;
 use crate::math::{Rgb, dot, mix, mix3, ramp};
@@ -498,7 +499,7 @@ fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
 
 /// Depth at a pixel, taken from the cells around it that look like it.
 fn depth(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
-    let n = MASK_SIZE as i32;
+    let n = DEPTH_SIZE as i32;
     let x = p.f[0] * s.x + p.f[1] * s.y + p.f[2];
     let y = p.f[3] * s.x + p.f[4] * s.y + p.f[5];
     if x < 0.0 || y < 0.0 || x > n as f32 || y > n as f32 {
@@ -520,7 +521,12 @@ fn depth(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
     }
     let mean = mean.map(|m| m / total);
     let spread = (squares / total - dot(mean, mean)).max(0.0);
-    let here = rgb(src[0].clamped(s.x as i32, s.y as i32));
+    // Film grain must not decide between two cells.
+    let around = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j)));
+    let here = around.fold([0.0f32; 3], |sum, (i, j)| {
+        let v = src[0].clamped(s.x as i32 + i, s.y as i32 + j);
+        std::array::from_fn(|k| sum[k] + v[k] / 9.0)
+    });
     let (mut sum, mut weight) = (0.0, 0.0);
     for c in cells() {
         let g = rgb(src[1].clamped(c.0, c.1));

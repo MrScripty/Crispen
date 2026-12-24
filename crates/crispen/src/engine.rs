@@ -221,27 +221,45 @@ impl Engine {
         new
     }
 
-    /// Runs the slow part of finding objects on this engine's GPU. `None` if there
-    /// is none, or it is only a program that imitates one.
-    #[cfg(feature = "objects")]
-    #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
+    /// The GPU for neural networks. `None` if there is none, or it is only a
+    /// program that imitates one.
+    #[cfg(all(feature = "objects", feature = "gpu"))]
+    fn network_gpu(&self) -> Option<&crispen_gpu::Context> {
+        let Backend::Gpu(r) = &self.backend else {
+            return None;
+        };
+        let kind = r.context().adapter.get_info().device_type;
+        (kind != crispen_gpu::wgpu::DeviceType::Cpu).then(|| r.context())
+    }
+
+    /// Runs the slow part of finding objects on this engine's GPU, if it can.
+    #[cfg(all(feature = "objects", feature = "gpu"))]
     pub(crate) fn encoder(
         &self,
         structure: &[u8],
         weights: &[u8],
     ) -> Option<crispen_segment::Encode> {
-        match &self.backend {
-            #[cfg(feature = "gpu")]
-            Backend::Gpu(r) => {
-                let ctx = r.context();
-                if ctx.adapter.get_info().device_type == crispen_gpu::wgpu::DeviceType::Cpu {
-                    return None;
-                }
-                let e = crispen_gpu::ObjectEncoder::new(ctx, structure, weights)?;
-                Some(Box::new(move |p| e.run(p).map_err(|e| e.to_string())))
-            }
-            Backend::Cpu => None,
-        }
+        let e = crispen_gpu::ObjectEncoder::new(self.network_gpu()?, structure, weights)?;
+        Some(Box::new(move |p| e.run(p).map_err(|e| e.to_string())))
+    }
+
+    /// Judges depth on this engine's GPU, if it can. The side of the pictures that
+    /// it takes comes first.
+    #[cfg(all(feature = "objects", feature = "gpu"))]
+    pub(crate) fn depth_network(&self, file: &[u8]) -> Option<(usize, crispen_segment::Encode)> {
+        let d = crispen_gpu::DepthNetwork::new(self.network_gpu()?, file)?;
+        let run = move |p: &[[f32; 4]]| d.run(p).map_err(|e| e.to_string());
+        Some((crispen_gpu::DEPTH_PICTURE_SIDE, Box::new(run)))
+    }
+
+    #[cfg(all(feature = "objects", not(feature = "gpu")))]
+    pub(crate) fn encoder(&self, _: &[u8], _: &[u8]) -> Option<crispen_segment::Encode> {
+        None
+    }
+
+    #[cfg(all(feature = "objects", not(feature = "gpu")))]
+    pub(crate) fn depth_network(&self, _: &[u8]) -> Option<(usize, crispen_segment::Encode)> {
+        None
     }
 
     /// Use other OpenFX plug-ins than the ones installed on the machine.

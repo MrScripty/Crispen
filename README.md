@@ -142,12 +142,13 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
-The slow part of selecting objects runs on the graphics card if there is one, and
-the rest on the CPU. On a laptop with an RTX 5090 and 24 cores, both busy with
-other work, the first click on a frame took one to two seconds and further clicks a
-tenth to half a second. Following took about 0.4 seconds a frame, depth one to one
-and a half, and a face a tenth. Without a graphics card the first click takes five
-seconds or more, and so does each frame while following.
+The slow part of selecting objects, and all of finding depth, run on the graphics
+card if there is one, and the rest on the CPU. On a laptop with an RTX 5090 and 24
+cores, both busy with other work, the first click on a frame took one to two seconds
+and further clicks a tenth to half a second. Following took about 0.4 seconds a
+frame, depth a quarter to a third, and a face a tenth. Without a graphics card the first click takes
+five seconds or more, so does each frame while following, and depth takes one to one
+and a half and is less fine.
 
 ### AI noise reduction
 
@@ -342,9 +343,9 @@ right answer to measure against. On the same shots:
 
 - Three or four clicks select a whole person in both, and the selections overlap by
   69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
-- Both order the picture by depth nearly alike, with a rank correlation of 0.94 to
-  0.98, and 0.82 in a shot with a large blurred head in front. Resolve's edges are
-  cleaner. The post-filter of a depth key was not part of this comparison.
+- Both order the picture by depth nearly alike, with a rank correlation of 0.97 to
+  0.98, and 0.94 in a shot with a large blurred head in front. Edges lie in nearly
+  the same places; Resolve shows a few more thin things, such as stands far away.
 
 ## Speed
 

@@ -1,7 +1,8 @@
-// The layers of SAM 2.1's image encoder. A grid of tokens lies row by row, and
-// the channels of each token come in groups of four. Weights are blocks that take
-// one group to another, ordered by output group and input group.
-// `F` is put before this file: f16 where the graphics card has it, or f32.
+// Layers of neural networks that study pictures. A grid of tokens lies row by row,
+// and the channels of each token come in groups of four. Weights are blocks that
+// take one group to another, ordered by output group, input group and place.
+// Put before this file are `F`, which is f16 where the graphics card has it or f32,
+// `HEAD`, the groups of channels in a head, and `SCALE`, 1 / sqrt(channels in a head).
 
 struct Step {
     // Grid of the result, and of what goes in.
@@ -16,21 +17,19 @@ struct Step {
     dst: u32,
     // Where to find what else is added, or NOTHING.
     plus: u32,
-    // Linear: bend the result. Attention: queries are the largest of 2×2.
+    // Linear: bend the result. Attention: queries are the largest of 2×2, or
+    // which head it is. Conv: cut off what is negative, 1 before and 2 after.
     special: u32,
     heads: u32,
-    // Sides of the squares that queries and keys share.
+    // Attention: sides of the squares that queries and keys share, or how many
+    // keys count. Layers with places: the step between them, and their side.
     queries: u32,
     keys: u32,
-    // Attention over the whole grid: which head, and where scores are kept.
+    // Attention over the whole grid: where scores are kept.
     scores: u32,
 }
 
 const NOTHING: u32 = 0xffffffffu;
-// Groups of channels per head.
-const HEAD: u32 = 24u;
-// 1 / sqrt(96)
-const SCALE: f32 = 0.10206207;
 
 @group(0) @binding(0) var<uniform> S: Step;
 @group(0) @binding(1) var<storage, read> W: array<mat4x4<F>>;
@@ -38,18 +37,18 @@ const SCALE: f32 = 0.10206207;
 
 fn constant(i: u32) -> vec4<F> { return W[i / 4u][i % 4u]; }
 
-// 7×7 weights at every fourth pixel, and what the network knows about places.
+// Weights of the picture around every few pixels, and what the network knows about
+// places. `heads` pixels hang over the edge.
 @compute @workgroup_size(8, 8)
 fn patches(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= S.size) || id.z >= S.groups_out { return; }
     var sum = vec4<f32>(0.0);
-    var w = S.weights + id.z * 49u;
-    for (var j = 0; j < 7; j++) {
-        for (var i = 0; i < 7; i++) {
-            let p = vec2<i32>(id.xy) * 4 + vec2<i32>(i, j) - 3;
-            if all(p >= vec2<i32>(0)) && all(p < vec2<i32>(S.before)) {
-                sum += vec4<f32>(W[w] * V[S.src + u32(p.y) * S.before.x + u32(p.x)]);
-            }
+    var w = S.weights + id.z * S.keys * S.keys;
+    for (var j = 0u; j < S.keys; j++) {
+        for (var i = 0u; i < S.keys; i++) {
+            let p = id.xy * S.queries + vec2<u32>(i, j) - S.heads;
+            // Places before the start wrap around to very large ones.
+            if all(p < S.before) { sum += vec4<f32>(W[w] * V[S.src + p.y * S.before.x + p.x]); }
             w++;
         }
     }
@@ -137,9 +136,9 @@ fn pool(@builtin(global_invocation_id) id: vec3<u32>) {
     V[S.dst + (id.y * S.size.x + id.x) * n + id.z] = max(max(V[i], V[i + n]), max(V[i + row], V[i + row + n]));
 }
 
-var<private> query: array<vec4<F>, 24>;
+var<private> query: array<vec4<F>, HEAD>;
 var<private> share: array<f32, 196>;
-var<private> found: array<vec4<f32>, 24>;
+var<private> found: array<vec4<f32>, HEAD>;
 
 // Every token looks at those in the same square. Tokens hold queries, keys and
 // values, each for all heads.
@@ -205,6 +204,11 @@ fn score(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = 0u; i < 4u; i++) { V[dst + i] = vec4<F>(sum[i] * SCALE); }
 }
 
+fn scored(at: u32, k: u32) -> vec4<f32> {
+    let left = vec4<u32>(k * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(S.keys);
+    return select(vec4<f32>(-1e30), vec4<f32>(V[at + k * 4u]), left);
+}
+
 // Turn the scores of a query into shares that add up to 1.
 @compute @workgroup_size(64)
 fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -212,15 +216,15 @@ fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= n * 4u { return; }
     let first = S.scores + (id.x / 4u) * n * 4u + id.x % 4u;
     var most = vec4<f32>(-1e30);
-    for (var k = 0u; k < n; k++) { most = max(most, vec4<f32>(V[first + k * 4u])); }
+    for (var k = 0u; k < n; k++) { most = max(most, scored(first, k)); }
     let top = max(max(most.x, most.y), max(most.z, most.w));
     var total = 0.0;
     for (var k = 0u; k < n; k++) {
-        total += dot(exp(vec4<f32>(V[first + k * 4u]) - top), vec4<f32>(1.0));
+        total += dot(exp(scored(first, k) - top), vec4<f32>(1.0));
     }
     // Kept large, since half precision has few digits for small numbers.
     for (var k = 0u; k < n; k++) {
-        V[first + k * 4u] = vec4<F>(exp(vec4<f32>(V[first + k * 4u]) - top) * (256.0 / total));
+        V[first + k * 4u] = vec4<F>(exp(scored(first, k) - top) * (256.0 / total));
     }
 }
 
@@ -249,4 +253,60 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = S.groups_out;
     let i = S.dst + (id.y * S.size.x + id.x) * n + id.z;
     V[i] += V[S.src + (id.y / 2u * S.before.x + id.x / 2u) * n + id.z] + constant(S.offsets + id.z);
+}
+
+// 3×3 weights around every place, or every second one.
+@compute @workgroup_size(8, 8)
+fn conv(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= S.size) || id.z >= S.groups_out { return; }
+    let n = S.groups_in;
+    var sum = vec4<F>(0.0);
+    for (var tap = 0u; tap < 9u; tap++) {
+        let p = id.xy * S.queries + vec2<u32>(tap % 3u, tap / 3u) - 1u;
+        if any(p >= S.before) { continue; }
+        let src = S.src + (p.y * S.before.x + p.x) * n;
+        var w = S.weights + id.z * n * 9u + tap;
+        for (var i = 0u; i < n; i++) {
+            var v = V[src + i];
+            if S.special == 1u { v = max(v, vec4<F>(0.0)); }
+            sum += W[w] * v;
+            w += 9u;
+        }
+    }
+    let i = (id.y * S.size.x + id.x) * S.groups_out + id.z;
+    var o = vec4<f32>(sum) + vec4<f32>(constant(S.offsets + id.z));
+    if S.special == 2u { o = max(o, vec4<f32>(0.0)); }
+    if S.plus != NOTHING { o += vec4<f32>(V[S.plus + i]); }
+    V[S.dst + i] = vec4<F>(o);
+}
+
+// Every place becomes a square of several.
+@compute @workgroup_size(8, 8)
+fn enlarge(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= S.size) || id.z >= S.groups_out { return; }
+    let n = S.groups_in;
+    let p = id.xy / S.keys;
+    let place = id.xy % S.keys;
+    let src = S.src + (p.y * S.before.x + p.x) * n;
+    let w = S.weights + id.z * n * S.keys * S.keys + place.y * S.keys + place.x;
+    var sum = vec4<F>(0.0);
+    for (var i = 0u; i < n; i++) { sum += W[w + i * S.keys * S.keys] * V[src + i]; }
+    let dst = S.dst + (id.y * S.size.x + id.x) * S.groups_out + id.z;
+    V[dst] = sum + constant(S.offsets + id.z);
+}
+
+// Another size, with the corners in the same places.
+@compute @workgroup_size(8, 8)
+fn stretch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= S.size) || id.z >= S.groups_out { return; }
+    let n = S.groups_out;
+    let p = vec2<f32>(id.xy) * vec2<f32>(S.before - 1u) / vec2<f32>(S.size - 1u);
+    let a = min(vec2<u32>(p), S.before - 1u);
+    let b = min(a + 1u, S.before - 1u);
+    let t = p - vec2<f32>(a);
+    let up = S.src + a.y * S.before.x * n + id.z;
+    let low = S.src + b.y * S.before.x * n + id.z;
+    let upper = mix(vec4<f32>(V[up + a.x * n]), vec4<f32>(V[up + b.x * n]), t.x);
+    let lower = mix(vec4<f32>(V[low + a.x * n]), vec4<f32>(V[low + b.x * n]), t.x);
+    V[S.dst + (id.y * S.size.x + id.x) * n + id.z] = vec4<F>(mix(upper, lower, t.y));
 }

@@ -406,6 +406,7 @@ fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
 // ── Object masks ────────────────────────────────────────────────────────────
 
 const MASK_SIZE: i32 = 256;
+const DEPTH_SIZE: i32 = 512;
 
 @compute @workgroup_size(8, 8)
 fn object_mask(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -464,7 +465,7 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let s = vec3<f32>(site(id), 1.0);
     let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
-    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE))) {
+    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(DEPTH_SIZE))) {
         put(id, vec4<f32>(0.0));
         return;
     }
@@ -486,7 +487,11 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     mean /= total;
     let spread = max(squares / total - dot(mean, mean), 0.0);
-    let here = load(t0, vec2<i32>(id.xy)).rgb;
+    // Film grain must not decide between two cells.
+    var here = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) { here += load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j)).rgb / 9.0; }
+    }
     var sum = 0.0;
     var weight = 0.0;
     for (var j = -2; j <= 2; j++) {
@@ -496,8 +501,8 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
             let g = load(t1, cell).rgb - here;
             let unlike = 1.0 + dot(g, g) / (0.1 * spread + 1e-5);
             let w = exp(-0.5 * dot(d, d)) / (unlike * unlike);
-            let c = clamp(cell, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
-            sum += w * P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
+            let c = clamp(cell, vec2<i32>(0), vec2<i32>(DEPTH_SIZE - 1));
+            sum += w * P[A.u0.x + u32(c.y * DEPTH_SIZE + c.x)];
             weight += w;
         }
     }
