@@ -154,13 +154,21 @@ methods! {
     };
     /// Follow a node's selected object from a frame that has its outline to another frame, forward or backward. Takes one to two seconds a frame; when `state` is still `running` in the answer, follow it with `get_object`. Frames that were not reached are left ungraded by this node.
     job track_object(TrackObject) = |s, p| Ok(s.track_object(target(p.clip, p.scope), p.node, p.from, p.to)?);
-    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame`, or the largest there. Then grade as usual, for example `midtone_detail` below 0 on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
+    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame`, or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
     job select_face(SelectFace) = |s, p| {
         let info = s.media_info(p.clip)?;
         let [first, last] = s.project().clip(p.clip)?.span(info.frames);
         let range = [p.from.unwrap_or(first.min(p.frame)), p.to.unwrap_or(last.max(p.frame))];
         let part = parse(p.part.into())?;
         Ok(s.select_face(target(p.clip, p.scope), p.node, part, p.frame, p.place, range)?)
+    };
+    /// Retouch a face on frames `from` to `to` (default: the frames in use) in one step. Adds three nodes named Skin, Eyes and Lips behind the others that smooth the skin, brighten the eyes and give the lips more color, a little of each; `nodes` in the answer has their ids. Change them with `adjust_node`: `skin.amount` (0 to 1), `skin.size` for larger blemishes, `skin.texture` for pores. Which face is as in `select_face`. When `state` is still `running`, follow it with `get_object` on the first node. If no face was found, `undo` takes the nodes away again.
+    edit retouch_face(RetouchFace) = |s, p| {
+        let info = s.media_info(p.clip)?;
+        let [first, last] = s.project().clip(p.clip)?.span(info.frames);
+        let range = [p.from.unwrap_or(first.min(p.frame)), p.to.unwrap_or(last.max(p.frame))];
+        let (job, nodes) = s.retouch_face(target(p.clip, p.scope), p.frame, p.place, range)?;
+        data(json!({"nodes": nodes, "state": job.status().state}))
     };
     /// Which frames have an outline of a node's object, as first and last, and how its latest selection or tracking went.
     read get_object(NodeOnly) = |s, p| {
@@ -1017,6 +1025,12 @@ params! {
     SelectFace {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
         part: String,
+        #[serde(default)] frame: u32,
+        place: Option<[f32; 2]>,
+        from: Option<u32>, to: Option<u32>,
+    }
+    RetouchFace {
+        clip: u32, #[serde(default)] scope: GradeScope,
         #[serde(default)] frame: u32,
         place: Option<[f32; 2]>,
         from: Option<u32>, to: Option<u32>,

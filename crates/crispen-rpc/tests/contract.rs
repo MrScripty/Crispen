@@ -552,6 +552,8 @@ fn objects_need_the_model_and_are_then_selected() {
     let e = r.err("select_face", json!({"clip": 1, "part": "skin"}));
     assert!(e.message.contains("yunet"), "{e:?}");
     r.err("select_face", json!({"clip": 1, "part": "knees"}));
+    let e = r.err("retouch_face", json!({"clip": 1}));
+    assert!(e.message.contains("yunet"), "{e:?}");
     let e = r.err("find_depth", json!({"clip": 1}));
     assert!(e.message.contains("depth_anything_v2_small.onnx"), "{e:?}");
     assert_eq!(r.ok("get_depth", json!({"clip": 1}))["frames"], json!([]));

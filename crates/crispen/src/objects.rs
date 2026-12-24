@@ -15,6 +15,7 @@ use crispen_segment::{
 };
 use serde::Serialize;
 
+use crate::core::Corrector;
 use crate::engine::{Engine, FrameOptions, FrameView};
 use crate::export::{JobState, Worker};
 use crate::masks::MaskLibrary;
@@ -317,6 +318,28 @@ impl ObjectJob {
     }
 }
 
+/// The name and settings of a node that retouches part of a face.
+fn retouch(part: FacePart) -> (&'static str, Corrector) {
+    let mut c = Corrector::default();
+    c.object.blur = 0.003;
+    let label = match part {
+        FacePart::Skin | FacePart::Face => {
+            c.skin.amount = 0.6;
+            "Skin"
+        }
+        FacePart::Eyes => {
+            c.primaries.gain.master = 1.08;
+            c.primaries.contrast = 1.08;
+            "Eyes"
+        }
+        FacePart::Lips => {
+            c.primaries.saturation = 1.12;
+            "Lips"
+        }
+    };
+    (label, c)
+}
+
 /// What a job works with, independent of later edits.
 struct Work {
     job: Arc<ObjectJob>,
@@ -422,20 +445,23 @@ impl Work {
         Ok(Some(close.unwrap_or(rough)))
     }
 
-    fn draw(&self, frame: u32, picture: &Image, face: &Face, part: FacePart) {
+    /// Store each part's outline in the mask named with it.
+    fn draw(&self, frame: u32, picture: &Image, face: &Face, parts: &[(FacePart, String)]) {
         let aspect = picture.width as f32 / picture.height as f32;
         let color = bright(picture);
-        let outline = face.outline(part, aspect, &|[x, y]| color(x / aspect, y));
-        let mask = Mask::new(&outline);
-        self.masks.insert(self.clip.id, &self.mask, frame, mask);
+        for (part, mask) in parts {
+            let outline = face.outline(*part, aspect, &|[x, y]| color(x / aspect, y));
+            let outline = Mask::new(&outline);
+            self.masks.insert(self.clip.id, mask, frame, outline);
+        }
         self.job.found(frame);
     }
 
-    /// Draw part of the face at a place, or the largest, on frames `from` to `to`,
+    /// Draw parts of the face at a place, or the largest, on frames `from` to `to`,
     /// starting at `frame`.
     fn follow_face(
         &mut self,
-        part: FacePart,
+        parts: &[(FacePart, String)],
         at: Option<[f32; 2]>,
         frame: u32,
         [from, to]: [u32; 2],
@@ -465,7 +491,7 @@ impl Work {
             }
         };
         let first = first.ok_or_else(|| Error::Invalid("no face was found there".into()))?;
-        self.draw(frame, &picture, &first, part);
+        self.draw(frame, &picture, &first, parts);
         let ahead: Vec<u32> = (frame + 1..=to).collect();
         for frames in [ahead, (from..frame).rev().collect()] {
             let mut last = first;
@@ -492,9 +518,9 @@ impl Work {
                 let steps = missed.len() as f32 + 1.0;
                 for (i, (f, picture)) in missed.drain(..).enumerate() {
                     let between = last.towards(&now, (i + 1) as f32 / steps);
-                    self.draw(f, &picture, &between, part);
+                    self.draw(f, &picture, &between, parts);
                 }
-                self.draw(f, &picture, &now, part);
+                self.draw(f, &picture, &now, parts);
                 last = now;
             }
         }
@@ -733,22 +759,9 @@ impl Session {
         part: FacePart,
         at: u32,
         place: Option<[f32; 2]>,
-        [from, to]: [u32; 2],
+        range: [u32; 2],
     ) -> Result<Arc<ObjectJob>> {
-        let info = self.media_info(t.clip)?;
-        self.check_frame(&info, at.max(to))?;
-        if !(from..=to).contains(&at) {
-            let e = "the frame to start from must be one of those to select on";
-            return Err(Error::Invalid(e.into()));
-        }
-        let size = [info.width, info.height];
-        let framing = self.project().clip(t.clip)?.framing(at, size);
-        let place = place.map(|p| framing.to_source(size, p));
-        let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
-        if place.as_ref().is_some_and(|p| !inside(p)) {
-            return Err(Error::Invalid("the point is outside the picture".into()));
-        }
-        self.finder.face_model()?;
+        let place = self.face_place(t.clip, at, place, range)?;
         let mask = self.masks.fork(t.clip, None);
         self.edit_node(t, node, None, |c| {
             let o = &mut c.object;
@@ -760,9 +773,77 @@ impl Session {
                 job.cancel();
             }
         }
-        let total = to - from + 1;
+        self.start_face(t, node, vec![(part, mask)], place, at, range)
+    }
+
+    /// Retouch a face on frames `from` to `to`: adds nodes behind the others that
+    /// smooth its skin, brighten its eyes and give its lips more color, a little of
+    /// each. Returns the search, which belongs to the first of them, and all three.
+    /// Of several faces it takes the one at `place` on frame `at`, or the largest.
+    pub fn retouch_face(
+        &mut self,
+        t: Target,
+        at: u32,
+        place: Option<[f32; 2]>,
+        range: [u32; 2],
+    ) -> Result<(Arc<ObjectJob>, [NodeId; 3])> {
+        let place = self.face_place(t.clip, at, place, range)?;
+        self.project().grade(t)?;
+        let parts = [FacePart::Skin, FacePart::Eyes, FacePart::Lips];
+        let parts = parts.map(|part| (part, self.masks.fork(t.clip, None)));
+        let nodes = self.edit(None, |p| {
+            let graph = &mut p.grade_mut(t)?.graph;
+            let mut nodes = [0; 3];
+            for (id, (part, mask)) in nodes.iter_mut().zip(&parts) {
+                let (label, mut c) = retouch(*part);
+                (c.object.enabled, c.object.mask) = (true, mask.clone());
+                c.object.frame = at;
+                *id = graph.append(c);
+                graph.node_mut(*id)?.label = label.into();
+            }
+            Ok(nodes)
+        })?;
+        let job = self.start_face(t, nodes[0], parts.into(), place, at, range)?;
+        Ok((job, nodes))
+    }
+
+    /// Check where to look for a face, and find that place in the source.
+    fn face_place(
+        &mut self,
+        clip: ClipId,
+        at: u32,
+        place: Option<[f32; 2]>,
+        [from, to]: [u32; 2],
+    ) -> Result<Option<[f32; 2]>> {
+        let info = self.media_info(clip)?;
+        self.check_frame(&info, at.max(to))?;
+        if !(from..=to).contains(&at) {
+            let e = "the frame to start from must be one of those to select on";
+            return Err(Error::Invalid(e.into()));
+        }
+        let size = [info.width, info.height];
+        let framing = self.project().clip(clip)?.framing(at, size);
+        let place = place.map(|p| framing.to_source(size, p));
+        let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+        if place.as_ref().is_some_and(|p| !inside(p)) {
+            return Err(Error::Invalid("the point is outside the picture".into()));
+        }
+        self.finder.face_model()?;
+        Ok(place)
+    }
+
+    fn start_face(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        parts: Vec<(FacePart, String)>,
+        place: Option<[f32; 2]>,
+        at: u32,
+        [from, to]: [u32; 2],
+    ) -> Result<Arc<ObjectJob>> {
+        let (mask, total) = (parts[0].1.clone(), to - from + 1);
         self.start(Search::Object, t, node, mask, total, at, move |w| {
-            w.follow_face(part, place, at, [from, to])
+            w.follow_face(&parts, place, at, [from, to])
         })
     }
 

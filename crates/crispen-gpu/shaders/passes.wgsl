@@ -246,7 +246,8 @@ fn atrous(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var i = -2; i <= 2; i++) {
             let v = split(load(t0, p + vec2<i32>(i, j) * i32(A.u0.x)));
             let d = v - c;
-            let w = taps[abs(i)] * taps[abs(j)] * exp(-vec2<f32>(d.x * d.x, dot(d.yz, d.yz)) * n);
+            var w = taps[abs(i)] * taps[abs(j)] * exp(-vec2<f32>(d.x * d.x, dot(d.yz, d.yz)) * n);
+            if A.f0.z > 0.0 { w.y *= w.x / max(taps[abs(i)] * taps[abs(j)], 1e-10); }
             sum += v * w.xyy;
             total += w;
         }
@@ -318,6 +319,15 @@ fn guide_apply(@builtin(global_invocation_id) id: vec3<u32>) {
 fn lerp(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     put(id, mix(soft(t0, id), soft(t1, id), A.f0.x));
+}
+
+@compute @workgroup_size(8, 8)
+fn retouch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let g = textureLoad(t0, p, 0);
+    let smoothed = textureLoad(t2, p, 0).rgb + (g.rgb - textureLoad(t1, p, 0).rgb) * A.f0.y;
+    put(id, vec4<f32>(mix(g.rgb, smoothed, A.f0.x), g.a));
 }
 
 @compute @workgroup_size(8, 8)

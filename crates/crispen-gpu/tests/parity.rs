@@ -368,6 +368,7 @@ fn every_tool_matches_the_reference() {
             (c.noise_reduction.luma, c.noise_reduction.chroma) = (0.5, 0.6)
         }),
         Case::new("detail", |c| c.primaries.midtone_detail = 0.6),
+        Case::new("skin", |c| (c.skin.amount, c.skin.texture) = (0.8, 0.6)),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
         Case::new("glow", |c| (c.glow.amount, c.glow.threshold) = (0.6, 0.0)),

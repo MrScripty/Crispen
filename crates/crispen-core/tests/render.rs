@@ -1259,6 +1259,30 @@ fn mist_spreads_light_without_adding_any() {
 }
 
 #[test]
+fn skin_smoothing_evens_out_blemishes_and_keeps_texture_and_edges() {
+    // Skin with a spot, pores, and a dark feature on the right.
+    let src = Image::from_fn(400, 400, |x, y| {
+        let spot = (x as f32 - 120.0).hypot(y as f32 - 200.0) < 3.0;
+        let pore = if (x + y) % 2 == 0 { 0.01 } else { -0.01 };
+        let v = if x >= 300 { 0.15 } else { 0.6 } - if spot { 0.05 } else { 0.0 } + pore;
+        [v, v * 0.8, v * 0.7, 1.0]
+    });
+    let out = srgb(&edited(|c| c.skin.amount = 1.0), &src);
+    let mean = |i: &Image, x: u32, y: u32| {
+        let near = [(0, 0), (1, 0), (0, 1), (1, 1)];
+        near.map(|(a, b)| i.at(x + a, y + b)[0]).iter().sum::<f32>() / 4.0
+    };
+    let spot = |i: &Image| mean(i, 60, 200) - mean(i, 120, 200);
+    assert!(spot(&out) < 0.5 * spot(&src), "{}", spot(&out));
+    let pore = |i: &Image| (i.at(60, 200)[0] - i.at(61, 200)[0]).abs();
+    assert!(pore(&out) > 0.8 * pore(&src), "{}", pore(&out));
+    for x in [290, 297, 301, 308] {
+        let change = mean(&out, x, 200) - mean(&src, x, 200);
+        assert!(change.abs() < 0.01, "{x}: {change}");
+    }
+}
+
+#[test]
 fn despill_neutralizes_the_screen_and_spares_other_colors() {
     let colors: [[f32; 3]; 5] = [
         [0.2, 0.8, 0.25],
