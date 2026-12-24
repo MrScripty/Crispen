@@ -718,14 +718,29 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     falloff(d, q.f(near), q.f(near + 1)) * falloff((p[0] - middle).abs(), reach, soft)
 }
 
-/// Clean, clip and invert a matte after any spatial cleanup.
-pub fn finish_matte(q: Params, b: usize, k: f32) -> f32 {
+/// Tones, clipping and cleaning of a matte, before it is blurred. The curves of
+/// the three tones and the order are fitted to DaVinci Resolve.
+pub fn matte_levels(q: Params, b: usize, k: f32) -> f32 {
+    let mut k = k.clamp(0.0, 1.0);
+    let [low, mid, high] = q.v3(b + node::Q_TONE);
+    if low != 0.0 || mid != 0.0 || high != 0.0 {
+        let rest = 1.0 - k;
+        let rise = 1.4688 * k.powf(0.7767) * (1.0 - 0.9726 * k).powf(-0.2543);
+        let p = k * rest;
+        let middle = p.sqrt() * (1.7841 + 1.9367 * p.sqrt() + 0.9784 * p);
+        k = (k + rise * (low * rest * rest + mid * middle + high * k * k)).clamp(0.0, 1.0);
+    }
     let at = b + node::Q_LEVELS;
-    let shift = q.f(b + node::Q_IN_OUT) * 0.5;
-    let k = ((k + shift).clamp(0.0, 1.0) - q.f(at)) / (q.f(at + 1) - q.f(at)).max(1e-4);
-    let k = k.clamp(0.0, 1.0);
-    let (black, white) = (q.f(at + 2) * 0.5, 1.0 - q.f(at + 3) * 0.5);
-    let k = ((k - black) / (white - black).max(1e-4)).clamp(0.0, 1.0);
+    let clip = |k: f32, lo: f32, hi: f32| ((k - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+    k = clip(k, q.f(at), q.f(at + 1));
+    k = clip(k, q.f(at + 2), 1.0);
+    clip(k, 0.0, 1.0 - q.f(at + 3))
+}
+
+/// Move the edge of a blurred matte, and invert it.
+pub fn finish_matte(q: Params, b: usize, k: f32) -> f32 {
+    let edge = q.f(b + node::Q_IN_OUT);
+    let k = ((k - (-edge).max(0.0)) / (1.0 - edge.abs()).max(1e-4)).clamp(0.0, 1.0);
     if q.f(b + node::Q_INVERT) != 0.0 {
         1.0 - k
     } else {
@@ -829,7 +844,8 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
     }
     let mut k = windows(q, b, s) * external;
     if flags & flag::QUALIFIER != 0 {
-        k *= finish_matte(q, b, matte.unwrap_or_else(|| qualify(q, b, x)));
+        let matte = matte.unwrap_or_else(|| matte_levels(q, b, qualify(q, b, x)));
+        k *= finish_matte(q, b, matte);
     }
     if q.f(b + node::KEY_INVERT) != 0.0 {
         k = 1.0 - k;

@@ -555,6 +555,8 @@ params! {
         blue: Band = Band::default(),
         /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
         samples: Vec<[f32; 3]> = Vec::new(),
+        /// [`KeyShape`] has useful values for the next four.
+        ///
         /// How far from the samples' hue and saturation a color is still fully
         /// selected in 3D mode, and over what distance the key then fades out.
         tolerance: f32 = 0.015,
@@ -584,19 +586,57 @@ impl Qualifier {
     }
 }
 
+/// Starting points for a 3D key, after DaVinci Resolve's shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyShape {
+    Flat,
+    Soft,
+    Tight,
+    /// Luminance alone.
+    Luma,
+}
+
+impl Qualifier {
+    pub fn set_shape(&mut self, shape: KeyShape) {
+        let d = Self::default();
+        let v = match shape {
+            KeyShape::Flat => [d.tolerance, d.softness, d.luma_tolerance, d.luma_softness],
+            KeyShape::Soft => [0.007, d.softness * 1.25, 0.037, 0.196],
+            KeyShape::Tight => [0.0125, 0.001, 0.0046, 0.0016],
+            KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043],
+        };
+        [
+            self.tolerance,
+            self.softness,
+            self.luma_tolerance,
+            self.luma_softness,
+        ] = v;
+    }
+}
+
 params! {
-    /// Cleanup of the qualifier's matte. Radii are fractions of image height.
+    /// Cleanup of the qualifier's matte, in the order of the controls. Radii are
+    /// fractions of image height.
     MatteFinesse {
+        /// 0..1 evens out noise and keeps edges.
+        denoise: f32 = 0.0,
+        /// Negative shrinks, positive grows.
+        shrink_grow: f32 = 0.0,
+        /// Negative removes specks up to this radius, positive closes holes and
+        /// gaps. Larger shapes keep their size.
+        open_close: f32 = 0.0,
+        /// 0..2 lowers or raises weak, medium and strong values; 1 is neutral.
+        shadow: f32 = 1.0,
+        midtone: f32 = 1.0,
+        highlight: f32 = 1.0,
         black_clip: f32 = 0.0,
         white_clip: f32 = 1.0,
-        /// 0..1 removes stray low values.
+        /// 0..1 removes stray low values, quickly at first.
         clean_black: f32 = 0.0,
         /// 0..1 fills holes.
         clean_white: f32 = 0.0,
-        /// Negative shrinks, positive grows.
-        shrink_grow: f32 = 0.0,
         blur: f32 = 0.0,
-        /// −1..1 moves the blurred edge inward or outward.
+        /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
 }
@@ -604,7 +644,7 @@ params! {
 impl MatteFinesse {
     /// Whether the matte needs neighbouring pixels.
     pub fn is_spatial(&self) -> bool {
-        self.blur > 0.0 || self.shrink_grow != 0.0
+        self.blur > 0.0 || self.denoise > 0.0 || self.shrink_grow != 0.0 || self.open_close != 0.0
     }
 }
 

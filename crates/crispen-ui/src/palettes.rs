@@ -4,9 +4,10 @@
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
-    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, LogWheels,
-    LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Primaries,
-    Qualifier, QualifierMode, RgbMixer, SoftClip, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
+    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction,
+    Primaries, Qualifier, QualifierMode, RgbMixer, SoftClip, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -743,7 +744,7 @@ impl App {
             *q = Qualifier::default();
         }
         r.take_top(6.0);
-        let mut side = r.take_right(r.w * 0.34);
+        let mut side = r.take_right(r.w * 0.41);
         r.take_right(16.0);
         ui.check(
             r.take_top(22.0),
@@ -807,7 +808,19 @@ impl App {
                 let text = format!("{} sampled colors", q.samples.len());
                 line(ui, &mut |ui, r| {
                     let mut r = r;
-                    ui.note(r.take_top(20.0), &text, Align::Left);
+                    ui.note(r.take_top(24.0), &text, Align::Left);
+                    let row = r.take_top(24.0);
+                    let shapes = [
+                        ("Flat", KeyShape::Flat),
+                        ("Soft", KeyShape::Soft),
+                        ("Tight", KeyShape::Tight),
+                        ("Luma", KeyShape::Luma),
+                    ];
+                    for (i, (name, shape)) in shapes.into_iter().enumerate() {
+                        if ui.button(row.column(i, 4, 6.0), name) {
+                            q.set_shape(shape);
+                        }
+                    }
                 });
                 let rows = [
                     [
@@ -843,28 +856,41 @@ impl App {
         ui.note(side.take_top(20.0), "Matte cleanup", Align::Left);
         let f = &mut q.finesse;
         let small = number(0.0, 0.1, 0.0).decimals(3).speed(0.0001);
+        let radius = number(-0.05, 0.05, 0.0).decimals(3).speed(0.0001);
         let high = number(0.0, 1.0, 1.0).speed(0.002);
-        for (label, name, v, n) in [
-            ("Black clip", "black_clip", &mut f.black_clip, &UNIT),
-            ("White clip", "white_clip", &mut f.white_clip, &high),
-            ("Clean black", "clean_black", &mut f.clean_black, &UNIT),
-            ("Clean white", "clean_white", &mut f.clean_white, &UNIT),
-            (
-                "Shrink / grow",
-                "shrink_grow",
-                &mut f.shrink_grow,
-                &number(-0.05, 0.05, 0.0).decimals(3).speed(0.0001),
-            ),
-            ("Blur", "blur", &mut f.blur, &small),
-            ("In / out", "in_out", &mut f.in_out, &SIGNED),
-        ] {
-            ui.field(
-                side.take_top(25.0),
-                label,
-                &format!("qualifier.finesse.{name}"),
-                v,
-                n,
-            );
+        let tone = number(0.0, 2.0, 1.0).speed(0.002);
+        let rows = [
+            [
+                ("Denoise", "denoise", &mut f.denoise, &UNIT),
+                ("Shadow", "shadow", &mut f.shadow, &tone),
+            ],
+            [
+                ("Grow", "shrink_grow", &mut f.shrink_grow, &radius),
+                ("Midtone", "midtone", &mut f.midtone, &tone),
+            ],
+            [
+                ("Open / close", "open_close", &mut f.open_close, &radius),
+                ("Highlight", "highlight", &mut f.highlight, &tone),
+            ],
+            [
+                ("Black clip", "black_clip", &mut f.black_clip, &UNIT),
+                ("White clip", "white_clip", &mut f.white_clip, &high),
+            ],
+            [
+                ("Clean black", "clean_black", &mut f.clean_black, &UNIT),
+                ("Clean white", "clean_white", &mut f.clean_white, &UNIT),
+            ],
+            [
+                ("Blur", "blur", &mut f.blur, &small),
+                ("In / out", "in_out", &mut f.in_out, &SIGNED),
+            ],
+        ];
+        for row in rows {
+            let r = side.take_top(25.0);
+            for (i, (label, name, v, n)) in row.into_iter().enumerate() {
+                let path = format!("qualifier.finesse.{name}");
+                ui.field(r.column(i, 2, 8.0), label, &path, v, n);
+            }
         }
         let row = side.take_top(25.0);
         let d = &mut c.despill;

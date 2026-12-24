@@ -326,6 +326,56 @@ fn hsl_qualifier_isolates_a_hue() {
 }
 
 #[test]
+fn matte_finesse_works_on_shapes() {
+    // A disc with a hole, a speck beside it, and noise below.
+    let src = Image::from_fn(100, 100, |x, y| {
+        let near = |cx: f32, cy: f32, r: f32| (x as f32 - cx).hypot(y as f32 - cy) < r;
+        let v = if y >= 70 {
+            [0.35, 0.65][((x * 7 + y * 5) % 3 % 2) as usize]
+        } else {
+            (near(35.0, 35.0, 20.0) && !near(35.0, 35.0, 2.0) || near(80.0, 35.0, 2.0)) as u8 as f32
+        };
+        [v, v, v, 1.0]
+    });
+    let matte = |set: &dyn Fn(&mut MatteFinesse)| {
+        let g = edited(|c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Rgb;
+            (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.5, 1.0);
+            set(&mut c.qualifier.finesse);
+        });
+        let out = OutputTransform::default();
+        let view = View::Matte { graph: 0, node: 1 };
+        render_with(&g, &src, ColorSpace::DAVINCI, &out, view)
+    };
+    let width = |m: &Image, dx: i32, dy: i32| {
+        let on = |i: &i32| m.at((35 + i * dx) as u32, (35 + i * dy) as u32)[0] > 0.5;
+        // Above and to the left of the hole, away from the noise.
+        (-30..-3).filter(on).count() as i32
+    };
+    let marks = |m: &Image| [m.at(35, 35)[0], m.at(80, 35)[0]].map(|v| v > 0.5);
+    let plain = matte(&|_| {});
+    assert_eq!(marks(&plain), [false, true]);
+    let opened = matte(&|f| f.open_close = -0.04);
+    let closed = matte(&|f| f.open_close = 0.04);
+    assert_eq!(marks(&opened), [false, false]);
+    assert_eq!(marks(&closed), [true, true]);
+    assert_eq!(width(&closed, 1, 0), width(&plain, 1, 0));
+    // Growing keeps a disc round.
+    let grown = matte(&|f| f.shrink_grow = 0.1);
+    let added = [(1, 0), (0, 1), (1, 1)].map(|(x, y)| width(&grown, x, y) - width(&plain, x, y));
+    assert_eq!(added, [10, 10, 7]);
+    // Noise goes, edges stay.
+    let calm = matte(&|f| f.denoise = 0.3);
+    let spread = |m: &Image| {
+        let row = (20..80).map(|x| m.at(x, 88)[0]);
+        row.clone().fold(0.0, f32::max) - row.fold(1.0, f32::min)
+    };
+    assert!(spread(&calm) < spread(&plain) * 0.4, "{}", spread(&calm));
+    assert!(calm.at(20, 35)[0] > 0.9 && calm.at(12, 35)[0] < 0.1);
+}
+
+#[test]
 fn parallel_mix_averages_and_layer_uses_the_top_key() {
     let src = Image::from_fn(8, 8, |_, _| [0.4, 0.4, 0.4, 1.0]);
     let mut g = edited(|c| c.primaries.offset.master = 0.1);

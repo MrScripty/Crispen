@@ -331,6 +331,17 @@ fn every_tool_matches_the_reference() {
             c.qualifier.finesse.black_clip = 0.1;
             c.primaries.saturation = 0.2;
         }),
+        Case::new("all of the matte finesse", |c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Luma;
+            c.qualifier.luminance.low = 0.5;
+            c.qualifier.luminance.low_soft = 0.8;
+            let f = &mut c.qualifier.finesse;
+            (f.denoise, f.open_close, f.shrink_grow) = (0.2, -0.03, -0.01);
+            (f.shadow, f.midtone, f.highlight) = (1.3, 0.9, 1.2);
+            (f.clean_black, f.clean_white, f.in_out) = (0.02, 0.03, 0.2);
+            c.primaries.saturation = 0.2;
+        }),
         Case::new("3d qualifier", |c| {
             c.qualifier.enabled = true;
             c.qualifier.mode = QualifierMode::ThreeD;

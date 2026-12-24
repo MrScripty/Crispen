@@ -49,9 +49,11 @@ pub enum Op {
     Chain,
     /// Raw qualifier matte. `u = [node]`.
     Qualify,
+    /// Tones, clipping and cleaning of a matte. `u = [node]`.
+    MatteLevels,
     /// Per-pixel tools into node space. `u = [node]`.
     Grade,
-    /// Grow or shrink a matte. `u = [axis, radius]`, `f = [sign]`.
+    /// Grow or shrink a matte along a line. `u = [axis, reach]`, `f = [sign]`.
     Morph,
     /// Average blocks of `u[0]`² pixels.
     Down,
@@ -903,14 +905,31 @@ impl<'a> Builder<'a> {
     }
 
     /// Grow and soften a matte.
-    fn refine_matte(&mut self, mut k: TexId, shrink_grow: f32, blur: f32) -> TexId {
+    fn refine_matte(&mut self, k: TexId, shrink_grow: f32, blur: f32) -> TexId {
+        let k = self.grow(k, shrink_grow);
+        self.soften(k, blur)
+    }
+
+    /// Grow a matte by a radius, or shrink it by a negative one. Lines along
+    /// four directions add up to an octagon, which is close to a circle.
+    fn grow(&mut self, mut k: TexId, radius: f32) -> TexId {
         let size = self.size();
-        let reach = self.pixels(shrink_grow.abs()).round().min(64.0) as u32;
-        if reach > 0 {
-            let sign = shrink_grow.signum();
-            k = self.pass(Op::Morph, &[k], size, &[0, reach], &[sign]);
-            k = self.pass(Op::Morph, &[k], size, &[1, reach], &[sign]);
+        let reach = self.pixels(radius.abs()).round().min(128.0);
+        let diagonal = (reach * 0.293).round();
+        for (axis, reach) in [reach - 2.0 * diagonal, diagonal]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, reach)| *reach > 0.0)
+        {
+            for turn in 0..2 {
+                let u = [(axis * 2) as u32 + turn, reach as u32];
+                k = self.pass(Op::Morph, &[k], size, &u, &[radius.signum()]);
+            }
         }
+        k
+    }
+
+    fn soften(&mut self, k: TexId, blur: f32) -> TexId {
         let small = self.blur(k, [self.pixels(blur); 3]);
         // Bring a reduced matte back to full size.
         self.upsample(small)
@@ -1360,8 +1379,18 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
-            self.refine_matte(k, finesse.shrink_grow, finesse.blur)
+            let mut k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
+            if finesse.denoise > 0.0 {
+                for i in 0..4 {
+                    let f = [finesse.denoise.sqrt() * 0.7f32.powi(i), 1.0];
+                    k = self.pass(Op::Atrous, &[k], size, &[1 << i], &f);
+                }
+            }
+            k = self.grow(k, finesse.shrink_grow);
+            k = self.grow(k, finesse.open_close);
+            k = self.grow(k, -finesse.open_close);
+            k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
+            self.soften(k, finesse.blur)
         });
 
         let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);
@@ -1950,9 +1979,17 @@ impl<'a> Builder<'a> {
                 );
             }
             let f = &q.finesse;
+            let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
+            self.put(at + node::Q_TONE, &tone);
+            let clean = |v: f32| 0.6 * v.max(0.0).sqrt();
             self.put(
                 at + node::Q_LEVELS,
-                &[f.black_clip, f.white_clip, f.clean_black, f.clean_white],
+                &[
+                    f.black_clip,
+                    f.white_clip,
+                    clean(f.clean_black),
+                    clean(f.clean_white),
+                ],
             );
             self.params[at + node::Q_IN_OUT] = f.in_out;
         }

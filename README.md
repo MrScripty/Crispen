@@ -216,7 +216,12 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
-| Qualifier, the key itself: 3D | 0.003 to 0.004 | 0.066 |
+| Qualifier, the key itself: 3D, its Flat, Soft, Tight and Luma shapes | 0.001 to 0.008 | 0.08 for 99 percent of colors |
+| Matte: black and white clip, in/out, blur up to 30 | 0.0001 | 0.05 |
+| Matte: shadow, midtone, highlight, one at a time | 0.0001 to 0.008 | 0.033 |
+| Matte: clean black and white | 0.001 to 0.009 | 0.15 for 99 percent of pixels |
+| Matte: shrink, grow, opening and closing | 0.004 to 0.013 | an edge moves by a pixel |
+| Matte: denoise | 0.007 to 0.017 | 0.11 for 99 percent of pixels |
 | Color slice: density, and hue for all colors | below 0.0001 | below 0.0001 |
 | Color slice: hue of one vector | 0.001 | 0.006 |
 | Color slice: saturation | 0.001 | 0.019 for 99 percent of colors |
@@ -260,9 +265,11 @@ Crispen differs from Resolve on purpose here:
   saturation in the same tool, differs by up to 0.32.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard. A key on luminance alone can
-  differ by 0.08. Clean black and clean white judge each pixel by itself; Resolve
-  looks at its surroundings. Resolve's denoise, tone ranges and filters of the
-  matte have no counterpart.
+  differ by 0.08.
+- Matte: clean black and clean white judge each pixel by itself; Resolve also
+  removes the smallest specks and holes, which `open_close` does here. Tones and
+  clipping combine a little differently. Resolve's pre-filter and post-filter,
+  which smooth a matte slightly, have no counterpart.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
@@ -278,8 +285,8 @@ Crispen differs from Resolve on purpose here:
   Resolve lowers green to the average of red and blue, which removes all of it but
   darkens strong greens by 23 CIELAB units on average, where Crispen changes them
   by 1 and leaves about a quarter of the green.
-- The 3D qualifier has Resolve's default shape, called Flat. Its Soft, Tight and
-  Luma shapes have no counterpart, and Resolve chooses the softness by itself.
+- The shapes of the 3D qualifier are starting points for its four numbers, which
+  stay free to change; Resolve chooses the softness of a shape by itself.
 - Near the border of the picture, blur and sharpening repeat the outermost pixel.
   Resolve treats borders differently, which can change them by 0.13.
 

@@ -395,7 +395,7 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
     let row = r.take_top(24.0);
     let mut cell = |i, label, name: &str, v: &mut f32, n| {
         ui.field(
-            row.column(i, 4, 10.0),
+            row.column(i, 4, 6.0),
             label,
             &format!("{path}.{name}"),
             v,
@@ -458,7 +458,7 @@ pub fn hue_band(ui: &mut Ui, r: Rect, q: &mut Qualifier) {
     let row = r.take_top(24.0);
     let middle = number(0.0, 1.0, 0.5).decimals(3).speed(0.002);
     for (i, (label, path, v, n)) in [
-        ("Center", "qualifier.hue_center", &mut q.hue_center, &UNIT),
+        ("Mid", "qualifier.hue_center", &mut q.hue_center, &UNIT),
         ("Width", "qualifier.hue_width", &mut q.hue_width, &UNIT_HIGH),
         ("Soft", "qualifier.hue_soft", &mut q.hue_soft, &UNIT),
         (
@@ -471,6 +471,6 @@ pub fn hue_band(ui: &mut Ui, r: Rect, q: &mut Qualifier) {
     .into_iter()
     .enumerate()
     {
-        ui.field(row.column(i, 4, 10.0), label, path, v, n);
+        ui.field(row.column(i, 4, 6.0), label, path, v, n);
     }
 }

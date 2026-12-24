@@ -25,6 +25,9 @@ struct Reference {
     /// Around a sampled green, for the 3D qualifier.
     key_colors: Vec<[f32; 3]>,
     key_cases: Vec<Case>,
+    /// For the finesse of a matte that rises with the grey.
+    matte_greys: Vec<[f32; 3]>,
+    matte_cases: Vec<Case>,
     codes: Vec<[f32; 3]>,
     spaces: Vec<Space>,
 }
@@ -97,6 +100,7 @@ fn controls_match_resolve() {
         (wide, &r.tone_colors, &r.tone_cases),
         (video, &r.tool_colors, &r.tool_cases),
         (video, &r.key_colors, &r.key_cases),
+        (video, &r.matte_greys, &r.matte_cases),
     ];
     for (space, colors, cases) in sets {
         for case in cases {

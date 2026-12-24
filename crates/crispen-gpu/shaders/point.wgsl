@@ -470,13 +470,29 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     return falloff(d, P[near], P[near + 1u]) * falloff(abs(p.x - lum_near.x), lum_near.y, lum_near.z);
 }
 
-fn finish_matte(b: u32, matte: f32) -> f32 {
+fn clip_matte(k: f32, lo: f32, hi: f32) -> f32 {
+    return clamp((k - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+}
+
+fn matte_levels(b: u32, matte: f32) -> f32 {
+    var k = clamp(matte, 0.0, 1.0);
+    let tone = p3(b + N_Q_TONE);
+    if any(tone != vec3<f32>(0.0)) {
+        let rest = 1.0 - k;
+        let rise = 1.4688 * pow(k, 0.7767) * pow(1.0 - 0.9726 * k, -0.2543);
+        let p = k * rest;
+        let middle = sqrt(p) * (1.7841 + 1.9367 * sqrt(p) + 0.9784 * p);
+        k = clamp(k + rise * dot(tone, vec3<f32>(rest * rest, middle, k * k)), 0.0, 1.0);
+    }
     let r = p4(b + N_Q_LEVELS);
-    var k = clamp(matte + P[b + N_Q_IN_OUT] * 0.5, 0.0, 1.0);
-    k = clamp((k - r.x) / max(r.y - r.x, 1e-4), 0.0, 1.0);
-    let black = r.z * 0.5;
-    let white = 1.0 - r.w * 0.5;
-    k = clamp((k - black) / max(white - black, 1e-4), 0.0, 1.0);
+    k = clip_matte(k, r.x, r.y);
+    k = clip_matte(k, r.z, 1.0);
+    return clip_matte(k, 0.0, 1.0 - r.w);
+}
+
+fn finish_matte(b: u32, matte: f32) -> f32 {
+    let edge = P[b + N_Q_IN_OUT];
+    let k = clamp((matte - max(-edge, 0.0)) / max(1.0 - abs(edge), 1e-4), 0.0, 1.0);
     return select(k, 1.0 - k, P[b + N_Q_INVERT] != 0.0);
 }
 
@@ -549,7 +565,7 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
     var k = windows(b, site, height) * linked;
     if (flags & F_QUALIFIER) != 0u {
         var q = matte;
-        if q < 0.0 { q = qualify(b, x); }
+        if q < 0.0 { q = matte_levels(b, qualify(b, x)); }
         k *= finish_matte(b, q);
     }
     if P[b + N_KEY_INVERT] != 0.0 { k = 1.0 - k; }
