@@ -62,7 +62,8 @@ and everything runs on the CPU.
 - **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
   color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
-  curves; color warper for hue and saturation or chroma and luma; color slice;
+  curves; color warper for hue and saturation or chroma and luma, with a mesh or free
+  pins; color slice;
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows with tracking; objects selected with a click and
@@ -215,6 +216,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
+| Qualifier, the key itself: 3D | 0.003 to 0.004 | 0.066 |
 | Color slice: density, and hue for all colors | below 0.0001 | below 0.0001 |
 | Color slice: hue of one vector | 0.001 | 0.006 |
 | Color slice: saturation | 0.001 | 0.019 for 99 percent of colors |
@@ -240,8 +242,9 @@ Crispen differs from Resolve on purpose here:
   which leaves fewer of them outside the gamut. At 1.5, half of the moderate
   colors are within 0.007 of Resolve and nine in ten within 0.032. Below 1, very
   strong colors can differ by up to 0.07.
-- HDR balance was fitted to 64 renders of Resolve in 16 directions, not taken from
-  a formula. Greys are within 0.0015 up to a balance of 0.1. At the end of the
+- HDR balance was fitted to 64 renders of Resolve in 16 directions. Resolve's
+  color plane seems to be scaled for each hue by itself, so no short formula
+  follows it exactly. Greys are within 0.0015 up to a balance of 0.1. At the end of the
   wheel, 0.2, half of the moderate colors are within 0.006, but one in ten is off
   by more than 0.5. Those have a channel near or below zero, where the log
   encoding magnifies small differences; in linear light nine in ten are within 5
@@ -269,8 +272,15 @@ Crispen differs from Resolve on purpose here:
 - The warper's web lies on perceptual hue and chroma, Resolve's on HSP, HSV, HSL
   or HSY. Judged with CIELAB on the chart of colors, pulling all saturation down
   by 30 percent changes lightness by 0.4 on average here and by 1.5 in Resolve's
-  HSP; turning all hues by 10 degrees changes it by 0.15 and 0.6. Resolve's Chroma
-  Warp has no counterpart.
+  HSP; turning all hues by 10 degrees changes it by 0.15 and 0.6. Pins, the
+  counterpart of Resolve's Chroma Warp, lie on the same perceptual plane, and
+  their distances are measured there.
+- Despill takes away what leans toward the screen's hue and keeps the lightness.
+  Resolve lowers green to the average of red and blue, which removes all of it but
+  darkens strong greens by 23 CIELAB units on average, where Crispen changes them
+  by 1 and leaves about a quarter of the green.
+- The 3D qualifier has Resolve's default shape, called Flat. Its Soft, Tight and
+  Luma shapes have no counterpart, and Resolve chooses the softness by itself.
 - Near the border of the picture, blur and sharpening repeat the outermost pixel.
   Resolve treats borders differently, which can change them by 0.13.
 
@@ -287,7 +297,7 @@ the best of the settings tried for each:
 One picture with even noise says little about real footage, and Resolve's AI
 UltraNR was not tried.
 
-Despill, the 3D qualifier and the keys on objects and depth were not compared.
+The keys on objects and depth were not compared.
 
 ## Speed
 
