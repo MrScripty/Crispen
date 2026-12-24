@@ -45,4 +45,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build and test
-        run: make ci-build
+        run: |
+          sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
+          ulimit -c unlimited
+          make ci-build
+
+      - name: Show where a test crashed
+        if: failure()
+        env:
+          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
+        run: |
+          sudo apt-get install -y gdb > /dev/null
+          for core in /tmp/core.*; do
+            [ -e "$core" ] || continue
+            program=$(file "$core" | sed -E "s/.*execfn: '([^']*)'.*/\1/")
+            gdb -q -batch -ex "set debuginfod enabled on" -ex bt \
+              -ex "thread apply all bt 12" "$program" "$core"
+          done
