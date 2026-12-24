@@ -73,6 +73,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("qualifier.finesse.*", 0.0, 1.0),
     ("qualifier.hue_width", 0.0, 1.0),
     ("qualifier.hue_soft", 0.0, 1.0),
+    ("qualifier.hue_symmetry", 0.0, 1.0),
     ("qualifier.tolerance", 0.0, 4.0),
     ("qualifier.softness", 0.0, 4.0),
     ("qualifier.*", -4.0, 4.0),

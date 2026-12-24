@@ -68,6 +68,14 @@ fn oklab_rgb(l: f32, a: f32, b: f32) -> vec3<f32> {
     return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
 }
 
+// Color of a hue as the qualifier counts it.
+fn key_hue(h: f32) -> vec3<f32> {
+    let cb = 0.3 * cos(h * TAU);
+    let cr = 0.3 * sin(h * TAU);
+    let y = 0.5;
+    return clamp(vec3<f32>(y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // Color of a hue as the grading tools count it.
 fn tool_hue(h: f32, l: f32, c: f32) -> vec3<f32> { return oklab_rgb(l, c * cos(h * TAU), c * sin(h * TAU)); }
 
@@ -278,7 +286,7 @@ fn fragment(v: V) -> @location(0) vec4<f32> {
         }
         case 7u: { // strip of tool hues, brightest in the middle
             let fade = 1.0 - pow(abs(uv.y - 0.5) * 2.0, 2.0) * it.extra;
-            c = vec4<f32>(tool_hue(uv.x, 0.72, 0.15) * fade, it.color.a);
+            c = vec4<f32>(select(tool_hue(uv.x, 0.72, 0.15), key_hue(uv.x), it.width > 0.0) * fade, it.color.a);
             a = shape;
         }
         case 8u: { c = scope(u32(it.extra), vec2<f32>(uv.x, 1.0 - uv.y), it.width); a = shape; }

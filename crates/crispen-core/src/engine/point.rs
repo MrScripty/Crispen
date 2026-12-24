@@ -8,7 +8,7 @@ use super::block::{
     output, window,
 };
 use crate::color::aces2;
-use crate::color::perceptual::SATURATION_SCALE;
+use crate::color::perceptual::{SATURATION_SCALE, key_axes};
 use crate::color::render::{self, ToneScale};
 use crate::color::transfer::{TransferParams, decode_rgb, encode_rgb};
 use crate::math::{Rgb, apply, dot, mix, mix3, ramp};
@@ -569,14 +569,20 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
 
 // ── Key ─────────────────────────────────────────────────────────────────────
 
+/// Rises over `soft`, half way up at zero.
+#[inline]
+fn edge(d: f32, soft: f32) -> f32 {
+    ramp(-soft * 0.5, soft * 0.5, d)
+}
+
 #[inline]
 fn band(q: Params, at: usize, x: f32) -> f32 {
     let (lo, hi, ls, hs) = (q.f(at), q.f(at + 1), q.f(at + 2), q.f(at + 3));
-    let up = if lo <= 0.0 { 1.0 } else { ramp(lo - ls, lo, x) };
+    let up = if lo <= 0.0 { 1.0 } else { edge(x - lo, ls) };
     let down = if hi >= 1.0 {
         1.0
     } else {
-        1.0 - ramp(hi, hi + hs, x)
+        1.0 - edge(x - hi, hs)
     };
     up * down
 }
@@ -592,28 +598,28 @@ fn segment_distance(p: Rgb, a: Rgb, b: Rgb) -> f32 {
 /// Raw qualifier matte of a node-space color.
 pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let mode = q.u(b + node::Q_MODE);
-    let luma = dot(LUMA, x);
     if mode == 1 {
         return (0..3)
             .map(|c| band(q, b + node::Q_RGB + c * 4, x[c]))
-            .product();
+            .fold(1.0, f32::min);
     }
+    let p = key_axes(x);
+    let lum = band(q, b + node::Q_LUM, p[0]);
     if mode == 2 {
-        return band(q, b + node::Q_LUM, luma);
+        return lum;
     }
-    let v = perceive(q, b, decode_rgb(&q.tf(b + node::TF), x));
     if mode == 0 {
-        let [center, half, soft] = q.v3(b + node::Q_HUE);
-        let d = (v.hue - center + 1.5).fract() - 0.5;
-        let hue = if half >= 0.5 {
-            1.0
-        } else {
-            1.0 - ramp(half, half + soft, d.abs())
-        };
-        return hue * band(q, b + node::Q_SAT, v.sat) * band(q, b + node::Q_LUM, luma);
+        let at = b + node::Q_HUE;
+        let (center, half) = (q.f(at), [q.f(at + 1), q.f(at + 2)]);
+        let mut color = band(q, b + node::Q_SAT, p[1].hypot(p[2]));
+        if half[0] + half[1] < 1.0 {
+            let turns = p[2].atan2(p[1]) / std::f32::consts::TAU;
+            let d = (turns - center + 2.5).fract() - 0.5;
+            let side = usize::from(d > 0.0);
+            color *= 1.0 - edge(d.abs() - half[side], q.f(at + 3 + side));
+        }
+        return lum.min(color);
     }
-    let angle = v.hue * std::f32::consts::TAU;
-    let p = [luma, v.sat * angle.cos(), v.sat * angle.sin()];
     let (at, n) = (
         q.u(b + node::Q_SAMPLES) as usize,
         q.u(b + node::Q_COUNT) as usize,
@@ -677,7 +683,6 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
     let soft = |i: usize| q.f(w + window::SOFT + i).max(px);
     let m = match q.u(w + window::KIND) {
         0 => {
-            let edge = |d: f32, s: f32| ramp(-s * 0.5, s * 0.5, d);
             edge(u + sx, soft(0))
                 * edge(sx - u, soft(1))
                 * edge(v + sy, soft(2))

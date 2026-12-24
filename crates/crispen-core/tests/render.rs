@@ -1,5 +1,6 @@
 //! Behavior of the reference renderer through the public API.
 
+use crispen_core::color::perceptual::describe_key;
 use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, NoEffects, plan};
@@ -281,7 +282,7 @@ fn hsl_qualifier_isolates_a_hue() {
     });
     let g = edited(|c| {
         c.qualifier.enabled = true;
-        (c.qualifier.hue_center, c.qualifier.hue_width) = (SLICE_CENTERS[0], 0.12);
+        (c.qualifier.hue_center, c.qualifier.hue_width) = (describe_key([0.8, 0.2, 0.2])[0], 0.12);
         c.qualifier.saturation.low = 0.15;
         c.primaries.saturation = 0.0;
     });

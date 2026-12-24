@@ -704,9 +704,7 @@ impl App {
         let grey = [1.0, 1.0, 1.0, 1.0];
         match q.mode {
             QualifierMode::Hsl => {
-                line(ui, &mut |ui, r| {
-                    hue_band(ui, r, &mut q.hue_center, &mut q.hue_width, &mut q.hue_soft)
-                });
+                line(ui, &mut |ui, r| hue_band(ui, r, q));
                 line(ui, &mut |ui, r| {
                     band(
                         ui,

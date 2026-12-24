@@ -355,11 +355,19 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
 
 // ── Key ─────────────────────────────────────────────────────────────────────
 
+// Rises over `soft`, half way up at zero.
+fn edge(d: f32, soft: f32) -> f32 { return ramp(-soft * 0.5, soft * 0.5, d); }
+
+fn key_axes(x: vec3<f32>) -> vec3<f32> {
+    let y = dot(vec3<f32>(0.299, 0.587, 0.114), x);
+    return vec3<f32>(y, (x.z - y) / 0.886, (x.x - y) / 0.701);
+}
+
 fn band(at: u32, x: f32) -> f32 {
     let r = p4(at);
     var k = 1.0;
-    if r.x > 0.0 { k = ramp(r.x - r.z, r.x, x); }
-    if r.y < 1.0 { k *= 1.0 - ramp(r.y, r.y + r.w, x); }
+    if r.x > 0.0 { k = edge(x - r.x, r.z); }
+    if r.y < 1.0 { k *= 1.0 - edge(x - r.y, r.w); }
     return k;
 }
 
@@ -371,20 +379,24 @@ fn segment_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
 
 fn qualify(b: u32, x: vec3<f32>) -> f32 {
     let mode = pu(b + N_Q_MODE);
-    let luma = dot(LUMA, x);
     if mode == 1u {
-        return band(b + N_Q_RGB, x.x) * band(b + N_Q_RGB + 4u, x.y) * band(b + N_Q_RGB + 8u, x.z);
+        return min(min(band(b + N_Q_RGB, x.x), band(b + N_Q_RGB + 4u, x.y)), band(b + N_Q_RGB + 8u, x.z));
     }
-    if mode == 2u { return band(b + N_Q_LUM, luma); }
-    let v = perceive(b, decode(tf(b + N_TF), x));
+    let p = key_axes(x);
+    let lum = band(b + N_Q_LUM, p.x);
+    if mode == 2u { return lum; }
     if mode == 0u {
         let h = p3(b + N_Q_HUE);
-        let d = abs(fract(v.y - h.x + 1.5) - 0.5);
-        var hue = 1.0;
-        if h.y < 0.5 { hue = 1.0 - ramp(h.y, h.y + h.z, d); }
-        return hue * band(b + N_Q_SAT, v.z) * band(b + N_Q_LUM, luma);
+        var color = band(b + N_Q_SAT, length(p.yz));
+        if h.y + h.z < 1.0 {
+            var turns = 0.0;
+            if p.y != 0.0 || p.z != 0.0 { turns = atan2(p.z, p.y) / TAU; }
+            let d = fract(turns - h.x + 2.5) - 0.5;
+            let side = select(0u, 1u, d > 0.0);
+            color *= 1.0 - edge(abs(d) - h[1u + side], P[b + N_Q_HUE + 3u + side]);
+        }
+        return min(lum, color);
     }
-    let p = vec3<f32>(luma, v.z * cos(v.y * TAU), v.z * sin(v.y * TAU));
     let at = pu(b + N_Q_SAMPLES);
     let n = pu(b + N_Q_COUNT);
     var d = 1e9;
@@ -423,7 +435,6 @@ fn polygon_distance(at: u32, n: u32, p: vec2<f32>) -> f32 {
     return select(sqrt(d), -sqrt(d), inside);
 }
 
-fn edge(d: f32, s: f32) -> f32 { return ramp(-s * 0.5, s * 0.5, d); }
 
 fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
     let px = 1.0 / height;

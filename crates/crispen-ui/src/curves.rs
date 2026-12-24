@@ -1,7 +1,7 @@
 //! Editors for curves, the color warper and qualifier bands.
 
 use crispen::core::grade::curve::{Curve, Domain};
-use crispen::core::grade::{AxisPoint, AxisWarp, Band, ColorWarper, WarpPoint};
+use crispen::core::grade::{AxisPoint, AxisWarp, Band, ColorWarper, Qualifier, WarpPoint};
 
 use crate::gfx::{Color, Rect, rect};
 use crate::theme::*;
@@ -282,28 +282,21 @@ const UNIT: Number = number(0.0, 1.0, 0.0).decimals(3).speed(0.002);
 const UNIT_HIGH: Number = number(0.0, 1.0, 1.0).decimals(3).speed(0.002);
 
 /// The selected part of a strip and its soft edges.
-fn shade(ui: &mut Ui, r: Rect, low: f32, high: f32, low_soft: f32, high_soft: f32) {
+fn shade(ui: &mut Ui, r: Rect, b: &Band) {
     let x = |v: f32| r.x + v.clamp(0.0, 1.0) * r.w;
     let dark = [0.0, 0.0, 0.0, 0.72];
-    ui.d.fill(rect(r.x, r.y, x(low - low_soft) - r.x, r.h), 0.0, dark);
-    ui.d.fill(
-        rect(
-            x(high + high_soft),
-            r.y,
-            r.right() - x(high + high_soft),
-            r.h,
-        ),
-        0.0,
-        dark,
-    );
-    ui.d.line([x(low - low_soft), r.bottom()], [x(low), r.y], 1.2, BRIGHT);
-    ui.d.line(
-        [x(high), r.y],
-        [x(high + high_soft), r.bottom()],
-        1.2,
-        BRIGHT,
-    );
-    ui.d.line([x(low), r.y + 0.5], [x(high), r.y + 0.5], 1.2, BRIGHT);
+    // An open side has no edge.
+    let low = if b.low > 0.0 { b.low_soft * 0.5 } else { 0.0 };
+    let high = if b.high < 1.0 { b.high_soft * 0.5 } else { 0.0 };
+    let (left, right) = (x(b.low - low), x(b.high + high));
+    ui.d.fill(rect(r.x, r.y, left - r.x, r.h), 0.0, dark);
+    ui.d.fill(rect(right, r.y, r.right() - right, r.h), 0.0, dark);
+    let top = [x(b.low + low), x(b.high - high)];
+    ui.d.line([left, r.bottom()], [top[0], r.y], 1.2, BRIGHT);
+    ui.d.line([top[1], r.y], [right, r.bottom()], 1.2, BRIGHT);
+    if top[1] > top[0] {
+        ui.d.line([top[0], r.y + 0.5], [top[1], r.y + 0.5], 1.2, BRIGHT);
+    }
 }
 
 pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: Color) {
@@ -327,7 +320,7 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
             b.high = (b.high + d).clamp(b.low, 1.0);
         }
     }
-    shade(ui, strip, b.low, b.high, b.low_soft, b.high_soft);
+    shade(ui, strip, b);
     let row = r.take_top(24.0);
     let mut cell = |i, label, name: &str, v: &mut f32, n| {
         ui.field(
@@ -344,43 +337,47 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
     cell(3, "Soft", "high_soft", &mut b.high_soft, &UNIT);
 }
 
-pub fn hue_band(ui: &mut Ui, r: Rect, center: &mut f32, width: &mut f32, soft: &mut f32) {
+pub fn hue_band(ui: &mut Ui, r: Rect, q: &mut Qualifier) {
     let mut r = r;
     let name = r.take_top(18.0);
     ui.d.text(name, "Hue", SMALL, TEXT, crate::gfx::Align::Left);
     if ui.reset([name.right() - 8.0, name.center()[1]], "qualifier hue") {
-        (*center, *width, *soft) = (0.0, 1.0, 0.0);
+        let d = Qualifier::default();
+        (q.hue_center, q.hue_width) = (d.hue_center, d.hue_width);
+        (q.hue_soft, q.hue_symmetry) = (d.hue_soft, d.hue_symmetry);
     }
     let strip = r.take_top(18.0);
-    ui.d.hue_strip(strip, 2.0, 1.0, 0.0);
+    ui.d.key_hue_strip(strip, 2.0);
     let res = ui.interact(id("hue band"), strip);
     if res.held {
-        *center = (*center + res.drag[0] / strip.w).rem_euclid(1.0);
+        q.hue_center = (q.hue_center + res.drag[0] / strip.w).rem_euclid(1.0);
     }
-    if *width < 1.0 {
+    if q.hue_width < 1.0 {
         // The band can straddle the ends, so it is drawn for each turn.
         ui.d.push_clip(strip);
-        let half = *width * 0.5;
         let x = |v: f32| strip.x + v * strip.w;
-        let outside = 1.0 - *width - 2.0 * *soft;
+        let [low, high] = q
+            .hue_edges()
+            .map(|(at, soft)| [at - soft * 0.5, at + soft * 0.5]);
+        let outside = 1.0 - low[1] - high[1];
         for turn in -1..=1 {
-            let c = *center + turn as f32;
+            let c = q.hue_center + turn as f32;
             if outside > 0.0 {
                 ui.d.fill(
-                    rect(x(c + half + *soft), strip.y, outside * strip.w, strip.h),
+                    rect(x(c + high[1]), strip.y, outside * strip.w, strip.h),
                     0.0,
                     [0.0, 0.0, 0.0, 0.72],
                 );
             }
             ui.d.line(
-                [x(c - half - *soft), strip.bottom()],
-                [x(c - half), strip.y],
+                [x(c - low[1]), strip.bottom()],
+                [x(c - low[0]), strip.y],
                 1.2,
                 BRIGHT,
             );
             ui.d.line(
-                [x(c + half), strip.y],
-                [x(c + half + *soft), strip.bottom()],
+                [x(c + high[0]), strip.y],
+                [x(c + high[1]), strip.bottom()],
                 1.2,
                 BRIGHT,
             );
@@ -388,25 +385,21 @@ pub fn hue_band(ui: &mut Ui, r: Rect, center: &mut f32, width: &mut f32, soft: &
         ui.d.pop_clip();
     }
     let row = r.take_top(24.0);
-    ui.field(
-        row.column(0, 3, 14.0),
-        "Center",
-        "qualifier.hue_center",
-        center,
-        &UNIT,
-    );
-    ui.field(
-        row.column(1, 3, 14.0),
-        "Width",
-        "qualifier.hue_width",
-        width,
-        &UNIT_HIGH,
-    );
-    ui.field(
-        row.column(2, 3, 14.0),
-        "Soft",
-        "qualifier.hue_soft",
-        soft,
-        &UNIT,
-    );
+    let middle = number(0.0, 1.0, 0.5).decimals(3).speed(0.002);
+    for (i, (label, path, v, n)) in [
+        ("Center", "qualifier.hue_center", &mut q.hue_center, &UNIT),
+        ("Width", "qualifier.hue_width", &mut q.hue_width, &UNIT_HIGH),
+        ("Soft", "qualifier.hue_soft", &mut q.hue_soft, &UNIT),
+        (
+            "Sym",
+            "qualifier.hue_symmetry",
+            &mut q.hue_symmetry,
+            &middle,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.field(row.column(i, 4, 10.0), label, path, v, n);
+    }
 }

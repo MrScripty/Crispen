@@ -444,7 +444,8 @@ impl ColorSlice {
     }
 }
 
-/// A soft-edged range along one axis.
+/// A range along one axis. Each softness is the full width of that edge, which is
+/// half selected at the limit. Limits of 0 and 1 leave their side open.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Band {
@@ -477,9 +478,10 @@ pub enum QualifierMode {
 }
 
 params! {
-    /// Keys a region by color, limiting the node to it. Hue is in turns;
-    /// saturation, luminance and RGB use the values reported when sampling a
-    /// color. Bands have `low`, `high`, `low_soft` and `high_soft`.
+    /// Keys a region by color, limiting the node to it. Hue (in turns),
+    /// saturation and luminance are those reported as `key` when sampling a color,
+    /// and RGB those reported as `input`. Bands have `low`, `high`, `low_soft` and
+    /// `high_soft`.
     Qualifier {
         enabled: bool = false,
         mode: QualifierMode = QualifierMode::Hsl,
@@ -487,7 +489,10 @@ params! {
         hue_center: f32 = 0.0,
         /// Full width in turns; 1 selects every hue.
         hue_width: f32 = 1.0,
+        /// Full width of the soft edges, in turns.
         hue_soft: f32 = 0.0,
+        /// Below 0.5 hardens the edge above the center, above 0.5 the one below.
+        hue_symmetry: f32 = 0.5,
         saturation: Band = Band::default(),
         luminance: Band = Band::default(),
         red: Band = Band::default(),
@@ -498,6 +503,24 @@ params! {
         tolerance: f32 = 0.05,
         softness: f32 = 0.05,
         finesse: MatteFinesse = MatteFinesse::default(),
+    }
+}
+
+impl Qualifier {
+    /// Distance from the center and softness of the hue range's edges below and
+    /// above it. An edge that hardens stays fully selected as far as before.
+    pub fn hue_edges(&self) -> [(f32, f32); 2] {
+        let half = self.hue_width * 0.5;
+        [1.0 - self.hue_symmetry, self.hue_symmetry].map(|side| {
+            let soft = self.hue_soft * (2.0 * side).clamp(0.0, 1.0);
+            // A full circle has no edges.
+            let moved = if half < 0.5 {
+                self.hue_soft - soft
+            } else {
+                0.0
+            };
+            (half - moved * 0.5, soft)
+        })
     }
 }
 

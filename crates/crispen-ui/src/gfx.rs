@@ -318,6 +318,13 @@ impl Draw {
             (i.radius, i.color[3], i.extra) = (radius * s, alpha, fade)
         });
     }
+    /// The hues of the qualifier.
+    pub fn key_hue_strip(&mut self, r: Rect, radius: f32) {
+        let s = self.scale;
+        self.push(r, 7, |i| {
+            (i.radius, i.color[3], i.width) = (radius * s, 1.0, 1.0)
+        });
+    }
     /// Black to `color`, left to right.
     pub fn ramp(&mut self, r: Rect, radius: f32, color: Color) {
         let s = self.scale;
