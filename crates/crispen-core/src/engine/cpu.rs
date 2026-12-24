@@ -103,7 +103,20 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
             Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
             Op::MatteLevels => [point::matte_levels(q, p.u[0] as usize, at(0)[0]); 4],
-            Op::Grade => with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0))), 1.0),
+            Op::Grade => {
+                let area = (p.u[1] != 0).then(|| soft(1)).map(|a| [a[0], a[1]]);
+                with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
+            }
+            Op::ToneLevel => {
+                let y = point::tone_level(q, p.u[0] as usize, rgb(at(0)));
+                [y, y * y, 0.0, 1.0]
+            }
+            Op::ToneSolve => {
+                let [y, square, ..] = at(0);
+                let spread = (square - y * y).max(0.0);
+                let own = spread / (spread + p.f[0]);
+                [own, y * (1.0 - own), 0.0, 1.0]
+            }
             Op::Morph => morph(src[0], p, x, y),
             Op::Down => down(src[0], p.u[0], x, y),
             Op::Blur => blur(src[0], p, x, y),

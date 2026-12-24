@@ -1098,7 +1098,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.depth, c.relight) = (d.depth, d.relight);
     (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);
     (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
-    c.primaries.midtone_detail = 0.0;
+    (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);
     let f = &mut c.qualifier.finesse;
     (f.denoise, f.blur, f.shrink_grow, f.open_close) = (0.0, 0.0, 0.0, 0.0);
     (f.pre_filter, f.post_filter) = (0.0, 0.0);

@@ -335,12 +335,21 @@ fn log_wheels(q: Params, b: usize, x: Rgb) -> Rgb {
     })
 }
 
-fn shadows_highlights(q: Params, b: usize, x: Rgb) -> Rgb {
-    let y = dot(LUMA, x).abs().clamp(0.002, 1.0);
+/// `area` gives the brightness around a pixel as `a·y + b`. Raising multiplies,
+/// lowering takes away what the area loses, as DaVinci Resolve does.
+fn shadows_highlights(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
+    let around = area[0] * dot(LUMA, x) + area[1];
+    let y = around.abs().clamp(0.002, 1.0);
     let low = -y.log2() * (0.405 - y * (0.17 + 0.04 * y));
     let high = 1.0 - (1.0 - y).powf(q.f(b + node::HIGHLIGHT_KNEE));
-    let stops = low * q.f(b + node::SHADOWS) + high * q.f(b + node::HIGHLIGHTS);
-    x.map(|v| v * stops.exp2())
+    let stops = [
+        low * q.f(b + node::SHADOWS),
+        high * q.f(b + node::HIGHLIGHTS),
+    ];
+    let up = (stops[0].max(0.0) + stops[1].max(0.0)).exp2();
+    let down = (stops[0].min(0.0) + stops[1].min(0.0)).exp2();
+    let lost = around * up * (1.0 - down);
+    x.map(|v| v * up - lost)
 }
 
 /// Saturation that grows the less of it there is.
@@ -589,9 +598,7 @@ fn despill(q: Params, b: usize, x: Rgb) -> Rgb {
     encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms))
 }
 
-/// All per-pixel tools of a node, in and out of the node's space.
-pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
-    let flags = q.u(b + node::FLAGS);
+fn before_tone(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
     let mut o = x;
     if flags & flag::DESPILL != 0 {
         o = despill(q, b, o);
@@ -607,8 +614,24 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
         }
         o = encode_rgb(&tf, lin);
     }
+    o
+}
+
+/// The luminance that shadows and highlights go by.
+pub fn tone_level(q: Params, b: usize, x: Rgb) -> f32 {
+    let flags = q.u(b + node::FLAGS);
+    dot(LUMA, before_tone(q, b, flags, to_node_space(q, b, x)))
+}
+
+/// Every pixel is an area of its own.
+const ALONE: [f32; 2] = [1.0, 0.0];
+
+/// All per-pixel tools of a node, in and out of the node's space.
+pub fn grade(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
+    let flags = q.u(b + node::FLAGS);
+    let mut o = before_tone(q, b, flags, x);
     if flags & flag::TONE != 0 {
-        o = shadows_highlights(q, b, o);
+        o = shadows_highlights(q, b, o, area);
     }
     if flags & flag::BOOST != 0 {
         o = color_boost(q, b, o);
@@ -979,13 +1002,13 @@ pub fn run_node(q: Params, b: usize, x: Rgb, s: Site, external: f32) -> [f32; 4]
     if k <= 0.0 {
         return [x[0], x[1], x[2], 0.0];
     }
-    let o = join(q, b, x, finish(q, b, grade(q, b, local), s), k);
+    let o = join(q, b, x, finish(q, b, grade(q, b, local, ALONE), s), k);
     [o[0], o[1], o[2], k]
 }
 
 /// The per-pixel tools alone, leaving the result in the node's space.
-pub fn run_grade(q: Params, b: usize, x: Rgb) -> Rgb {
-    grade(q, b, to_node_space(q, b, x))
+pub fn run_grade(q: Params, b: usize, x: Rgb, area: Option<[f32; 2]>) -> Rgb {
+    grade(q, b, to_node_space(q, b, x), area.unwrap_or(ALONE))
 }
 
 /// The matte alone, before spatial cleanup.

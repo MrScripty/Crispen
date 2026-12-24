@@ -85,10 +85,14 @@ params! {
         midtone_detail: f32 = 0.0,
         /// −1..1 saturation of weakly saturated colors.
         color_boost: f32 = 0.0,
-        /// −1..1. Brightens or darkens dark colors and keeps their hue.
+        /// −1..1. Brightens or darkens dark areas and keeps their texture.
         shadows: f32 = 0.0,
-        /// −1..1. Brightens or darkens bright colors and keeps their hue.
+        /// −1..1. Brightens or darkens bright areas and keeps their texture.
         highlights: f32 = 0.0,
+        /// How far `shadows` and `highlights` look around to tell dark areas from
+        /// bright ones, as a fraction of image height. They stop at strong edges.
+        /// 0 judges each pixel by itself, which flattens texture.
+        tone_reach: f32 = 0.011,
         /// 0..2, neutral 1.
         saturation: f32 = 1.0,
         /// Rotation in degrees; positive turns red toward yellow.

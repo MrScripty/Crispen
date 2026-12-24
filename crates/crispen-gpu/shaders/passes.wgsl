@@ -155,7 +155,27 @@ fn qualify_matte(@builtin(global_invocation_id) id: vec3<u32>) {
 fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let b = A.u0.x;
-    put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb)), 1.0));
+    var area = ALONE;
+    if A.u0.y != 0u { area = soft(t1, id).xy; }
+    put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb), area), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    let x = to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let y = dot(LUMA, before_tone(b, pu(b + N_FLAGS), x));
+    put(id, vec4<f32>(y, y * y, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn tone_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let mean = textureLoad(t0, vec2<i32>(id.xy), 0).xy;
+    let spread = max(mean.y - mean.x * mean.x, 0.0);
+    let own = spread / (spread + A.f0.x);
+    put(id, vec4<f32>(own, mean.x * (1.0 - own), 0.0, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

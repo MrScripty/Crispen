@@ -32,6 +32,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("primaries.saturation", 0.0, 2.0),
     ("primaries.hue", -360.0, 360.0),
     ("primaries.lum_mix", 0.0, 1.0),
+    ("primaries.tone_reach", 0.0, 0.1),
     ("primaries.*", -1.0, 1.0),
     ("log_wheels.low_range", 0.0, 1.0),
     ("log_wheels.high_range", 0.0, 1.0),

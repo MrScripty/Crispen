@@ -185,11 +185,16 @@ fn log_wheels(b: u32, x: vec3<f32>) -> vec3<f32> {
         + bend(x - hi, LOG_BEND) * p3(b + N_LOG_HIGH);
 }
 
-fn shadows_highlights(b: u32, x: vec3<f32>) -> vec3<f32> {
-    let y = clamp(abs(dot(LUMA, x)), 0.002, 1.0);
+fn shadows_highlights(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
+    let around = area.x * dot(LUMA, x) + area.y;
+    let y = clamp(abs(around), 0.002, 1.0);
     let low = -log2(y) * (0.405 - y * (0.17 + 0.04 * y));
     let high = 1.0 - pow1(1.0 - y, P[b + N_HIGHLIGHT_KNEE]);
-    return x * exp2(low * P[b + N_SHADOWS] + high * P[b + N_HIGHLIGHTS]);
+    let stops = vec2<f32>(low * P[b + N_SHADOWS], high * P[b + N_HIGHLIGHTS]);
+    let rise = max(stops, vec2<f32>(0.0));
+    let fall = min(stops, vec2<f32>(0.0));
+    let up = exp2(rise.x + rise.y);
+    return x * up - around * up * (1.0 - exp2(fall.x + fall.y));
 }
 
 fn color_boost(b: u32, x: vec3<f32>) -> vec3<f32> {
@@ -384,8 +389,7 @@ fn despill(b: u32, x: vec3<f32>) -> vec3<f32> {
     return encode(t, apply(b + N_FROM_LMS, lms * lms * lms));
 }
 
-fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
-    let flags = pu(b + N_FLAGS);
+fn before_tone(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
     var o = x;
     if (flags & F_DESPILL) != 0u { o = despill(b, o); }
     if (flags & (F_WHITE | F_HDR)) != 0u {
@@ -395,7 +399,16 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
         if (flags & F_HDR) != 0u { lin = hdr_wheels(b, lin); }
         o = encode(t, lin);
     }
-    if (flags & F_TONE) != 0u { o = shadows_highlights(b, o); }
+    return o;
+}
+
+// Every pixel is an area of its own.
+const ALONE = vec2<f32>(1.0, 0.0);
+
+fn grade(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
+    let flags = pu(b + N_FLAGS);
+    var o = before_tone(b, flags, x);
+    if (flags & F_TONE) != 0u { o = shadows_highlights(b, o, area); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
     if (flags & (F_PRIMARY | F_CONTRAST | F_CURVES)) != 0u { o = primaries(b, flags, o); }
     if (flags & F_LOG_WHEELS) != 0u { o = log_wheels(b, o); }
@@ -677,7 +690,7 @@ fn run_node(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, linked: f32) -> 
     let local = to_node_space(b, x);
     let k = key(b, local, site, height, -1.0, linked);
     if k <= 0.0 { return vec4<f32>(x, 0.0); }
-    return vec4<f32>(join(b, x, finish(b, grade(b, local), site, height), k), k);
+    return vec4<f32>(join(b, x, finish(b, grade(b, local, ALONE), site, height), k), k);
 }
 
 // ── Output ──────────────────────────────────────────────────────────────────

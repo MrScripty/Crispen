@@ -51,8 +51,16 @@ pub enum Op {
     Qualify,
     /// Tones, clipping and cleaning of a matte. `u = [node]`.
     MatteLevels,
-    /// Per-pixel tools into node space. `u = [node]`.
+    /// Per-pixel tools into node space. Inputs: picture, solution of
+    /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
+    /// The luminance that shadows and highlights go by, and its square.
+    /// `u = [node]`.
+    ToneLevel,
+    /// How the brightness of an area follows from that of a pixel, `a·y + b`: all
+    /// of it at strong edges, little in texture. Input: averages of
+    /// [`Op::ToneLevel`]. `f = [variance that counts as an edge]`.
+    ToneSolve,
     /// Grow or shrink a matte along a line. `u = [axis, reach]`, `f = [sign]`.
     Morph,
     /// Average blocks of `u[0]`² pixels.
@@ -690,6 +698,10 @@ const GUIDE_REACH: f32 = 0.012;
 /// Differences of the picture that a post-filter takes for noise, squared.
 const GUIDE_NOISE: f32 = 2e-5;
 
+/// Differences in brightness that shadows and highlights take for the edge of an
+/// area, squared. Fitted to DaVinci Resolve, like the default reach.
+const TONE_EDGE: f32 = 0.01;
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -982,6 +994,39 @@ impl<'a> Builder<'a> {
         self.fit_to(picture, k, strength)
     }
 
+    /// The brightness of areas for shadows and highlights: a guided filter (He,
+    /// Sun and Tang, 2010) of the picture by itself.
+    fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
+        if !looks_around(c) {
+            return None;
+        }
+        let sigma = self.pixels(c.primaries.tone_reach);
+        if sigma < 0.5 {
+            return None;
+        }
+        let size = self.size();
+        let mut level = self.pass(Op::ToneLevel, &[picture], size, &[block as u32], &[]);
+        let factor = (sigma / 3.0).floor().clamp(1.0, 16.0) as u32;
+        let small = size.map(|s| s.div_ceil(factor));
+        if factor > 1 {
+            level = self.pass(Op::Down, &[level], small, &[factor], &[]);
+        }
+        let sigma = sigma / factor as f32;
+        let mean = self.average(level, sigma);
+        let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[TONE_EDGE]);
+        Some(self.average(fit, sigma))
+    }
+
+    /// Gaussian average of all four channels.
+    fn average(&mut self, mut t: TexId, sigma: f32) -> TexId {
+        let size = self.textures[t];
+        let reach = (sigma * 2.5).ceil() as u32;
+        for axis in 0..2 {
+            t = self.pass(Op::GuideMean, &[t], size, &[axis, reach, 0], &[sigma]);
+        }
+        t
+    }
+
     /// Fit a matte to the edges of a picture, after the guided filter of He, Sun
     /// and Tang (2010): around each pixel, find how colors inside and outside
     /// differ, and take the matte from the picture that way.
@@ -1006,8 +1051,7 @@ impl<'a> Builder<'a> {
         };
         let means = [0, 1, 2, 3].map(|what| mean(both, what));
         let fit = self.pass(Op::GuideSolve, &means, small, &[], &[GUIDE_NOISE]);
-        let row = self.pass(Op::GuideMean, &[fit], small, &[0, reach, 0], &sigma);
-        let fit = self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &sigma);
+        let fit = self.average(fit, sigma[0]);
         let amount = [(strength * 10.0).min(1.0)];
         self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
     }
@@ -1493,7 +1537,10 @@ impl<'a> Builder<'a> {
             self.fit_to(clean, k, finesse.post_filter)
         });
 
-        let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);
+        let mut g = match self.tone(c, block, clean) {
+            Some(areas) => self.pass(Op::Grade, &[clean, areas], size, &[b, 1], &[]),
+            None => self.pass(Op::Grade, &[clean], size, &[b], &[]),
+        };
         if c.primaries.midtone_detail != 0.0 {
             let soft = self.blur(g, [self.pixels(0.02); 3]);
             g = self.pass(
@@ -2184,9 +2231,16 @@ fn uses_time(nr: &NoiseReduction) -> bool {
     nr.temporal_frames > 0 && (nr.temporal_luma > 0.0 || nr.temporal_chroma > 0.0) && nr.blend > 0.0
 }
 
+/// Whether shadows and highlights go by areas instead of pixels.
+fn looks_around(c: &Corrector) -> bool {
+    let p = &c.primaries;
+    (p.shadows != 0.0 || p.highlights != 0.0) && p.tone_reach > 0.0
+}
+
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     c.primaries.midtone_detail != 0.0
+        || looks_around(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.blur.detail().is_some()

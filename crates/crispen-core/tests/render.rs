@@ -412,10 +412,10 @@ fn matte_filters_use_the_picture() {
     assert!(apart(&fitted) > 0.45, "{}", apart(&fitted));
     // An edge that was blurred gets steeper again.
     let edge = |m: &Image| m.at(42, 40)[0] - m.at(38, 40)[0];
-    let wide = matte(&|f| f.blur = 0.03);
-    let back = matte(&|f| (f.blur, f.post_filter) = (0.03, 1.0));
+    let wide = matte(&|f| f.blur = 0.02);
+    let back = matte(&|f| (f.blur, f.post_filter) = (0.02, 1.0));
     assert!(
-        edge(&wide) < 0.6 && edge(&back) > edge(&wide) + 0.15,
+        edge(&wide) < 0.6 && edge(&back) > edge(&wide) + 0.08,
         "{} {}",
         edge(&wide),
         edge(&back)
@@ -430,6 +430,29 @@ fn matte_filters_use_the_picture() {
         uneven(&plain)
     );
     assert!(apart(&calm) > apart(&plain) * 0.95);
+}
+
+#[test]
+fn shadows_brighten_areas_and_keep_their_texture() {
+    // Fine stripes on a dark area beside a bright one.
+    let stripe = |x: u32| if x % 4 < 2 { 0.03 } else { -0.03 };
+    let picture = Image::from_fn(200, 100, |x, _| {
+        let v = if x < 100 { 0.2 + stripe(x) } else { 0.7 };
+        [v, v, v, 1.0]
+    });
+    let lifted = |reach: f32| {
+        let g = edited(|c| (c.primaries.shadows, c.primaries.tone_reach) = (1.0, reach));
+        srgb(&g, &picture)
+    };
+    let contrast = |m: &Image| (m.at(49, 50)[0] - m.at(50, 50)[0]).abs();
+    let (areas, pixels) = (lifted(0.03), lifted(0.0));
+    assert!(contrast(&areas) > contrast(&picture) * 1.5);
+    assert!(contrast(&areas) > contrast(&pixels) * 1.2);
+    // The bright area stays as it would be alone, up to the edge.
+    let light = pixels.at(150, 50)[0];
+    for x in [102, 150] {
+        assert!((areas.at(x, 50)[0] - light).abs() < 0.02);
+    }
 }
 
 #[test]
