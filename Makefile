@@ -2,7 +2,7 @@ SHELL := /usr/bin/env bash
 
 FEATURES := crispen-rpc/ocio,crispen-rpc/oiio,crispen-ui/ocio,crispen-ui/oiio
 
-.PHONY: ci-lint ci-build models
+.PHONY: ci-lint ci-build models denoise-model
 
 # The networks that select objects, judge depth and find faces. The commits fix which files
 # are fetched.
@@ -26,6 +26,17 @@ models:
 		260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456 sam2.1_small/vision_encoder.onnx_data \
 		079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f sam2.1_small/prompt_encoder_mask_decoder.onnx \
 		f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864 sam2.1_small/prompt_encoder_mask_decoder.onnx_data \
+		| sha256sum --check
+
+# The network for AI noise reduction, which is optional.
+DENOISE_SOURCE := https://huggingface.co/synthscript/drunet-color-onnx/resolve/a2b9fccfa27b197f44a3876c567f5e48970c44a7/drunet_color.onnx
+
+denoise-model:
+	mkdir -p "$(MODEL_FOLDER)"
+	cd "$(MODEL_FOLDER)" && \
+	curl --fail --location --remote-name "$(DENOISE_SOURCE)" && \
+	printf '%s  %s\n' \
+		2ae3ab5eb15daac2ee79be984d584b908ce7f0f60b27be87d005f728c2aa0087 drunet_color.onnx \
 		| sha256sum --check
 
 # Strict linting of everything (requires system OIIO/OCIO dev packages).

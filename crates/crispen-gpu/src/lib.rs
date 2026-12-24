@@ -1,11 +1,13 @@
 //! Runs [`crispen_core`] plans as compute shaders.
 
 mod context;
+mod denoise;
 mod prores;
 mod renderer;
 mod staging;
 
 pub use context::{Context, GpuError};
+pub use denoise::{DenoiseError, Denoiser};
 pub use renderer::{Arrived, Frame, Pending, Pixels, Renderer, ScopeData, Source};
 pub use wgpu;
 

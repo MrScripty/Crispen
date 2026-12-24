@@ -138,10 +138,26 @@ pub enum Op {
     Effect,
 }
 
-/// A plug-in to run on an image in the timeline's space.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectKind {
+    Plugin(Effect),
+    /// Neural noise reduction for noise of this standard deviation.
+    Denoise(f32),
+}
+
+impl EffectKind {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Plugin(e) => &e.plugin,
+            Self::Denoise(_) => "AI noise reduction",
+        }
+    }
+}
+
+/// Something to run on an image in the timeline's space, or a node's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectCall {
-    pub effect: Effect,
+    pub kind: EffectKind,
     /// Frame of the clip that is being processed.
     pub frame: u32,
     /// Height of the image relative to the source at full resolution.
@@ -166,7 +182,7 @@ pub struct NoEffects;
 impl EffectHost for NoEffects {
     fn run(&mut self, call: &EffectCall, _: Image) -> Result<Image, EffectError> {
         Err(EffectError {
-            plugin: call.effect.plugin.clone(),
+            plugin: call.kind.name().to_owned(),
             message: "this renderer does not run effects".into(),
         })
     }
@@ -446,6 +462,10 @@ struct Builder<'a> {
     /// Graphs already applied, and the node each one ended at.
     done: Vec<(&'a NodeGraph, NodeId)>,
 }
+
+/// The strongest noise that the network was trained with, as a standard
+/// deviation of code values.
+const AI_NOISE: f32 = 50.0 / 255.0;
 
 /// Light that a black offset of 1 adds to black.
 const BLACK_OFFSET: f32 = 0.01125;
@@ -1283,19 +1303,8 @@ impl<'a> Builder<'a> {
             }
             NodeKind::Effect { effect } => {
                 let source = self.realize(first);
-                self.effects.push(EffectCall {
-                    effect: effect.clone(),
-                    frame: self.frame,
-                    scale: size[1] as f64 / self.rq.source_size[1] as f64,
-                });
-                let u = [self.effects.len() as u32 - 1];
-                Ok(Lazy::texture(self.pass(
-                    Op::Effect,
-                    &[source],
-                    size,
-                    &u,
-                    &[],
-                )))
+                let kind = EffectKind::Plugin(effect.clone());
+                Ok(Lazy::texture(self.effect(kind, source)))
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
@@ -1350,6 +1359,21 @@ impl<'a> Builder<'a> {
         self.pass(Op::Resample, &[picture], size, &[], &f)
     }
 
+    /// Size of the picture relative to its source.
+    fn scale(&self) -> f64 {
+        self.size()[1] as f64 / self.rq.source_size[1] as f64
+    }
+
+    fn effect(&mut self, kind: EffectKind, input: TexId) -> TexId {
+        self.effects.push(EffectCall {
+            kind,
+            frame: self.frame,
+            scale: self.scale(),
+        });
+        let u = [self.effects.len() as u32 - 1];
+        self.pass(Op::Effect, &[input], self.size(), &u, &[])
+    }
+
     fn spatial_node(
         &mut self,
         c: &Corrector,
@@ -1361,6 +1385,11 @@ impl<'a> Builder<'a> {
         let size = self.size();
         let b = block as u32;
         let nr = &c.noise_reduction;
+        if nr.ai > 0.0 && nr.blend > 0.0 {
+            // A smaller picture averages some noise away.
+            let level = nr.ai * AI_NOISE * self.scale().min(1.0) as f32;
+            clean = self.effect(EffectKind::Denoise(level), clean);
+        }
         if nr.luma > 0.0 || nr.chroma > 0.0 {
             for i in 0..nr.radius.clamp(1, 5) {
                 // Later, coarser scales see less noise, so the threshold drops.
@@ -2095,7 +2124,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.mist.amount > 0.0
         || c.motion_blur.shutter > 0.0
         || c.relight.enabled
-        || ((nr.luma > 0.0 || nr.chroma > 0.0) && nr.blend > 0.0)
+        || ((nr.luma > 0.0 || nr.chroma > 0.0 || nr.ai > 0.0) && nr.blend > 0.0)
         || uses_time(nr)
         || (c.qualifier.enabled && c.qualifier.finesse.is_spatial())
 }

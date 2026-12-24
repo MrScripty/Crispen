@@ -75,7 +75,8 @@ and everything runs on the CPU.
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking
-- **Detail** noise reduction, spatial and over time with motion compensation;
+- **Detail** noise reduction, spatial, over time with motion compensation, and
+  optionally with a neural network;
   dirt removal; motion blur; sharpening, blur, glow and halation, mist, grain
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
@@ -136,12 +137,26 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
 (Apache 2.0, 95 MB). Face parts need
 [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
-part of this repository. `make models` downloads all to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
+part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
 They run on the CPU. On a 24-core machine that was also doing other work, a click
 took about four seconds, following two to three a frame, depth about one and a
 half a frame, and a face a tenth of a second a frame.
+
+### AI noise reduction
+
+**AI** in the Detail tab removes noise with [DRUNet](https://github.com/cszn/DPIR),
+a neural network that keeps more fine structure than the other methods. It is
+optional: `make denoise-model` downloads its
+[130 MB file](https://huggingface.co/synthscript/drunet-color-onnx) (MIT) and checks
+it. It runs on the graphics card, takes about ten seconds for a UHD frame, and needs up to
+1.2 GB of graphics memory. The result is kept, so the other tools stay quick while
+you grade a still frame.
+
+The authors trained it on public photo collections. One of them, DIV2K, is offered
+for academic research only; the published network itself carries no such limit.
+Judge for yourself whether that matters for your work.
 
 ### Blackmagic RAW
 
@@ -301,13 +316,10 @@ averages in dB, higher is closer, with the best of the settings tried for each s
 | Spatial | 35.0 | 32.2 | 40.3 | 40.0 |
 | Temporal | 33.3 | 32.7 | 40.2 | 39.6 |
 | Both | 36.4 | 33.6 | 41.0 | 40.8 |
-| AI UltraNR | none | 34.9 | none | **42.3** |
-| AI UltraNR and temporal | none | 36.2 | none | 41.8 |
+| AI: DRUNet, UltraNR | 36.0 | 34.9 | 41.3 | **42.3** |
+| AI and temporal | **37.0** | 36.2 | 41.9 | 41.8 |
 
-Crispen has no counterpart to UltraNR, which is the better choice for mild noise
-and keeps more fine structure. A free network, DRUNet, after Crispen's temporal step
-reached 37.1 and 41.9 dB in a trial, but took about 0.9 seconds for an HD frame on a fast
-GPU, so it is not built in.
+UltraNR is the better choice for mild noise in single frames, and it is much faster.
 
 Selecting objects and estimating depth use neural networks in both, and there is no
 right answer to measure against. On the same shots:
@@ -332,22 +344,31 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
-Exports of the same 12 seconds of UHD ProRes 422 HQ, with one node of primaries
-and HDR wheels, one program right after the other, twice each. Other programs kept
-all 24 cores of the machine busy, which slows both down and varies the results:
+Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own
+API, one right after the other and twice each. Other programs kept the processor
+and the graphics card busy, which slows both down and varies the results:
 
 | Frames per second | Crispen | Resolve Studio 20.3.2 |
 |---|---|---|
-| To ProRes 422 HQ | 58 to 66 | 16 to 18 |
-| To ProRes 422 HQ, also blurred | 59 to 71 | 22 to 25 |
-| To H.264 | 67 to 84 | 26 to 31 |
-| To H.265 | 50 to 61 | 28 to 33 |
+| Primaries, to ProRes 422 HQ | 67 to 72 | 29 to 35 |
+| Primaries, to H.264 | 101 to 108 | 68 to 70 |
+| Primaries, to H.265 | 93 to 101 | 72 to 73 |
+| Blur | 69 to 98 | 49 to 52 |
+| Noise reduction, spatial | 53 to 64 | 16 to 17 |
+| Noise reduction, temporal | 26 to 27 | 25 |
+| Noise reduction, both | 23 to 25 | 6.4 |
+| AI noise reduction | 0.1 | **5 to 6** |
+| AI and temporal | 0.1 | **2.6** |
 
-With less going on, Resolve reached 33, 54, 54 and 77 on a similar clip, and
-Crispen 77, 67, 106 and 103. File sizes depend on the clip, since Crispen aims at
-a fixed high quality: here its H.264 was less than half the size of Resolve's and
-its H.265 a tenth smaller, but on a noisier clip they were three and twelve times
-as large.
+The pictures with primaries or blur differ by less than 0.001 on average, so the work
+is the same. The noise reducers are different methods. DRUNet is a far larger
+network than Resolve's: it takes about 2 seconds for an HD frame and 10 for a UHD
+frame, so use it for the final export. Crispen aims at a fixed high quality in H.264
+and H.265, which made its H.265 file nearly five times as large here.
+
+Changing a grade and getting the picture back takes an agent about 40 ms with
+`view_frame`. Writing the whole UHD frame as a 16-bit TIFF took 0.66 seconds, and
+0.33 in Resolve.
 
 A 3D scene is drawn anew for every frame. At UHD, with four samples a pixel and
 graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects with

@@ -65,21 +65,19 @@ impl Finder {
     /// Reads the model files the first time.
     fn model(&self) -> Result<Arc<dyn Segment>> {
         opened(&self.model, || {
-            Ok(Arc::new(Model::open(&crispen_segment::model_folder())?))
+            Ok(Arc::new(Model::open(&crate::model_folder())?))
         })
     }
 
     fn face_model(&self) -> Result<Arc<dyn FindFaces>> {
         opened(&self.faces, || {
-            Ok(Arc::new(FaceModel::open(&crispen_segment::model_folder())?))
+            Ok(Arc::new(FaceModel::open(&crate::model_folder())?))
         })
     }
 
     fn depth_model(&self) -> Result<Arc<dyn SeeDepth>> {
         opened(&self.depth, || {
-            Ok(Arc::new(
-                DepthModel::open(&crispen_segment::model_folder())?,
-            ))
+            Ok(Arc::new(DepthModel::open(&crate::model_folder())?))
         })
     }
 

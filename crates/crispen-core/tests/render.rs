@@ -561,7 +561,7 @@ fn effects_run_in_the_graph_on_the_timeline_signal() {
     struct Invert(Vec<(String, u32)>);
     impl EffectHost for Invert {
         fn run(&mut self, call: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
-            self.0.push((call.effect.plugin.clone(), call.frame));
+            self.0.push((call.kind.name().to_owned(), call.frame));
             for p in &mut i.pixels {
                 *p = [1.0 - p[0], 1.0 - p[1], 1.0 - p[2], p[3]];
             }

@@ -2,6 +2,14 @@
 
 use crispen_segment::*;
 
+fn models() -> Option<std::path::PathBuf> {
+    let folder = std::env::var_os("CRISPEN_MODELS");
+    if folder.is_none() {
+        eprintln!("skipped: CRISPEN_MODELS is not set");
+    }
+    folder.map(Into::into)
+}
+
 #[test]
 fn files_are_required_and_checked() {
     let folder = std::env::temp_dir().join(format!("crispen-segment-{}", std::process::id()));
@@ -23,11 +31,10 @@ fn files_are_required_and_checked() {
 
 #[test]
 fn a_disc_is_outlined_and_followed() {
-    if std::env::var_os("CRISPEN_MODELS").is_none() {
-        eprintln!("skipped: CRISPEN_MODELS is not set");
+    let Some(folder) = models() else {
         return;
-    }
-    let model = Model::open(&model_folder()).unwrap();
+    };
+    let model = Model::open(&folder).unwrap();
     let disc = |cx: f32, x: usize, y: usize| {
         let at = |v: usize| v as f32 / SIDE as f32;
         (at(x) - cx).hypot(at(y) - 0.5) < 0.15
@@ -68,11 +75,10 @@ fn a_disc_is_outlined_and_followed() {
 
 #[test]
 fn a_floor_comes_nearer_towards_the_bottom() {
-    if std::env::var_os("CRISPEN_MODELS").is_none() {
-        eprintln!("skipped: CRISPEN_MODELS is not set");
+    let Some(folder) = models() else {
         return;
-    }
-    let model = DepthModel::open(&model_folder()).unwrap();
+    };
+    let model = DepthModel::open(&folder).unwrap();
     // A checkered floor under a plain sky.
     let pixel = |x: usize, y: usize| {
         let [x, y] = [x, y].map(|v| (v as f32 + 0.5) / DEPTH_SIDE as f32);
@@ -95,10 +101,9 @@ fn a_floor_comes_nearer_towards_the_bottom() {
 
 #[test]
 fn nothing_is_taken_for_a_face() {
-    if std::env::var_os("CRISPEN_MODELS").is_none() {
-        eprintln!("skipped: CRISPEN_MODELS is not set");
+    let Some(folder) = models() else {
         return;
-    }
-    let model = FaceModel::open(&model_folder()).unwrap();
+    };
+    let model = FaceModel::open(&folder).unwrap();
     assert_eq!(model.faces(&|_, _| [0.4, 0.5, 0.6]).unwrap(), []);
 }

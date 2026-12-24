@@ -2,11 +2,9 @@
 
 use std::sync::Arc;
 
-use crispen_core::Image;
-use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost};
 use crispen_core::grade::animate::{Animation, ParamError};
 use crispen_core::grade::{Effect, NodeId, NodeKind};
-use crispen_ofx::{Effects, Job, OfxError, ParamInfo, ParamKind, Registry};
+use crispen_ofx::{OfxError, ParamInfo, ParamKind, Registry};
 use serde_json::Value;
 
 use crate::project::Target;
@@ -25,37 +23,6 @@ fn settled(p: &ParamInfo, v: Value) -> Value {
         (_, Value::Array(list)) => list.into_iter().map(|v| settled(p, v)).collect(),
         (k, Value::Number(n)) if is_number(k) => n.as_f64().into(),
         (_, v) => v,
-    }
-}
-
-/// Runs a plan's effects on frames of one clip.
-pub(crate) struct Host<'a> {
-    pub effects: &'a mut Effects,
-    pub frames: u32,
-    pub fps: f64,
-}
-
-impl EffectHost for Host<'_> {
-    fn run(
-        &mut self,
-        call: &EffectCall,
-        mut image: Image,
-    ) -> std::result::Result<Image, EffectError> {
-        let Effect { plugin, params } = &call.effect;
-        let job = Job {
-            size: [image.width, image.height],
-            scale: call.scale,
-            frame: call.frame,
-            frames: self.frames,
-            fps: self.fps,
-        };
-        self.effects
-            .run(plugin, params, &job, &mut image.pixels)
-            .map_err(|e| EffectError {
-                plugin: plugin.clone(),
-                message: e.to_string(),
-            })?;
-        Ok(image)
     }
 }
 

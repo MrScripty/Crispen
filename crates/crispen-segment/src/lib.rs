@@ -32,16 +32,3 @@ pub enum SegmentError {
     #[error("the model failed: {0}")]
     Model(String),
 }
-
-/// The folder models are read from: `CRISPEN_MODELS`, or a per-user default.
-pub fn model_folder() -> PathBuf {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    if let Some(folder) = var("CRISPEN_MODELS") {
-        return folder.into();
-    }
-    let data = var("XDG_DATA_HOME")
-        .or_else(|| var("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    data.unwrap_or_default().join("crispen/models")
-}

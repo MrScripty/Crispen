@@ -72,7 +72,9 @@ impl Context {
             compatible_surface: surface,
             force_fallback_adapter: false,
         }))?;
-        let wanted = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TIMESTAMP_QUERY;
+        let wanted = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::SHADER_F16;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("crispen"),

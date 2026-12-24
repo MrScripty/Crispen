@@ -2457,6 +2457,13 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     n.radius = radius.round() as u32;
     ui.slider(
         left.take_top(28.0),
+        "AI (slow)",
+        "noise_reduction.ai",
+        &mut n.ai,
+        &number(0.0, 1.0, 0.0),
+    );
+    ui.slider(
+        left.take_top(28.0),
         "Blend",
         "noise_reduction.blend",
         &mut n.blend,

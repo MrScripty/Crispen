@@ -49,6 +49,7 @@ roxmltree = "0.21"
 cfb = "0.17"
 base64 = "0.22"
 half = "2.7"
+sha2 = "0.10"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

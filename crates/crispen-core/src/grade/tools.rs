@@ -977,6 +977,12 @@ params! {
         chroma: f32 = 0.0,
         /// 1..5 wavelet scales.
         radius: u32 = 3,
+        /// 0..1 noise to remove with a neural network, between the temporal and
+        /// the spatial part: about 0.2 for light and 0.5 for strong noise, or half
+        /// of that after the temporal part. Much
+        /// slower than the rest, so meant for finished renders. Needs a GPU and a
+        /// model file.
+        ai: f32 = 0.0,
         blend: f32 = 1.0,
     }
 }
