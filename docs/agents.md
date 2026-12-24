@@ -43,6 +43,8 @@ crispen-rpc call get_exports
 - `select_object` limits a node to the person or thing at a point, and
   `track_object` follows it through the shot. A long track goes on in the
   background; `get_object` reports on it. View `highlight` to check.
+- A key, object or depth range with a rough edge: raise `post_filter`, which fits the
+  edge to the picture. A noisy key: raise `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. Smooth skin with `midtone_detail` below 0; keep it subtle.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,

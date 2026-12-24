@@ -45,8 +45,18 @@ const VIEW: [[usize; 4]; 3] = [[1, 32, 256, 256], [1, 64, 128, 128], [1, 256, 64
 
 pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 
+/// Another way to run the encoder, which takes nearly all of the time. It gets the
+/// picture as [`SIDE`]² pixels, already scaled as the network expects, and returns
+/// the three results one after the other.
+pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
+
+enum Encoder {
+    Cpu(Runnable),
+    Other(Encode),
+}
+
 pub struct Model {
-    encoder: Runnable,
+    encoder: Encoder,
     decoder: Runnable,
     threads: Executor,
 }
@@ -59,7 +69,7 @@ pub struct View(pub Vec<f32>);
 /// Something that suggests outlines, like [`Model`].
 pub trait Segment: Send + Sync {
     /// Study a picture, given as a function of column and row (up to [`SIDE`])
-    /// that returns display code values. Takes seconds. `sharing` is the number
+    /// that returns display code values. Can take seconds. `sharing` is the number
     /// of pictures being studied at the same time, which divide the cores.
     fn view(
         &self,
@@ -141,12 +151,30 @@ pub(crate) fn share(sharing: usize) -> Executor {
 
 impl Model {
     pub fn open(folder: &Path) -> Result<Self, SegmentError> {
-        for file in ENCODER.into_iter().chain(DECODER) {
+        Self::open_with(folder, |_, _| None)
+    }
+
+    /// Open the model, and run its encoder with what `other` makes of its two files,
+    /// the structure and the weights. `None` runs it on the CPU.
+    pub fn open_with(
+        folder: &Path,
+        other: impl FnOnce(&[u8], &[u8]) -> Option<Encode>,
+    ) -> Result<Self, SegmentError> {
+        let (structure, weights) = (read(folder, ENCODER[0])?, read(folder, ENCODER[1])?);
+        for file in DECODER {
             read(folder, file)?;
         }
+        let other = other(&structure, &weights);
+        drop((structure, weights));
         let model = |half: [(&str, &str); 2]| reader().model_for_path(folder.join(half[0].0));
         let fact = |shape: &[usize]| f32::fact(shape).into();
-        let encoder = prepare(model(ENCODER)?, vec![fact(&[1, 3, SIDE, SIDE])])?;
+        let encoder = match other {
+            Some(o) => Encoder::Other(o),
+            None => {
+                let input = vec![fact(&[1, 3, SIDE, SIDE])];
+                Encoder::Cpu(prepare(model(ENCODER)?, input)?)
+            }
+        };
         let decoder = model(DECODER)?;
         let points: TDim = decoder.symbols.sym("points").into();
         let mut inputs = vec![
@@ -171,17 +199,32 @@ impl Segment for Model {
         pixel: &dyn Fn(usize, usize) -> [f32; 3],
     ) -> Result<View, SegmentError> {
         let plane = SIDE * SIDE;
+        let scaled = |i: usize| {
+            let c = pixel(i % SIDE, i / SIDE);
+            std::array::from_fn::<_, 3, _>(|k| (c[k].clamp(0.0, 1.0) - MEAN[k]) / SPREAD[k])
+        };
+        let encoder = match &self.encoder {
+            Encoder::Cpu(e) => e,
+            Encoder::Other(encode) => {
+                let picture: Vec<[f32; 4]> = (0..plane)
+                    .map(|i| {
+                        let [r, g, b] = scaled(i);
+                        [r, g, b, 0.0]
+                    })
+                    .collect();
+                let view = encode(&picture).map_err(SegmentError::Model)?;
+                return Ok(View(view));
+            }
+        };
         let mut planes = vec![0.0f32; plane * 3];
         for i in 0..plane {
-            let c = pixel(i % SIDE, i / SIDE);
-            for k in 0..3 {
-                planes[k * plane + i] = (c[k].clamp(0.0, 1.0) - MEAN[k]) / SPREAD[k];
+            for (k, v) in scaled(i).into_iter().enumerate() {
+                planes[k * plane + i] = v;
             }
         }
         let input = Tensor::from_shape(&[1, 3, SIDE, SIDE], &planes)?;
-        let out = multithread_tract_scope(share(sharing), || {
-            self.encoder.run(tvec!(input.into_tvalue()))
-        })?;
+        let out =
+            multithread_tract_scope(share(sharing), || encoder.run(tvec!(input.into_tvalue())))?;
         let mut view = Vec::new();
         for part in out.iter() {
             view.extend(part.to_plain_array_view::<f32>()?.iter());

@@ -2,12 +2,15 @@
 
 mod context;
 mod denoise;
+mod encoder;
+mod network;
 mod prores;
 mod renderer;
 mod staging;
 
 pub use context::{Context, GpuError};
 pub use denoise::{DenoiseError, Denoiser};
+pub use encoder::{ObjectEncoder, PICTURE_SIDE};
 pub use renderer::{Arrived, Frame, Pending, Pixels, Renderer, ScopeData, Source};
 pub use wgpu;
 

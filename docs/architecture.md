@@ -73,8 +73,10 @@ Mattes from other files are extra sources of the plan and get the same placement
 An object mask is a small grid, 256 cells square, for each frame. It is a rough
 guide: along the outline the renderer compares each pixel with the colors on both
 sides, so the edge follows the full-size picture. Finding the grids takes a
-neural network and seconds a frame, so it happens once, on a thread of its own,
-and rendering only reads the result. Masks are kept beside the project, belong to
+neural network and a good part of a second a frame, so it happens once, on threads
+of its own, and rendering only reads the result. The network's first half studies a
+picture and takes nearly all the time; it has shaders of its own (`encoder.rs` in
+`crispen-gpu`) and falls back to the CPU. The second half answers clicks. Masks are kept beside the project, belong to
 one clip, and are saved with it. A new selection gets a new name, which is what
 makes undo work.
 

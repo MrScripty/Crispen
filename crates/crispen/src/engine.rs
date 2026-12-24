@@ -221,6 +221,29 @@ impl Engine {
         new
     }
 
+    /// Runs the slow part of finding objects on this engine's GPU. `None` if there
+    /// is none, or it is only a program that imitates one.
+    #[cfg(feature = "objects")]
+    #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
+    pub(crate) fn encoder(
+        &self,
+        structure: &[u8],
+        weights: &[u8],
+    ) -> Option<crispen_segment::Encode> {
+        match &self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => {
+                let ctx = r.context();
+                if ctx.adapter.get_info().device_type == crispen_gpu::wgpu::DeviceType::Cpu {
+                    return None;
+                }
+                let e = crispen_gpu::ObjectEncoder::new(ctx, structure, weights)?;
+                Some(Box::new(move |p| e.run(p).map_err(|e| e.to_string())))
+            }
+            Backend::Cpu => None,
+        }
+    }
+
     /// Use other OpenFX plug-ins than the ones installed on the machine.
     #[cfg(feature = "ofx")]
     pub fn with_plugins(mut self, registry: Arc<crispen_ofx::Registry>) -> Self {

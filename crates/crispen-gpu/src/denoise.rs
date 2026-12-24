@@ -7,12 +7,12 @@ use std::sync::{Mutex, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use crispen_core::Image;
-use half::f16;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
+use crate::network::{Numbers, tensors};
 
 /// Name and SHA-256 of the file with the network's weights.
 const FILE: (&str, &str) = (
@@ -87,53 +87,6 @@ struct Step {
     cut: bool,
 }
 
-/// What the shader calculates with. Half precision takes half the memory, and
-/// differs by less than 0.001 on average.
-#[derive(Clone, Copy)]
-enum Numbers {
-    Half,
-    Single,
-}
-
-impl Numbers {
-    /// Bytes for a group of four channels.
-    fn group(self) -> u64 {
-        match self {
-            Self::Half => 8,
-            Self::Single => 16,
-        }
-    }
-
-    fn header(self) -> &'static str {
-        match self {
-            Self::Half => "enable f16;\nalias F = f16;\n",
-            Self::Single => "alias F = f32;\n",
-        }
-    }
-
-    fn pack(self, values: &[f32]) -> Vec<u8> {
-        match self {
-            Self::Half => values
-                .par_iter()
-                .flat_map_iter(|v| f16::from_f32(*v).to_le_bytes())
-                .collect(),
-            Self::Single => bytemuck::cast_slice(values).to_vec(),
-        }
-    }
-
-    fn unpack(self, bytes: &[u8]) -> Vec<[f32; 4]> {
-        match self {
-            Self::Half => bytes
-                .par_chunks_exact(8)
-                .map(|p| {
-                    std::array::from_fn(|i| f16::from_le_bytes([p[i * 2], p[i * 2 + 1]]).to_f32())
-                })
-                .collect(),
-            Self::Single => bytemuck::pod_collect_to_vec(bytes),
-        }
-    }
-}
-
 /// A place for one level's channels.
 #[derive(Clone, Copy)]
 enum Slot {
@@ -192,9 +145,12 @@ impl Denoiser {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let tensors = (found == FILE.1).then(|| tensors(&bytes)).flatten();
+        let tensors = (found == FILE.1).then(|| tensors(&bytes, &[])).flatten();
         let mut network = Network {
-            tensors: tensors.ok_or(DenoiseError::WrongFile(path))?,
+            tensors: tensors
+                .ok_or(DenoiseError::WrongFile(path))?
+                .into_iter()
+                .collect(),
             weights: Vec::new(),
             steps: Vec::new(),
         };
@@ -205,11 +161,7 @@ impl Denoiser {
         let room = u64::from(limits.max_storage_buffer_binding_size)
             .min(limits.max_buffer_size)
             .min(MEMORY);
-        let numbers = if device.features().contains(wgpu::Features::SHADER_F16) {
-            Numbers::Half
-        } else {
-            Numbers::Single
-        };
+        let numbers = Numbers::of(device);
         let mut largest_tile = LARGEST_TILE;
         while Slot::total([largest_tile; 2]) as u64 * numbers.group() > room
             && largest_tile > SMALLEST_TILE
@@ -224,12 +176,9 @@ impl Denoiser {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("denoise"),
             source: wgpu::ShaderSource::Wgsl(
-                format!(
-                    "{}{}",
-                    numbers.header(),
-                    include_str!("../shaders/denoise.wgsl")
-                )
-                .into(),
+                numbers
+                    .shader(include_str!("../shaders/denoise.wgsl"))
+                    .into(),
             ),
         });
         let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
@@ -398,29 +347,10 @@ impl Denoiser {
             drop(pass);
             queue.submit([encoder.finish()]);
         }
-        let bytes = (tile[0] * tile[1]) as u64 * 2 * group_size;
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("denoised"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let from = Slot::Output.start(tile) as u64 * group_size;
-        encoder.copy_buffer_to_buffer(values, from, &staging, 0, bytes);
-        queue.submit([encoder.finish()]);
-        let (send, receive) = std::sync::mpsc::channel();
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = send.send(r);
-        });
-        let failed = |e: &dyn std::fmt::Display| GpuError::Readback(e.to_string());
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| failed(&e))?;
-        let mapped = receive.recv().map_err(|e| failed(&e))?;
-        mapped.map_err(|e| failed(&e))?;
-        let view = staging.slice(..).get_mapped_range();
-        let halves = self.numbers.unpack(&view);
+        let start = Slot::Output.start(tile);
+        let halves = self
+            .numbers
+            .read(&self.ctx, values, start, tile[0] * tile[1] * 2)?;
         Ok(halves
             .par_chunks_exact(2)
             .map(|h| std::array::from_fn(|c| h[0][c] + h[1][c]))
@@ -587,60 +517,6 @@ impl Network<'_> {
     }
 }
 
-/// The weights in an ONNX file by name, as little-endian `f32`. `None` if it is
-/// cut short.
-fn tensors(file: &[u8]) -> Option<HashMap<&str, &[u8]>> {
-    const GRAPH: u64 = 7;
-    const INITIALIZER: u64 = 5;
-    const NAME: u64 = 8;
-    const RAW_DATA: u64 = 9;
-    let find = |list: &[(u64, &'_ [u8])], n: u64| list.iter().position(|f| f.0 == n);
-    let model = fields(file)?;
-    let graph = fields(model[find(&model, GRAPH)?].1)?;
-    let weights = graph.iter().filter(|f| f.0 == INITIALIZER);
-    weights
-        .map(|(_, tensor)| {
-            let t = fields(tensor)?;
-            let name = std::str::from_utf8(t[find(&t, NAME)?].1).ok()?;
-            Some((name, t[find(&t, RAW_DATA)?].1))
-        })
-        .collect()
-}
-
-/// The numbered parts of a protocol buffer message. Plain numbers are empty.
-fn fields(mut b: &[u8]) -> Option<Vec<(u64, &[u8])>> {
-    fn number(b: &mut &[u8]) -> Option<u64> {
-        let mut v = 0;
-        for shift in (0..64).step_by(7) {
-            let (byte, rest) = b.split_first()?;
-            *b = rest;
-            v |= u64::from(byte & 127) << shift;
-            if byte & 128 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    let mut out = Vec::new();
-    while !b.is_empty() {
-        let key = number(&mut b)?;
-        let size = match key & 7 {
-            0 => {
-                number(&mut b)?;
-                0
-            }
-            1 => 8,
-            2 => number(&mut b)? as usize,
-            5 => 4,
-            _ => return None,
-        };
-        let (part, rest) = b.split_at_checked(size)?;
-        out.push((key >> 3, part));
-        b = rest;
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,14 +537,6 @@ mod tests {
             }
             assert_eq!(next, length);
         }
-    }
-
-    #[test]
-    fn a_damaged_file_is_not_read() {
-        assert!(tensors(&[]).is_none());
-        // A graph that claims more bytes than there are.
-        assert!(tensors(&[7 << 3 | 2, 200, 1]).is_none());
-        assert!(tensors(&[0xff; 30]).is_none());
     }
 
     /// Smooth color, also below black and above white, with noise that every program can make alike.

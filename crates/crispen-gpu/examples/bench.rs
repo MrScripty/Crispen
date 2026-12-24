@@ -85,7 +85,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     grades.push(("3 nodes + noise reduction, sharpen, glow", spatial));
 
     for (name, set) in [
-        ("mist", (|c| c.mist.amount = 0.4) as fn(&mut Corrector)),
+        (
+            "shadows and highlights",
+            (|c| (c.primaries.shadows, c.primaries.highlights) = (30.0, -30.0))
+                as fn(&mut Corrector),
+        ),
+        ("same, each pixel by itself", |c| {
+            (c.primaries.shadows, c.primaries.highlights) = (30.0, -30.0);
+            c.primaries.tone_reach = 0.0;
+        }),
+        ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
         ("motion blur", |c| c.motion_blur.shutter = 0.5),
     ] {
