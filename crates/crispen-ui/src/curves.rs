@@ -235,7 +235,7 @@ pub fn pins(ui: &mut Ui, r: Rect, w: &mut ColorWarper, selected: &mut usize) {
         && let Some(p) = w.pins.get_mut(ui.s.grabbed / 2)
     {
         let (x, y) = (res.drag[0] / radius, -res.drag[1] / radius);
-        if ui.s.grabbed % 2 == 0 {
+        if ui.s.grabbed.is_multiple_of(2) {
             (p.dx, p.dy) = (p.dx + x, p.dy + y);
         } else {
             (p.x, p.y) = (p.x + x, p.y + y);
