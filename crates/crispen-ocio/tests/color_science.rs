@@ -214,6 +214,7 @@ fn aces_output_transforms_match_ocio() {
             DISPLAYS[4],
         ),
     ];
+    let light = |v: f32| v.powf(2.4);
     let mut covered = 0;
     let mut worst = 0.0f32;
     for (peak, style, (display, encoding)) in cases {
@@ -235,7 +236,13 @@ fn aces_output_transforms_match_ocio() {
             let mut want = *c;
             oracle.apply_pixel(&mut want);
             for k in 0..3 {
-                let d = (got[k] - want[k].clamp(0.0, 1.0)).abs();
+                let want_k = want[k].clamp(0.0, 1.0);
+                // The encodings magnify rounding in black: OpenColorIO 2.5 gives
+                // 0.0003 where the curve ends at 0.
+                if light(got[k]).max(light(want_k)) < 1e-8 {
+                    continue;
+                }
+                let d = (got[k] - want_k).abs();
                 worst = worst.max(d);
                 assert!(d < 2e-4, "{peak:?} {c:?}: {got:?}, OCIO {want:?}");
             }

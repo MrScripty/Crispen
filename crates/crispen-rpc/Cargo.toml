@@ -2,6 +2,7 @@
 name = "crispen-rpc"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "JSON-RPC and MCP access to a Crispen session"
 

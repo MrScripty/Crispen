@@ -2,6 +2,7 @@
 name = "crispen"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Embeddable color grading: projects, media, tools, rendering and export"
 

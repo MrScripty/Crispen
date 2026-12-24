@@ -46,3 +46,12 @@ jobs:
 
       - name: Build and test
         run: make ci-build
+
+      - name: Show where a test crashed
+        if: failure()
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: gdb -q -batch -ex run -ex bt --args
+        run: |
+          sudo apt-get install -y gdb
+          lscpu | grep -E "Model name|Flags"
+          make ci-build 2>&1 | grep -A40 "received signal" || echo "No crash this time."

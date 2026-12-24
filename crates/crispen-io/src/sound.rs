@@ -106,8 +106,9 @@ fn add(p: &SoundPart, mix: &mut File, path: &Path) -> Result<(), IoError> {
         let read = mix.take(new.len() as u64).read_to_end(&mut old);
         read.map_err(failed)?;
         old.resize(new.len(), 0);
-        let float = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        for (i, (o, n)) in old.chunks_exact_mut(4).zip(new.chunks_exact(4)).enumerate() {
+        let float = |b: &[u8; 4]| f32::from_le_bytes(*b);
+        let pairs = old.as_chunks_mut().0.iter_mut().zip(new.as_chunks().0);
+        for (i, (o, n)) in pairs.enumerate() {
             let t = (done + i / 2) as f64 / RATE as f64;
             let [first, last] = [(t, p.fades[0]), (p.length - t, p.fades[1])].map(|(t, of)| {
                 if of > 0.0 {

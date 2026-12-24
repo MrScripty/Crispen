@@ -113,9 +113,7 @@ impl Object {
 }
 
 fn text(bytes: &[u8]) -> String {
-    let units = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
     let units: Vec<u16> = units.take_while(|u| *u != 0).collect();
     String::from_utf16_lossy(&units)
 }

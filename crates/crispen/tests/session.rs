@@ -1140,11 +1140,11 @@ fn loudness(path: &std::path::Path, tone: u32, from: f64, length: f64) -> f32 {
         .args(["-ar", "48000", "-f", "f32le", "pipe:1"])
         .output()
         .unwrap();
-    let samples = out.stdout.chunks_exact(4);
+    let samples = out.stdout.as_chunks().0;
     let n = samples.len() as f32;
     let (mut re, mut im) = (0.0, 0.0);
-    for (i, b) in samples.enumerate() {
-        let v = f32::from_le_bytes(b.try_into().unwrap());
+    for (i, b) in samples.iter().enumerate() {
+        let v = f32::from_le_bytes(*b);
         let a = i as f32 * tone as f32 / 48_000.0 * std::f32::consts::TAU;
         re += v * a.cos();
         im += v * a.sin();

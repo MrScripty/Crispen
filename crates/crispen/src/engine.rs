@@ -440,7 +440,7 @@ impl Engine {
             output_lut: table,
             lens: shot.clip.lens,
             sizing,
-            stabilizer: Some(&shot.clip.stabilizer).filter(|_| !o.unframed),
+            stabilizer: (!o.unframed).then_some(&shot.clip.stabilizer),
             blanking: shot.blanking.filter(|_| !o.unframed && !o.timeline_signal),
             mattes: &mattes,
             masks: &shot.masks,
