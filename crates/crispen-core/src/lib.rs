@@ -10,6 +10,7 @@ pub mod analyze;
 pub mod cdl;
 pub mod chart;
 pub mod color;
+pub mod cuts;
 pub mod depth;
 pub mod edit;
 pub mod edl;

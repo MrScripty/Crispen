@@ -171,6 +171,12 @@ fn an_agent_can_load_view_adjust_and_export() {
     r.ok("set_blanking", json!({}));
     let done = r.ok("stabilize_clip", json!({"clip": clip}));
     assert_eq!(done["complete"], true, "a still needs no steadying");
+    let found = r.ok("find_cuts", json!({"clip": clip}));
+    assert_eq!(
+        (&found["complete"], &found["cuts"]),
+        (&json!(true), &json!([]))
+    );
+    r.err("split_clip", json!({"clip": clip, "at": [1]}));
     let info = r.ok(
         "update_clip",
         json!({"clip": clip, "stabilizer": {"mode": "lock", "strength": 0.5}}),

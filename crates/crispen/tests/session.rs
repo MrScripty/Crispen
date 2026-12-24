@@ -715,6 +715,86 @@ fn hdr10_videos_name_their_display_and_light() {
 }
 
 #[test]
+fn a_finished_film_is_split_into_its_shots() {
+    let dir = Dir::new("cuts");
+    let shot = |n: u32| [0, 12, 30].iter().filter(|s| n >= **s).count() as f32;
+    let path = dir.sequence(40, |n, x, y| {
+        let s = shot(n);
+        [
+            (x as f32 * 0.03 * s).sin(),
+            (y as f32 * 0.05 * s).cos(),
+            0.2 * s,
+        ]
+        .map(|v| 0.4 + 0.3 * v)
+    });
+    let mut s = Session::new();
+    let clip = s.import(&path, None).unwrap();
+    let other = s.import(&path, None).unwrap();
+    s.edit_node(Target::clip(clip), 1, None, |c| {
+        c.primaries.saturation = 0.5
+    })
+    .unwrap();
+    s.edit(None, |p| {
+        let c = p.clip_mut(clip)?;
+        c.range = Some([5, 35]);
+        c.placement.gap = 7;
+        c.placement.fade_out = 3;
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+
+    // In steps, as a window does it.
+    let first = s.find_cuts(clip, CUT_THRESHOLD, Duration::ZERO).unwrap();
+    assert_eq!((first.frames, first.of), (1, 31));
+    let found = s.find_cuts(clip, CUT_THRESHOLD, Duration::MAX).unwrap();
+    assert!(found.is_complete());
+    assert_eq!(found.cuts, [12, 30]);
+    assert!(s.find_cuts(clip, 2.0, Duration::MAX).is_err());
+
+    for wrong in [vec![], vec![5], vec![12, 36]] {
+        assert!(s.split_clip(clip, &wrong).is_err(), "{wrong:?}");
+    }
+    let before = s.snapshot();
+    let shots = s.split_clip(clip, &found.cuts).unwrap();
+    let order: Vec<_> = s.project().clips.iter().map(|c| c.id).collect();
+    assert_eq!(order, [shots[0], shots[1], shots[2], other]);
+    assert_eq!(shots[0], clip);
+    let clips = |s: &Session, ids: &[ClipId]| -> Vec<Clip> {
+        ids.iter()
+            .map(|i| s.project().clip(*i).unwrap().clone())
+            .collect()
+    };
+    let parts = clips(&s, &shots);
+    assert_eq!(
+        parts.iter().map(|c| c.range.unwrap()).collect::<Vec<_>>(),
+        [[5, 11], [12, 29], [30, 35]]
+    );
+    let edges = |c: &Clip| (c.placement.gap, c.placement.fade_out);
+    assert_eq!(
+        parts.iter().map(edges).collect::<Vec<_>>(),
+        [(7, 0), (0, 0), (0, 3)]
+    );
+    for c in &parts {
+        assert_eq!(
+            c.grade().graph.corrector(1).unwrap().primaries.saturation,
+            0.5
+        );
+    }
+    s.undo();
+    assert_eq!(*s.snapshot(), *before);
+
+    // Backwards, the last shot comes first.
+    s.edit(None, |p| {
+        p.clip_mut(clip)?.placement.speed = -1.0;
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let shots = s.split_clip(clip, &[12]).unwrap();
+    let ranges: Vec<_> = clips(&s, &shots).iter().map(|c| c.range.unwrap()).collect();
+    assert_eq!(ranges, [[12, 35], [5, 11]]);
+}
+
+#[test]
 fn ai_noise_reduction_needs_a_gpu_and_keeps_its_result() {
     let dir = Dir::new("ai");
     let path = dir.sequence(1, |_, x, y| {

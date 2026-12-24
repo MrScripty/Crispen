@@ -59,6 +59,9 @@ crispen-rpc call get_exports
 - `find_depth` works out how near everything in a clip is; `get_depth` reports on
   it. After that `depth` in `adjust_node` limits a node to a range of distances
   (`low` 0 and `high` 0.4 is the background) and `relight` adds a light.
+- `find_cuts` tells where the shots of a finished film begin; repeat it until
+  `complete` is true, then give its `cuts` to `split_clip`. It misses dissolves and
+  may take a sudden movement for a cut, so look at the first frame of each shot.
 - `stabilize_clip` steadies a shaky clip; repeat it until `complete` is true.
   Track windows after that, since steadying moves the picture under them.
 - To give several clips one adjustment that stays common, share a node:
@@ -81,6 +84,8 @@ crispen-rpc call get_exports
 - Every change can be undone with `undo`, and appears in an open window at once.
 - `start_export` with `followed_by` writes several clips, such as a whole edit,
   into one file.
+- For HDR10, set a PQ output with `set_color_management` and its `peak_nits`, and
+  pass `measure_light` to `start_export` with `h265` or `prores-422-hq`.
 - Exports run in the background and never replace a file unless `overwrite` is
   true.
 

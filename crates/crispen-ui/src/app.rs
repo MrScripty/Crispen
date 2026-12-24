@@ -13,8 +13,8 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState, LightInfo,
-    NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
+    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState,
+    LightInfo, NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -123,6 +123,8 @@ pub struct App {
     /// Settings of a copied node.
     pub(crate) copied: Option<Corrector>,
     pub(crate) steadying: Option<(ClipId, String)>,
+    /// The clip that is searched for cuts, to be split there.
+    cutting: Option<ClipId>,
     /// Whether all clips are shown in place of the strip, gallery and nodes.
     pub lightbox: bool,
     lightbox_kind: usize,
@@ -242,6 +244,7 @@ impl App {
             layers: Default::default(),
             copied: None,
             steadying: None,
+            cutting: None,
             lightbox: false,
             lightbox_kind: 0,
             lightbox_columns: 5,
@@ -1378,6 +1381,8 @@ impl App {
                     "Match current clip to this",
                     "Append this grade to current clip",
                     "Remove from project",
+                    "Split at current frame",
+                    "Split at every cut",
                 ],
             );
         }
@@ -1394,8 +1399,50 @@ impl App {
                 s.append_grade(Target::clip(a.clip.unwrap_or_default()), &grade)
             }),
             Some(3) => self.act(move |_, s| s.remove_clip(from)),
+            Some(4) => self.act(move |a, s| {
+                if a.clip != Some(from) {
+                    a.say("Open the clip at the frame first");
+                    return Ok(());
+                }
+                s.split_clip(from, &[a.frame]).map(drop)
+            }),
+            Some(5) => {
+                self.playing = None;
+                self.cutting = Some(from);
+            }
             _ => {}
         }
+    }
+
+    /// Search some more of a clip for cuts, and split it once all are known.
+    fn cut(&mut self, s: &mut Session) {
+        let Some(clip) = self.cutting else { return };
+        // Short enough that the window keeps up.
+        let step = std::time::Duration::from_millis(30);
+        let found = s.find_cuts(clip, CUT_THRESHOLD, step);
+        let text = match found {
+            Ok(c) if !c.is_complete() => {
+                format!(
+                    "Looking for cuts, {} of {} frames. Esc stops.",
+                    c.frames, c.of
+                )
+            }
+            Ok(c) => {
+                self.cutting = None;
+                match c.cuts.len() {
+                    0 => "There are no cuts in this clip".into(),
+                    n => match s.split_clip(clip, &c.cuts) {
+                        Ok(_) => format!("Split into {} shots", n + 1),
+                        Err(e) => e.to_string(),
+                    },
+                }
+            }
+            Err(e) => {
+                self.cutting = None;
+                e.to_string()
+            }
+        };
+        self.say(text);
     }
 
     /// All clips at once, to compare shots while grading one of them.
@@ -1515,6 +1562,7 @@ impl App {
                     self.lightbox = false;
                     self.tracking = None;
                     self.steadying = None;
+                    self.cutting = None;
                 }
                 _ => {}
             }
@@ -1872,8 +1920,10 @@ impl Shell {
 
         app.track(s);
         app.steady(s);
+        app.cut(s);
         let actions = std::mem::take(&mut app.actions);
-        busy |= !actions.is_empty() || app.tracking.is_some() || app.steadying.is_some();
+        busy |= !actions.is_empty() || app.tracking.is_some();
+        busy |= app.steadying.is_some() || app.cutting.is_some();
         for a in actions {
             if let Err(e) = a(app, s) {
                 app.say(e);
