@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::block::{
-    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, WARP_HUES, WARP_SATS, flag, input, light,
-    node, output, window,
+    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, flag,
+    input, light, node, output, window,
 };
 use crate::color::aces2;
 use crate::color::gamut::Gamut;
@@ -1558,6 +1558,7 @@ impl<'a> Builder<'a> {
         flags |= self.pack_mixer(at, &c.mixer);
         flags |= self.pack_curves(at, &c.curves);
         flags |= self.pack_perceptual(at, c, space.gamut);
+        flags |= self.pack_slice(at, &c.slice);
         flags |= self.pack_key(at, c, linked_key);
         if c.despill.amount > 0.0 {
             flags |= flag::DESPILL;
@@ -1812,12 +1813,9 @@ impl<'a> Builder<'a> {
     fn pack_perceptual(&mut self, at: usize, c: &Corrector, gamut: Gamut) -> u32 {
         self.put_matrix(at + node::TO_LMS, &perceptual::rgb_to_lms(gamut));
         self.put_matrix(at + node::FROM_LMS, &perceptual::lms_to_rgb(gamut));
-        self.put(
-            at + node::HUE_LUT,
-            &[-1.0, -1.0, -1.0, -1.0, c.slice.density],
-        );
+        self.put(at + node::HUE_LUT, &[-1.0, -1.0, -1.0, -1.0]);
         let h = &c.hue_curves;
-        let mut active = c.slice.density != 0.0;
+        let mut active = false;
         let or_one = |curve: &Curve, n: usize, d: Domain| {
             if curve.is_empty() {
                 vec![1.0; n]
@@ -1827,15 +1825,10 @@ impl<'a> Builder<'a> {
         };
         let stops = |gain: f32| gain.max(1e-3).log2();
 
-        let slice_idle = c.slice.saturation == 1.0
-            && c.slice
-                .vectors()
-                .iter()
-                .all(|v| v.hue == 0.0 && v.saturation == 1.0 && v.density == 0.0);
         let hue_idle = h.hue_vs_hue.is_neutral(|_| 0.0)
             && h.hue_vs_sat.is_neutral(|_| 1.0)
             && h.hue_vs_lum.is_neutral(|_| 1.0);
-        if !(slice_idle && hue_idle) {
+        if !hue_idle {
             active = true;
             let shift = if h.hue_vs_hue.is_empty() {
                 vec![0.0; HUE_TABLE]
@@ -1846,10 +1839,8 @@ impl<'a> Builder<'a> {
             let lum = or_one(&h.hue_vs_lum, HUE_TABLE, Domain::Periodic);
             self.params[at + node::HUE_LUT] = self.params.len() as f32;
             for i in 0..HUE_TABLE {
-                let hue = i as f32 / (HUE_TABLE - 1) as f32;
-                let (dh, s, d) = slice_at(&c.slice, hue);
                 self.params
-                    .extend([shift[i] + dh, sat[i].max(0.0) * s, stops(lum[i]), d]);
+                    .extend([shift[i], sat[i].max(0.0), stops(lum[i])]);
             }
         }
         if !h.lum_vs_sat.is_neutral(|_| 1.0) {
@@ -1892,6 +1883,19 @@ impl<'a> Builder<'a> {
             }
         }
         if active { flag::PERCEPTUAL } else { 0 }
+    }
+
+    fn pack_slice(&mut self, at: usize, s: &ColorSlice) -> u32 {
+        let vector = |v: &&SliceVector| v.hue == 0.0 && v.saturation == 1.0 && v.density == 0.0;
+        if (s.saturation, s.density, s.hue) == (1.0, 0.0, 0.0) && s.vectors().iter().all(vector) {
+            return 0;
+        }
+        self.params[at + node::SLICE] = self.params.len() as f32;
+        for i in 0..SLICE_TABLE {
+            let hue = i as f32 / (SLICE_TABLE - 1) as f32 * 360.0;
+            self.params.extend(slice_at(s, hue));
+        }
+        flag::SLICE
     }
 
     fn pack_key(&mut self, at: usize, c: &Corrector, linked: bool) -> u32 {
@@ -2044,32 +2048,33 @@ fn is_spatial(c: &Corrector) -> bool {
         || (c.qualifier.enabled && c.qualifier.finesse.is_spatial())
 }
 
-/// Hue shift (turns), saturation gain and density of the slice at a hue.
-fn slice_at(s: &ColorSlice, hue: f32) -> (f32, f32, f32) {
+/// Turn (radians), saturation, density and vibrance of the slice at a hue in
+/// degrees. Two neighbouring vectors share every hue.
+fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 4] {
     let vectors = s.vectors();
-    let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-15.0, 15.0) / 360.0;
     let n = vectors.len();
+    let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-10.0, 10.0);
+    let of = |v: &SliceVector| {
+        let density = s.density + v.density;
+        [
+            (s.hue + v.hue).to_radians(),
+            (s.saturation + v.saturation - 1.0).max(0.0),
+            // Dye saturates, so more of it deepens a color less and less.
+            density.max(0.0) / (1.5 * density.max(0.0) + 0.3),
+            1.0 + 0.2 * (-density).max(0.0),
+        ]
+    };
     for i in 0..n {
         let j = (i + 1) % n;
-        let (a, mut b) = (center(i), center(j));
-        let mut h = hue;
-        if j == 0 {
-            b += 1.0;
-            if h < a {
-                h += 1.0;
-            }
-        }
-        if h >= a && h < b {
-            let w = math::ramp(a, b, h);
-            let m = |f: fn(&SliceVector) -> f32| math::mix(f(vectors[i]), f(vectors[j]), w);
-            return (
-                m(|v| v.hue) / 360.0,
-                m(|v| v.saturation).max(0.0) * s.saturation,
-                m(|v| v.density),
-            );
+        let width = (center(j) - center(i)).rem_euclid(360.0);
+        let along = (hue - center(i)).rem_euclid(360.0);
+        if along < width {
+            let w = (along / width * std::f32::consts::FRAC_PI_2).sin().powi(2);
+            let (a, b) = (of(vectors[i]), of(vectors[j]));
+            return std::array::from_fn(|k| math::mix(a[k], b[k], w));
         }
     }
-    (0.0, s.saturation, 0.0)
+    of(vectors[0])
 }
 
 /// Catmull–Rom surface through the values of a grid.

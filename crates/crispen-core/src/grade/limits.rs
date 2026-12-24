@@ -65,6 +65,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("slice.*.hue", -180.0, 180.0),
     ("slice.*.saturation", 0.0, 2.0),
     ("slice.saturation", 0.0, 2.0),
+    ("slice.hue", -180.0, 180.0),
     ("slice.*", -1.0, 1.0),
     ("qualifier.hue_center", -1.0, 2.0),
     ("qualifier.finesse.shrink_grow", -0.25, 0.25),

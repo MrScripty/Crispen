@@ -330,7 +330,7 @@ impl Draw {
         let s = self.scale;
         self.push(r, 10, |i| (i.radius, i.color) = (radius * s, color));
     }
-    /// Grey to a saturated tool hue, left to right.
+    /// Grey to a saturated hue (red at 0), left to right.
     pub fn saturation_ramp(&mut self, r: Rect, radius: f32, hue: f32) {
         let s = self.scale;
         self.push(r, 11, |i| (i.radius, i.extra) = (radius * s, hue));

@@ -297,7 +297,7 @@ fn fragment(v: V) -> @location(0) vec4<f32> {
             a = cover((d - 1.0) * half.x);
         }
         case 10u: { a = shape; c = vec4<f32>(vec3<f32>(uv.x) * it.color.rgb, 1.0); }
-        case 11u: { a = shape; c = vec4<f32>(tool_hue(it.extra, 0.72, 0.17 * uv.x), 1.0); }
+        case 11u: { a = shape; c = vec4<f32>(mix(vec3<f32>(0.62), hue(it.extra) * 0.8 + 0.1, uv.x), 1.0); }
         default: {}
     }
     return vec4<f32>(emit(c.rgb), c.a * a);

@@ -4,8 +4,8 @@
 //! the parity tests in `crispen-gpu` compare the two.
 
 use super::block::{
-    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, TF_LEN, WARP_HUES, WARP_SATS, flag, input, node,
-    output, window,
+    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS, flag,
+    input, node, output, window,
 };
 use crate::color::aces2;
 use crate::color::perceptual::{SATURATION_SCALE, key_axes};
@@ -435,13 +435,11 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
     let (mut hue, mut sat, mut stops) = (v.hue, v.sat, 0.0);
     // Near-neutral pixels have no reliable hue, so hue-keyed brightness fades.
     let colored = ramp(0.0, 0.08, v.sat);
-    let mut density = q.f(b + node::DENSITY);
     if q.f(b + node::HUE_LUT) >= 0.0 {
         let at = q.u(b + node::HUE_LUT) as usize;
-        hue += table(q, at, HUE_TABLE, 4, v.hue, 0);
-        sat *= table(q, at, HUE_TABLE, 4, v.hue, 1);
-        stops += table(q, at, HUE_TABLE, 4, v.hue, 2) * colored;
-        density += table(q, at, HUE_TABLE, 4, v.hue, 3);
+        hue += table(q, at, HUE_TABLE, 3, v.hue, 0);
+        sat *= table(q, at, HUE_TABLE, 3, v.hue, 1);
+        stops += table(q, at, HUE_TABLE, 3, v.hue, 2) * colored;
     }
     if q.f(b + node::LUM_LUT) >= 0.0 {
         sat *= table(
@@ -458,7 +456,6 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
         sat *= table(q, at, AXIS_TABLE, 2, v.sat, 0);
         stops += table(q, at, AXIS_TABLE, 2, v.sat, 1);
     }
-    stops -= density * v.sat.min(1.5);
     let angle = hue * std::f32::consts::TAU;
     let (mut u, mut w) = (sat * angle.cos(), sat * angle.sin());
     if q.f(b + node::WARP) >= 0.0 {
@@ -496,6 +493,47 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
         t * t * t
     });
     add(encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms)), lift)
+}
+
+/// Turn, deepen and saturate a color by its hue around the grey axis. The turn and
+/// the density equal DaVinci Resolve's. Its compensation of the brightness that
+/// colors seem to gain with saturation is matched by the constants, to about 3% of
+/// the effect.
+fn color_slice(q: Params, b: usize, x: Rgb) -> Rgb {
+    let turns = (0.5 * 3f32.sqrt() * (x[1] - x[2])).atan2(x[0] - 0.5 * (x[1] + x[2]))
+        / std::f32::consts::TAU;
+    let at = q.u(b + node::SLICE) as usize;
+    let [turn, saturation, density, vibrance] =
+        std::array::from_fn(|k| table(q, at, SLICE_TABLE, 4, turns - turns.floor(), k));
+
+    let span = |x: Rgb| {
+        let (hi, lo) = (x[0].max(x[1]).max(x[2]), x[0].min(x[1]).min(x[2]));
+        (hi, lo, x[0] + x[1] + x[2] - hi - lo)
+    };
+    let (hi, lo, mid) = span(x);
+    let depth = density * ((hi - mid) + 0.5 * (mid - lo));
+    let x = x.map(|c| lo + (c - lo) * vibrance);
+    let (sn, cs) = turn.sin_cos();
+    let (own, side) = ((1.0 + 2.0 * cs) / 3.0, (1.0 - cs) / 3.0);
+    let lean = sn / 3f32.sqrt();
+    let x: Rgb = std::array::from_fn(|c| {
+        own * x[c] + (side - lean) * x[(c + 1) % 3] + (side + lean) * x[(c + 2) % 3] - depth
+    });
+
+    let (hi, lo, _) = span(x);
+    let luma = key_axes(x)[0];
+    let top = hi.max(0.0);
+    let pure = ((hi - lo) / top.max(1e-6)).clamp(0.0, 1.0);
+    let bright = (luma / top.max(1e-6)).clamp(0.0, 1.0);
+    let k = if saturation > 1.0 {
+        1.0 + 1.5 * (saturation - 1.0) * (1.0 - pure)
+    } else {
+        saturation
+    };
+    let lost = pure * pure * (1.0 - k * k);
+    let gain = (lost * 0.027 / (bright - 0.743 + 0.751 * pure).max(0.05)).exp();
+    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
+    x.map(|c| (k * c + grey) * gain)
 }
 
 /// How far beside the screen's hue a color may lean towards it: 32 degrees off,
@@ -557,6 +595,9 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
         } else {
             m
         };
+    }
+    if flags & flag::SLICE != 0 {
+        o = color_slice(q, b, o);
     }
     if flags & flag::PERCEPTUAL != 0 {
         o = perceptual_tools(q, b, o);

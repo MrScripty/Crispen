@@ -29,6 +29,7 @@ pub const TF_LEN: usize = 9;
 pub const CURVE_SIZE: usize = 1024;
 pub const HUE_TABLE: usize = 512;
 pub const AXIS_TABLE: usize = 256;
+pub const SLICE_TABLE: usize = 2048;
 pub const WARP_HUES: usize = 64;
 pub const WARP_SATS: usize = 33;
 pub const AXIS_GRID: usize = 33;
@@ -71,7 +72,7 @@ block! {
         CURVES: 4,
         CLIP: 4,
         TO_LMS: 9, FROM_LMS: 9,
-        HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, DENSITY: 1,
+        HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, SLICE: 1,
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
@@ -135,6 +136,7 @@ pub mod flag {
     /// The result is blended, or some channels stay as they were.
     pub const JOIN: u32 = 1 << 21;
     pub const DESPILL: u32 = 1 << 22;
+    pub const SLICE: u32 = 1 << 23;
 
     pub const ALL: &[(&str, u32)] = &[
         ("CONVERT", CONVERT),
@@ -158,6 +160,7 @@ pub mod flag {
         ("KEYED", KEYED),
         ("JOIN", JOIN),
         ("DESPILL", DESPILL),
+        ("SLICE", SLICE),
     ];
 }
 
@@ -183,6 +186,7 @@ pub fn wgsl_constants() -> String {
         ("CURVE_SIZE", CURVE_SIZE),
         ("HUE_TABLE", HUE_TABLE),
         ("AXIS_TABLE", AXIS_TABLE),
+        ("SLICE_TABLE", SLICE_TABLE),
         ("WARP_HUES", WARP_HUES),
         ("WARP_SATS", WARP_SATS),
         ("AXIS_GRID", AXIS_GRID),

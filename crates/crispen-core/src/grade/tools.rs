@@ -412,8 +412,9 @@ impl Default for SliceVector {
 
 params! {
     /// Seven-vector subtractive color control. Each vector has `center` and
-    /// `hue` in degrees, `saturation` (neutral 1) and `density` (positive
-    /// deepens saturated colors the way dye does).
+    /// `hue` in degrees around the grey axis, `saturation` (neutral 1; above it
+    /// pure colors stay in range) and `density` (positive deepens saturated colors
+    /// the way dye does). The settings for all colors add to those of the vectors.
     ColorSlice {
         red: SliceVector = SliceVector::default(),
         skin: SliceVector = SliceVector::default(),
@@ -424,11 +425,13 @@ params! {
         magenta: SliceVector = SliceVector::default(),
         saturation: f32 = 1.0,
         density: f32 = 0.0,
+        /// Degrees that all colors turn.
+        hue: f32 = 0.0,
     }
 }
 
-/// Hue centers of the slice vectors in turns of Oklab hue.
-pub const SLICE_CENTERS: [f32; 7] = [0.081, 0.155, 0.305, 0.396, 0.541, 0.733, 0.912];
+/// Hue centers of the slice vectors in degrees around the grey axis.
+pub const SLICE_CENTERS: [f32; 7] = [0.0, 20.16, 60.0, 120.0, 180.0, 240.0, 300.0];
 
 impl ColorSlice {
     pub fn vectors(&self) -> [&SliceVector; 7] {

@@ -558,7 +558,7 @@ impl App {
             0..=2 => ui.d.hue_strip(r, 0.0, 0.55, 0.75),
             3 => ui.d.ramp(r, 0.0, [0.32, 0.32, 0.32, 1.0]),
             _ => {
-                ui.d.saturation_ramp(r, 0.0, 0.08);
+                ui.d.saturation_ramp(r, 0.0, 0.0);
                 ui.d.fill(r, 0.0, [0.0, 0.0, 0.0, 0.62]);
             }
         }
@@ -2247,6 +2247,12 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
                 number(0.0, 2.0, 1.0).speed(0.003),
             ),
             ("Density", "density", &mut c.density, SIGNED),
+            (
+                "Hue",
+                "hue",
+                &mut c.hue,
+                number(-180.0, 180.0, 0.0).decimals(1).speed(0.1),
+            ),
         ],
     );
     if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
@@ -2267,8 +2273,8 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
         if heading(ui, cell.take_top(20.0), label, name) {
             *v = Default::default();
         }
-        let hue = crispen::core::grade::SLICE_CENTERS[i] + v.center / 360.0;
-        ui.d.saturation_ramp(cell.take_top(16.0), 3.0, hue);
+        let hue = crispen::core::grade::SLICE_CENTERS[i] + v.center;
+        ui.d.saturation_ramp(cell.take_top(16.0), 3.0, hue / 360.0);
         cell.take_top(6.0);
         let angle = |max: f32| number(-max, max, 0.0).decimals(1).speed(0.1);
         ui.field(
@@ -2297,7 +2303,7 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
             "Ctr",
             &format!("slice.{name}.center"),
             &mut v.center,
-            &angle(30.0),
+            &angle(10.0),
         );
     }
 }

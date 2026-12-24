@@ -222,10 +222,10 @@ fn perceive(b: u32, lin: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(l, hue - floor(hue), length(vec2<f32>(u, v)) / max(l, 1e-4) * SATURATION_SCALE);
 }
 
-fn hue_table(at: u32, x: f32) -> vec4<f32> {
+fn hue_table(at: u32, x: f32) -> vec3<f32> {
     let p = clamp(x, 0.0, 1.0) * f32(HUE_TABLE - 1u);
     let i = min(u32(p), HUE_TABLE - 2u);
-    return mix(p4(at + i * 4u), p4(at + i * 4u + 4u), p - f32(i));
+    return mix(p3(at + i * 3u), p3(at + i * 3u + 3u), p - f32(i));
 }
 
 fn axis_table(at: u32, stride: u32, x: f32, k: u32) -> f32 {
@@ -264,13 +264,11 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
     var sat = v.z;
     var stops = 0.0;
     let colored = ramp(0.0, 0.08, v.z);
-    var density = P[b + N_DENSITY];
     if P[b + N_HUE_LUT] >= 0.0 {
         let e = hue_table(pu(b + N_HUE_LUT), v.y);
         hue += e.x;
         sat *= e.y;
         stops += e.z * colored;
-        density += e.w;
     }
     if P[b + N_LUM_LUT] >= 0.0 { sat *= axis_table(pu(b + N_LUM_LUT), 1u, dot(LUMA, x), 0u); }
     if P[b + N_SAT_LUT] >= 0.0 {
@@ -278,7 +276,6 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
         sat *= axis_table(at, 2u, v.z, 0u);
         stops += axis_table(at, 2u, v.z, 1u);
     }
-    stops -= density * min(v.z, 1.5);
     var uv = sat * vec2<f32>(cos(hue * TAU), sin(hue * TAU));
     if P[b + N_WARP] >= 0.0 {
         let d = warp(pu(b + N_WARP), hue - floor(hue), sat);
@@ -302,6 +299,40 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
         dot(vec2<f32>(-0.08948418, -1.2914855), ab),
     )) * exp2(stops / 3.0);
     return encode(t, apply(b + N_FROM_LMS, lms * lms * lms)) + lift;
+}
+
+fn color_slice(b: u32, source: vec3<f32>) -> vec3<f32> {
+    let side_ways = 0.8660254 * (source.y - source.z);
+    let along = source.x - 0.5 * (source.y + source.z);
+    var turns = 0.0;
+    if side_ways != 0.0 || along != 0.0 { turns = atan2(side_ways, along) / TAU; }
+    let p = (turns - floor(turns)) * f32(SLICE_TABLE - 1u);
+    let i = min(u32(p), SLICE_TABLE - 2u);
+    let at = pu(b + N_SLICE) + i * 4u;
+    let e = mix(p4(at), p4(at + 4u), p - f32(i));
+
+    var hi = max(source.x, max(source.y, source.z));
+    var lo = min(source.x, min(source.y, source.z));
+    let mid = source.x + source.y + source.z - hi - lo;
+    let depth = e.z * ((hi - mid) + 0.5 * (mid - lo));
+    var x = lo + (source - lo) * e.w;
+    let sn = sin(e.x);
+    let cs = cos(e.x);
+    let side = (1.0 - cs) / 3.0;
+    let lean = sn * 0.57735027;
+    x = (1.0 + 2.0 * cs) / 3.0 * x + (side - lean) * x.yzx + (side + lean) * x.zxy - depth;
+
+    hi = max(x.x, max(x.y, x.z));
+    lo = min(x.x, min(x.y, x.z));
+    let luma = key_axes(x).x;
+    let top = max(hi, 0.0);
+    let pure = clamp((hi - lo) / max(top, 1e-6), 0.0, 1.0);
+    let bright = clamp(luma / max(top, 1e-6), 0.0, 1.0);
+    let k = select(e.y, 1.0 + 1.5 * (e.y - 1.0) * (1.0 - pure), e.y > 1.0);
+    let lost = pure * pure * (1.0 - k * k);
+    let gain = exp(lost * 0.027 / max(bright - 0.743 + 0.751 * pure, 0.05));
+    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
+    return (k * x + grey) * gain;
 }
 
 const SPILL_SLOPE: f32 = 1.6;
@@ -348,6 +379,7 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
         if (flags & F_PRESERVE_LUM) != 0u { m += dot(LUMA, o) - dot(LUMA, m); }
         o = m;
     }
+    if (flags & F_SLICE) != 0u { o = color_slice(b, o); }
     if (flags & F_PERCEPTUAL) != 0u { o = perceptual_tools(b, o); }
     if (flags & F_SOFT_CLIP) != 0u { o = soft_clip(b, o); }
     return o;
