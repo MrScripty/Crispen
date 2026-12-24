@@ -284,19 +284,32 @@ Crispen differs from Resolve on purpose here:
   Resolve treats borders differently, which can change them by 0.13.
 
 Noise reduction uses methods of its own, so the comparison is how close each comes
-to the clean picture. On a drawn, moving picture with added noise (30.5 dB), with
-the best of the settings tried for each:
+to the clean picture. Five real 4K shots with moving people were scaled down, which
+removes most of their own noise, and given noise like a camera's. These are
+averages in dB, higher is closer, with the best of the settings tried for each shot:
 
-| | Crispen | Resolve |
-|---|---|---|
-| Spatial | 40.7 dB | 39.6 dB |
-| Temporal | 37.8 dB | 37.2 dB |
-| Both | 42.9 dB | 42.0 dB |
+| | Crispen, strong noise | Resolve, strong noise | Crispen, mild noise | Resolve, mild noise |
+|---|---|---|---|---|
+| Untouched | 27.3 | 27.3 | 35.8 | 35.8 |
+| Spatial | 35.0 | 32.2 | 40.3 | 40.0 |
+| Temporal | 33.3 | 32.7 | 40.2 | 39.6 |
+| Both | 36.4 | 33.6 | 41.0 | 40.8 |
+| AI UltraNR | none | 34.9 | none | **42.3** |
+| AI UltraNR and temporal | none | 36.2 | none | 41.8 |
 
-One picture with even noise says little about real footage, and Resolve's AI
-UltraNR was not tried.
+Crispen has no counterpart to UltraNR, which is the better choice for mild noise
+and keeps more fine structure.
 
-The keys on objects and depth were not compared.
+Selecting objects and estimating depth use neural networks in both, and there is no
+right answer to measure against. On the same shots:
+
+- One click usually selects the same thing, but not always as much of it. Three or
+  four clicks select a whole person in both; the selections overlap by 59 to 95
+  percent. Resolve's are more complete: Crispen missed an arm twice, and took
+  a microphone for part of the singer.
+- Both order the picture by depth nearly alike, with a rank correlation of 0.94 to
+  0.98, and 0.82 in a shot with a large blurred head in front. Resolve's edges are
+  cleaner.
 
 ## Speed
 
