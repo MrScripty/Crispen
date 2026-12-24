@@ -403,10 +403,14 @@ fn band(at: u32, x: f32) -> f32 {
     return k;
 }
 
-fn segment_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let pa = p - a;
     let ba = b - a;
     return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0));
+}
+
+fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
+    return clamp(1.0 - (d - reach) / max(soft, 1e-4), 0.0, 1.0);
 }
 
 fn qualify(b: u32, x: vec3<f32>) -> f32 {
@@ -433,10 +437,11 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     let n = pu(b + N_Q_COUNT);
     var d = 1e9;
     for (var i = 0u; i < n; i++) {
-        d = min(d, segment_distance(p, p3(at + i * 3u), p3(at + min(i + 1u, n - 1u) * 3u)));
+        d = min(d, segment_distance(p.yz, p3(at + i * 3u).yz, p3(at + min(i + 1u, n - 1u) * 3u).yz));
     }
-    let t = P[b + N_Q_TOLERANCE];
-    return 1.0 - ramp(t, t + P[b + N_Q_SOFT], d);
+    let near = b + N_Q_NEAR;
+    let lum_near = p3(near + 2u);
+    return falloff(d, P[near], P[near + 1u]) * falloff(abs(p.x - lum_near.x), lum_near.y, lum_near.z);
 }
 
 fn finish_matte(b: u32, matte: f32) -> f32 {

@@ -475,7 +475,7 @@ pub enum QualifierMode {
     Hsl,
     Rgb,
     Luma,
-    /// Distance from sampled colors.
+    /// Closeness to a path through sampled colors.
     #[serde(rename = "3d")]
     ThreeD,
 }
@@ -503,8 +503,13 @@ params! {
         blue: Band = Band::default(),
         /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
         samples: Vec<[f32; 3]> = Vec::new(),
-        tolerance: f32 = 0.05,
-        softness: f32 = 0.05,
+        /// How far from the samples' hue and saturation a color is still fully
+        /// selected in 3D mode, and over what distance the key then fades out.
+        tolerance: f32 = 0.015,
+        softness: f32 = 0.2,
+        /// The same for luminance outside the range of the samples.
+        luma_tolerance: f32 = 0.0,
+        luma_softness: f32 = 0.22,
         finesse: MatteFinesse = MatteFinesse::default(),
     }
 }

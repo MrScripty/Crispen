@@ -754,24 +754,32 @@ impl App {
                 line(ui, &mut |ui, r| {
                     let mut r = r;
                     ui.note(r.take_top(20.0), &text, Align::Left);
-                    ui.field(
-                        r.take_top(ROW).column(0, 2, 12.0),
-                        "Tolerance",
-                        "qualifier.tolerance",
-                        &mut q.tolerance,
-                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
-                    );
                 });
-                line(ui, &mut |ui, r| {
-                    let mut r = r;
-                    ui.field(
-                        r.take_top(ROW).column(0, 2, 12.0),
-                        "Softness",
-                        "qualifier.softness",
-                        &mut q.softness,
-                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
-                    );
-                });
+                let rows = [
+                    [
+                        ("Color", "tolerance", &mut q.tolerance, 0.015),
+                        ("Soft", "softness", &mut q.softness, 0.2),
+                    ],
+                    [
+                        ("Luminance", "luma_tolerance", &mut q.luma_tolerance, 0.0),
+                        ("Soft", "luma_softness", &mut q.luma_softness, 0.22),
+                    ],
+                ];
+                for mut row in rows {
+                    line(ui, &mut |ui, r| {
+                        let mut r = r;
+                        let r = r.take_top(ROW);
+                        for (i, (label, name, v, normal)) in row.iter_mut().enumerate() {
+                            ui.field(
+                                r.column(i, 2, 12.0),
+                                label,
+                                &format!("qualifier.{name}"),
+                                v,
+                                &number(0.0, 1.0, *normal).decimals(3).speed(0.0005),
+                            );
+                        }
+                    });
+                }
             }
         }
         // Moving a selection control means the selection is wanted.

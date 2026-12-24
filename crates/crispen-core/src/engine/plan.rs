@@ -1928,6 +1928,16 @@ impl<'a> Builder<'a> {
                 at + node::Q_SAMPLES,
                 &[samples, kept as f32, q.tolerance, q.softness],
             );
+            let lum = q.samples[..kept].iter().map(|s| s[0]);
+            let low = lum.clone().fold(f32::INFINITY, f32::min);
+            let high = lum.fold(f32::NEG_INFINITY, f32::max);
+            if kept > 0 {
+                let reach = (high - low) * 0.5 + q.luma_tolerance;
+                self.put(
+                    at + node::Q_NEAR + 2,
+                    &[(low + high) * 0.5, reach, q.luma_softness],
+                );
+            }
             let f = &q.finesse;
             self.put(
                 at + node::Q_LEVELS,

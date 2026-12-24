@@ -628,12 +628,16 @@ fn band(q: Params, at: usize, x: f32) -> f32 {
     up * down
 }
 
-fn segment_distance(p: Rgb, a: Rgb, b: Rgb) -> f32 {
-    let sub = |x: Rgb, y: Rgb| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
-    let (pa, ba) = (sub(p, a), sub(b, a));
-    let h = (dot(pa, ba) / dot(ba, ba).max(1e-9)).clamp(0.0, 1.0);
-    let d = [pa[0] - ba[0] * h, pa[1] - ba[1] * h, pa[2] - ba[2] * h];
-    dot(d, d).sqrt()
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (pa, ba) = ([p[0] - a[0], p[1] - a[1]], [b[0] - a[0], b[1] - a[1]]);
+    let along = pa[0] * ba[0] + pa[1] * ba[1];
+    let h = (along / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9)).clamp(0.0, 1.0);
+    (pa[0] - ba[0] * h).hypot(pa[1] - ba[1] * h)
+}
+
+/// 1 up to `reach`, then straight down to 0 over `soft`.
+fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
+    (1.0 - (d - reach) / soft.max(1e-4)).clamp(0.0, 1.0)
 }
 
 /// Raw qualifier matte of a node-space color.
@@ -667,12 +671,17 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     );
     let mut d = 1e9f32;
     for i in 0..n {
-        let a = q.v3(at + i * 3);
-        let e = q.v3(at + (i + 1).min(n - 1) * 3);
-        d = d.min(segment_distance(p, a, e));
+        let sample = |i: usize| [q.f(at + i * 3 + 1), q.f(at + i * 3 + 2)];
+        let chroma = [p[1], p[2]];
+        d = d.min(segment_distance(
+            chroma,
+            sample(i),
+            sample((i + 1).min(n - 1)),
+        ));
     }
-    let t = q.f(b + node::Q_TOLERANCE);
-    1.0 - ramp(t, t + q.f(b + node::Q_SOFT), d)
+    let near = b + node::Q_NEAR;
+    let [middle, reach, soft] = q.v3(near + 2);
+    falloff(d, q.f(near), q.f(near + 1)) * falloff((p[0] - middle).abs(), reach, soft)
 }
 
 /// Clean, clip and invert a matte after any spatial cleanup.
