@@ -1,0 +1,1299 @@
+//! Behavior of the reference renderer through the public API.
+
+use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
+use crispen_core::engine::cpu;
+use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, NoEffects, plan};
+use crispen_core::grade::graph::Effect;
+use crispen_core::grade::*;
+use crispen_core::*;
+
+fn ramp() -> Image {
+    Image::from_fn(64, 48, |x, y| {
+        let (u, v) = (x as f32 / 63.0, y as f32 / 47.0);
+        [
+            u,
+            v * 0.9 + 0.1 * ((x / 3 + y / 3) % 2) as f32,
+            1.0 - u,
+            1.0,
+        ]
+    })
+}
+
+fn render_with(
+    g: &NodeGraph,
+    src: &Image,
+    space: ColorSpace,
+    out: &OutputTransform,
+    view: View,
+) -> Image {
+    let luts = LutLibrary::default();
+    let size = [src.width, src.height];
+    let rq = RenderRequest {
+        graphs: &[g],
+        luts: &luts,
+        source_size: size,
+        output_size: size,
+        source_space: space,
+        timeline: ColorSpace::DAVINCI,
+        output: out,
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        view,
+        frames: 1,
+        keep_timeline: false,
+    };
+    cpu::render(&plan(&rq).unwrap(), src)
+}
+
+fn srgb(g: &NodeGraph, src: &Image) -> Image {
+    render_with(
+        g,
+        src,
+        ColorSpace::SRGB,
+        &OutputTransform::default(),
+        View::Final,
+    )
+}
+
+fn max_error(a: &Image, b: &Image) -> f32 {
+    let d = a
+        .pixels
+        .iter()
+        .zip(&b.pixels)
+        .flat_map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()));
+    d.fold(0.0, f32::max)
+}
+
+fn edited(f: impl FnOnce(&mut Corrector)) -> NodeGraph {
+    let mut g = NodeGraph::default();
+    f(g.corrector_mut(1).unwrap());
+    g
+}
+
+#[test]
+fn an_ungraded_srgb_picture_is_reproduced_to_well_under_one_code_value() {
+    let src = ramp();
+    let out = srgb(&NodeGraph::default(), &src);
+    assert!(
+        max_error(&src, &out) < 0.1 / 255.0,
+        "{}",
+        max_error(&src, &out)
+    );
+}
+
+#[test]
+fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
+    let src = ramp();
+    let base = srgb(&NodeGraph::default(), &src);
+    let edits: Vec<(&str, Box<dyn FnOnce(&mut Corrector)>)> = vec![
+        ("lift", Box::new(|c| c.primaries.lift.master = 0.1)),
+        ("lift r", Box::new(|c| c.primaries.lift.r = 0.1)),
+        ("gamma", Box::new(|c| c.primaries.gamma.master = 1.3)),
+        ("gain", Box::new(|c| c.primaries.gain.b = 0.8)),
+        ("offset", Box::new(|c| c.primaries.offset.g = 0.05)),
+        ("y gain", Box::new(|c| c.primaries.gain.y = 1.1)),
+        ("temperature", Box::new(|c| c.primaries.temperature = 800.0)),
+        ("contrast", Box::new(|c| c.primaries.contrast = 1.3)),
+        ("shadows", Box::new(|c| c.primaries.shadows = 0.5)),
+        ("highlights", Box::new(|c| c.primaries.highlights = -0.8)),
+        ("saturation", Box::new(|c| c.primaries.saturation = 0.5)),
+        ("boost", Box::new(|c| c.primaries.color_boost = 0.5)),
+        ("hue", Box::new(|c| c.primaries.hue = 20.0)),
+        (
+            "midtone detail",
+            Box::new(|c| c.primaries.midtone_detail = 0.8),
+        ),
+        ("log wheels", Box::new(|c| c.log_wheels.midtone.r = 0.05)),
+        ("hdr", Box::new(|c| c.hdr.light.exposure = 0.5)),
+        ("mixer", Box::new(|c| c.mixer.red = [0.8, 0.2, 0.0])),
+        (
+            "curves",
+            Box::new(|c| c.curves.master = Curve::new([[0.0, 0.0], [0.4, 0.5], [1.0, 1.0]])),
+        ),
+        (
+            "hue vs hue",
+            Box::new(|c| c.hue_curves.hue_vs_hue = Curve::new([[0.1, 0.05], [0.6, 0.0]])),
+        ),
+        (
+            "lum vs sat",
+            Box::new(|c| c.hue_curves.lum_vs_sat = Curve::new([[0.0, 0.0], [1.0, 1.0]])),
+        ),
+        (
+            "sat vs lum",
+            Box::new(|c| c.hue_curves.sat_vs_lum = Curve::new([[0.0, 1.0], [1.0, 0.5]])),
+        ),
+        (
+            "warper",
+            Box::new(|c| {
+                c.warper.points.push(WarpPoint {
+                    hue: 11,
+                    sat: 3,
+                    dx: 0.2,
+                    dy: 0.1,
+                    lum: 0.0,
+                })
+            }),
+        ),
+        ("slice", Box::new(|c| c.slice.blue.density = 0.8)),
+        ("blur", Box::new(|c| c.blur.blur = [0.05; 3])),
+        ("sharpen", Box::new(|c| c.blur.sharpen = 1.0)),
+        (
+            "glow",
+            Box::new(|c| (c.glow.amount, c.glow.threshold) = (0.5, 0.0)),
+        ),
+        ("grain", Box::new(|c| c.grain.amount = 0.1)),
+        (
+            "noise reduction",
+            Box::new(|c| c.noise_reduction.luma = 0.8),
+        ),
+    ];
+    for (name, edit) in edits {
+        let out = srgb(&edited(edit), &src);
+        assert!(
+            out.pixels.iter().flatten().all(|v| v.is_finite()),
+            "{name} made NaN"
+        );
+        assert!(max_error(&base, &out) > 2.0 / 255.0, "{name} did nothing");
+    }
+}
+
+#[test]
+fn lift_moves_black_and_holds_white() {
+    let g = edited(|c| (c.primaries.lift.master, c.primaries.lum_mix) = (0.1, 0.0));
+    let out = |v: f32| {
+        let src = Image::from_pixels(1, 1, vec![[v, v, v, 1.0]]).unwrap();
+        let tl = ColorSpace::DAVINCI;
+        render_with(
+            &g,
+            &src,
+            tl,
+            &OutputTransform {
+                space: tl,
+                ..Default::default()
+            },
+            View::Final,
+        )
+        .at(0, 0)[0]
+    };
+    assert!((out(0.0) - 0.1).abs() < 1e-5);
+    assert!((out(1.0) - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn balance_with_lum_mix_keeps_luma() {
+    let g = edited(|c| c.primaries.gain.r = 1.3);
+    let tl = ColorSpace::DAVINCI;
+    let src = Image::from_pixels(1, 1, vec![[0.4, 0.4, 0.4, 1.0]]).unwrap();
+    let o = render_with(
+        &g,
+        &src,
+        tl,
+        &OutputTransform {
+            space: tl,
+            ..Default::default()
+        },
+        View::Final,
+    )
+    .at(0, 0);
+    let y = 0.2126 * o[0] + 0.7152 * o[1] + 0.0722 * o[2];
+    assert!((y - 0.4).abs() < 1e-5 && o[0] > 0.45, "{o:?}");
+}
+
+#[test]
+fn scene_highlights_are_rolled_off_rather_than_clipped() {
+    let level = |v: f32| {
+        let src = Image::from_pixels(1, 1, vec![[v, v, v, 1.0]]).unwrap();
+        let o = OutputTransform::default();
+        render_with(
+            &NodeGraph::default(),
+            &src,
+            ColorSpace::ACESCG,
+            &o,
+            View::Final,
+        )
+        .at(0, 0)[1]
+    };
+    assert!(level(1.0) < level(4.0) && level(4.0) < level(16.0) && level(16.0) < 1.0);
+    // Mid grey renders to 10 cd/m², sRGB code 0.349.
+    assert!((level(0.18) - 0.349).abs() < 0.004, "{}", level(0.18));
+}
+
+#[test]
+fn aces_sdr_reference_grey() {
+    // SDR 100-nit ODT: scene 0.18 lands at 10 % of peak before surround adjustment.
+    let src = Image::from_pixels(1, 1, vec![[0.18, 0.18, 0.18, 1.0]]).unwrap();
+    let o = OutputTransform {
+        space: "rec709".parse().unwrap(),
+        tone_map: ToneMap::Aces1 {
+            peak: Aces1Peak::SdrVideo,
+        },
+        ..Default::default()
+    };
+    let v = render_with(
+        &NodeGraph::default(),
+        &src,
+        ColorSpace::ACESCG,
+        &o,
+        View::Final,
+    )
+    .at(0, 0);
+    assert!(
+        (v[0] - v[2]).abs() < 1e-3 && (v[1] - 0.390).abs() < 0.01,
+        "{v:?}"
+    );
+}
+
+#[test]
+fn a_window_limits_the_grade_and_an_outside_node_gets_the_rest() {
+    let src = Image::from_fn(100, 100, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let mut g = edited(|c| {
+        c.primaries.gain.master = 1.2;
+        c.windows.push(Window {
+            shape: WindowShape::Circle { softness: 0.02 },
+            ..Default::default()
+        });
+    });
+    let out = srgb(&g, &src);
+    assert!(out.at(50, 50)[0] > 0.6);
+    assert!((out.at(2, 2)[0] - 0.5).abs() < 1e-3);
+
+    let outside = g.add_outside(1).unwrap();
+    g.corrector_mut(outside).unwrap().primaries.gain.master = 0.8;
+    let both = srgb(&g, &src);
+    assert!((both.at(50, 50)[0] - out.at(50, 50)[0]).abs() < 1e-3);
+    assert!(both.at(2, 2)[0] < 0.4);
+}
+
+#[test]
+fn hsl_qualifier_isolates_a_hue() {
+    let src = Image::from_fn(3, 1, |x, _| {
+        [
+            [0.8, 0.2, 0.2, 1.0],
+            [0.2, 0.7, 0.2, 1.0],
+            [0.5, 0.5, 0.5, 1.0],
+        ][x as usize]
+    });
+    let g = edited(|c| {
+        c.qualifier.enabled = true;
+        (c.qualifier.hue_center, c.qualifier.hue_width) = (SLICE_CENTERS[0], 0.12);
+        c.qualifier.saturation.low = 0.15;
+        c.primaries.saturation = 0.0;
+    });
+    let matte = render_with(
+        &g,
+        &src,
+        ColorSpace::SRGB,
+        &OutputTransform::default(),
+        View::Matte { graph: 0, node: 1 },
+    );
+    assert_eq!(
+        [matte.at(0, 0)[0], matte.at(1, 0)[0], matte.at(2, 0)[0]],
+        [1.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn parallel_mix_averages_and_layer_uses_the_top_key() {
+    let src = Image::from_fn(8, 8, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    let mut g = edited(|c| c.primaries.offset.master = 0.1);
+    let b = g.add_parallel(1).unwrap();
+    g.corrector_mut(b).unwrap().primaries.offset.master = -0.1;
+    assert!((srgb(&g, &src).at(4, 4)[0] - 0.4).abs() < 2e-3);
+
+    let mut g = edited(|c| c.primaries.offset.master = 0.1);
+    let top = g.add_layer(1).unwrap();
+    let only_top = {
+        let mut t = g.clone();
+        t.corrector_mut(1).unwrap().primaries.offset.master = 0.0;
+        srgb(&t, &src).at(4, 4)
+    };
+    assert_eq!(srgb(&g, &src).at(4, 4), only_top);
+    g.corrector_mut(top).unwrap().key.gain = 0.0;
+    assert!(srgb(&g, &src).at(4, 4)[0] > 0.45);
+}
+
+#[test]
+fn point_only_grades_run_in_one_pass() {
+    let mut g = edited(|c| c.primaries.contrast = 1.2);
+    for _ in 0..10 {
+        g.append(Corrector {
+            primaries: Primaries {
+                saturation: 1.1,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    let luts = LutLibrary::default();
+    let out = OutputTransform::default();
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &luts,
+        source_size: [64, 64],
+        output_size: [64, 64],
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &out,
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        view: View::Final,
+        frames: 1,
+        keep_timeline: false,
+    };
+    assert_eq!(plan(&rq).unwrap().passes.len(), 1);
+}
+
+#[test]
+fn alpha_survives_grading() {
+    let src = Image::from_fn(4, 4, |x, _| [0.5, 0.4, 0.3, x as f32 / 3.0]);
+    let out = srgb(&edited(|c| c.primaries.gain.master = 1.1), &src);
+    assert_eq!(out.at(1, 0)[3], src.at(1, 0)[3]);
+}
+
+/// A textured background panning by `pan` pixels a frame behind a hard-edged
+/// square that moves the other way.
+fn moving(frame: i32, pan: f32, noise: f32) -> Image {
+    Image::from_fn(240, 136, |x, y| {
+        let u = x as f32 + pan * frame as f32;
+        let v = y as f32;
+        let mut c = 0.4
+            + 0.1 * (u * 0.21).sin() * (v * 0.17).cos()
+            + 0.05 * ((u * 0.61 + v * 0.43).sin() + (u * 0.37 - v * 0.52).sin());
+        let left = 150.0 - 4.0 * frame as f32;
+        if (left..left + 40.0).contains(&(x as f32)) && (50..90).contains(&y) {
+            c = 0.75;
+        }
+        let hash = |k: u32| {
+            let mut h = x
+                .wrapping_mul(374_761_393)
+                .wrapping_add(y.wrapping_mul(668_265_263))
+                .wrapping_add((frame as u32).wrapping_mul(2_246_822_519))
+                .wrapping_add(k.wrapping_mul(3_266_489_917));
+            h = (h ^ (h >> 15)).wrapping_mul(2_246_822_519);
+            h = (h ^ (h >> 13)).wrapping_mul(3_266_489_917);
+            (h ^ (h >> 16)) as f32 / u32::MAX as f32
+        };
+        // Three uniform values make a passable normal distribution.
+        let n = |c: u32| (hash(c) + hash(c + 3) + hash(c + 6) - 1.5) * 2.0 * noise;
+        [c + n(0), c + n(1), c + n(2), 1.0]
+    })
+}
+
+#[test]
+fn temporal_noise_reduction_cleans_moving_pictures_without_ghosts() {
+    let mut g = NodeGraph::default();
+    let nr = &mut g.corrector_mut(1).unwrap().noise_reduction;
+    (nr.temporal_frames, nr.temporal_luma, nr.temporal_chroma) = (2, 0.7, 0.7);
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &LutLibrary::default(),
+        source_size: [240, 136],
+        output_size: [240, 136],
+        source_space: ColorSpace::DAVINCI,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 5,
+        frames: 11,
+        view: View::Final,
+        keep_timeline: true,
+    };
+    let p = plan(&rq).unwrap();
+    let mut wanted: Vec<u32> = p.sources.iter().map(|s| s.frame).collect();
+    assert_eq!(wanted[0], 5);
+    wanted.sort();
+    assert_eq!(wanted, [3, 4, 5, 6, 7]);
+    for pan in [0.0, 3.0, 7.4] {
+        let clean = moving(5, pan, 0.0);
+        let frames: Vec<Image> = p
+            .sources
+            .iter()
+            .map(|s| moving(s.frame as i32, pan, 0.02))
+            .collect();
+        let out = cpu::render_with(&p, &frames.iter().collect::<Vec<_>>(), &mut NoEffects).unwrap();
+        // Root mean square error over a region.
+        let rms = |i: &Image, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+            let mut sum = (0.0f64, 0);
+            for y in ys {
+                for x in xs.clone() {
+                    let (a, b) = (i.at(x, y), clean.at(x, y));
+                    for c in 0..3 {
+                        sum.0 += ((a[c] - b[c]) as f64).powi(2);
+                        sum.1 += 1;
+                    }
+                }
+            }
+            (sum.0 / sum.1 as f64).sqrt()
+        };
+        let all = (16..224, 8..128);
+        let (before, after) = (
+            rms(&frames[0], all.0.clone(), all.1.clone()),
+            rms(&out, all.0, all.1),
+        );
+        // Around the square's edges, where a ghost would show.
+        let (edge_before, edge_after) = (
+            rms(&frames[0], 115..180, 40..100),
+            rms(&out, 115..180, 40..100),
+        );
+        eprintln!(
+            "pan {pan}: noise {before:.4} to {after:.4}, at edges {edge_before:.4} to {edge_after:.4}"
+        );
+        assert!(after < before * 0.62, "pan {pan}: {before} to {after}");
+        assert!(
+            edge_after < edge_before * 0.75,
+            "pan {pan}: {edge_before} to {edge_after}"
+        );
+    }
+}
+
+#[test]
+fn a_clip_without_neighbours_needs_only_its_frame() {
+    let mut g = NodeGraph::default();
+    g.corrector_mut(1).unwrap().noise_reduction.temporal_frames = 3;
+    let src = moving(0, 0.0, 0.02);
+    let a = render_with(
+        &g,
+        &src,
+        ColorSpace::SRGB,
+        &OutputTransform::default(),
+        View::Final,
+    );
+    assert!(max_error(&a, &srgb(&NodeGraph::default(), &src)) < 1e-4);
+}
+
+#[test]
+fn effects_run_in_the_graph_on_the_timeline_signal() {
+    struct Invert(Vec<(String, u32)>);
+    impl EffectHost for Invert {
+        fn run(&mut self, call: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
+            self.0.push((call.effect.plugin.clone(), call.frame));
+            for p in &mut i.pixels {
+                *p = [1.0 - p[0], 1.0 - p[1], 1.0 - p[2], p[3]];
+            }
+            Ok(i)
+        }
+    }
+    let mut g = NodeGraph::default();
+    let effect = |n: &str| Effect {
+        plugin: n.into(),
+        ..Default::default()
+    };
+    let a = g.insert_effect(1, effect("a")).unwrap();
+    g.insert_effect(a, effect("b")).unwrap();
+    let src = moving(0, 0.0, 0.0);
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &LutLibrary::default(),
+        source_size: [240, 136],
+        output_size: [240, 136],
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        frames: 1,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    let mut host = Invert(Vec::new());
+    let p = plan(&rq).unwrap();
+    let out = cpu::render_with(&p, &[&src], &mut host).unwrap();
+    assert_eq!(host.0, [("a".to_owned(), 0), ("b".to_owned(), 0)]);
+    // Inverted twice, the picture is back.
+    assert!(max_error(&out, &srgb(&NodeGraph::default(), &src)) < 1e-3);
+    let refused = cpu::render_with(&p, &[&src], &mut NoEffects);
+    assert_eq!(refused.unwrap_err().plugin, "a");
+}
+
+/// Grey with fine texture, and a reddish disc whose edge is sharper than a mask.
+fn disc_scene() -> (Image, impl Fn(u32, u32) -> f32) {
+    let inside = |x: u32, y: u32| {
+        let d = (x as f32 + 0.5 - 480.0).hypot(y as f32 + 0.5 - 270.0);
+        (120.0 - d + 0.5).clamp(0.0, 1.0)
+    };
+    let image = Image::from_fn(960, 540, |x, y| {
+        let t = 0.03 * ((x / 2 + y / 3) % 2) as f32;
+        let k = inside(x, y);
+        let c = [[0.35, 0.36, 0.38], [0.6, 0.35, 0.3]];
+        let v = |i: usize| c[0][i] + (c[1][i] - c[0][i]) * k + t;
+        [v(0), v(1), v(2), 1.0]
+    });
+    (image, inside)
+}
+
+/// What a model delivers: the disc in coarse steps, placed slightly wrong.
+struct CoarseDisc;
+
+impl MaskSource for CoarseDisc {
+    fn mask(&self, id: &str, frame: u32) -> Option<Mask> {
+        let n = mask::MASK_SIZE;
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let x = ((i % n) as f32 + 1.0) * 960.0 / n as f32 - 480.0;
+                let y = ((i / n) as f32 + 0.8) * 540.0 / n as f32 - 270.0;
+                (x.hypot(y) < 120.0) as u8 as f32
+            })
+            .collect();
+        (id == "disc" && frame == 0).then(|| Mask::new(&values))
+    }
+}
+
+#[test]
+fn an_object_mask_follows_the_edges_of_the_picture() {
+    let (src, inside) = disc_scene();
+    let mut g = NodeGraph::default();
+    let c = g.corrector_mut(1).unwrap();
+    c.primaries.gain.master = 1.5;
+    c.object.mask = "disc".into();
+    let matte = |g: &NodeGraph, frame| {
+        let rq = RenderRequest {
+            graphs: &[g],
+            luts: &LutLibrary::default(),
+            source_size: [960, 540],
+            output_size: [960, 540],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &CoarseDisc,
+            frame,
+            view: View::Matte { graph: 0, node: 1 },
+            frames: 2,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &src)
+    };
+    let error = |m: &Image, sign: f32, base: f32| {
+        let mut wrong = 0.0;
+        for y in 0..540 {
+            for x in 0..960 {
+                wrong += (m.at(x, y)[0] - (base + sign * inside(x, y))).abs();
+            }
+        }
+        // As the width of a band along the disc's edge, in pixels.
+        wrong / (std::f32::consts::TAU * 120.0)
+    };
+    let fitted = error(&matte(&g, 0), 1.0, 0.0);
+    assert!(fitted < 0.5, "off by {fitted} pixels");
+
+    // A frame without an outline is left alone, whether or not it is inverted.
+    let empty = |m: Image| m.pixels.iter().all(|p| p[0] == 0.0);
+    assert!(empty(matte(&g, 1)));
+    g.corrector_mut(1).unwrap().object.invert = true;
+    assert!(empty(matte(&g, 1)));
+    let inverted = error(&matte(&g, 0), -1.0, 1.0);
+    assert!(inverted < 0.5, "off by {inverted} pixels");
+}
+
+#[test]
+fn positions_convert_between_the_source_and_the_framed_picture() {
+    let sizing = Sizing {
+        pan: 0.1,
+        tilt: -0.05,
+        zoom: 2.0,
+        rotation: 30.0,
+        flip_x: true,
+        flip_y: false,
+    };
+    let size = [1920, 1080];
+    let there = Framing::from(sizing).to_source(size, [0.6, 0.45]);
+    // The middle of the source was moved to that position.
+    assert!((there[0] - 0.5).abs() < 1e-5 && (there[1] - 0.5).abs() < 1e-5);
+    let p =
+        Framing::from(sizing).from_source(size, Framing::from(sizing).to_source(size, [0.3, 0.8]));
+    assert!((p[0] - 0.3).abs() < 1e-4 && (p[1] - 0.8).abs() < 1e-4);
+    assert_eq!(
+        Framing::from(Sizing::default()).to_source(size, [0.3, 0.8]),
+        [0.3, 0.8]
+    );
+}
+
+/// A detailed picture seen by a camera in the given pose.
+fn seen(pose: Pose, size: [u32; 2]) -> Image {
+    let m = pose.inverse().matrix(size.map(|s| s as f32));
+    Image::from_fn(size[0], size[1], |x, y| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (u, v) = (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]);
+        let a = 0.5 + 0.3 * (u * 0.11).sin() * (v * 0.13).cos();
+        let b = 0.5 + 0.3 * (u * 0.05 + v * 0.07).sin();
+        [a, b, 0.5 * (a + b), 1.0]
+    })
+}
+
+#[test]
+fn a_shaky_shot_is_held_still() {
+    let size = [240, 160];
+    let pose = |i: i32| Pose {
+        dx: 0.03 * (i % 3 - 1) as f32,
+        dy: 0.02 * (i % 2) as f32,
+        zoom: 0.02 * (i % 2) as f32,
+        rotation: 1.5 * (i % 3) as f32,
+    };
+    let still = Stabilizer {
+        mode: Steadiness::Lock,
+        fill: false,
+        path: (0..6).map(pose).collect(),
+        ..Stabilizer::default()
+    };
+    let graph = NodeGraph::default();
+    let shown = |frame: u32, stabilizer| {
+        let rq = RenderRequest {
+            graphs: &[&graph],
+            luts: &LutLibrary::default(),
+            source_size: size,
+            output_size: size,
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &NoMasks,
+            frame,
+            frames: 6,
+            view: View::Final,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &seen(pose(frame as i32), size))
+    };
+    let middle = |a: &Image, b: &Image| {
+        let mut worst = 0.0f32;
+        for y in 25..135 {
+            for x in 25..215 {
+                worst = worst.max((a.at(x, y)[0] - b.at(x, y)[0]).abs());
+            }
+        }
+        worst
+    };
+    let first = shown(0, None);
+    for frame in 1..6 {
+        assert!(middle(&first, &shown(frame, None)) > 0.1, "the test shakes");
+        let error = middle(&first, &shown(frame, Some(&still)));
+        assert!(error < 0.01, "frame {frame} is off by {error}");
+    }
+}
+
+#[test]
+fn blanking_covers_only_what_lies_outside_the_ratio() {
+    let graph = NodeGraph::default();
+    let src = Image::from_fn(200, 100, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let rows = |ratio: f32| {
+        let rq = RenderRequest {
+            graphs: &[&graph],
+            luts: &LutLibrary::default(),
+            source_size: [200, 100],
+            output_size: [200, 100],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: Some(ratio),
+            mattes: &Default::default(),
+            masks: &NoMasks,
+            frame: 0,
+            frames: 1,
+            view: View::Final,
+            keep_timeline: false,
+        };
+        let o = cpu::render(&plan(&rq).unwrap(), &src);
+        let lit = |p: [f32; 4]| (p[0] > 0.4) as u32;
+        let across = (0..200).map(|x| lit(o.at(x, 50))).sum::<u32>();
+        (across, (0..100).map(|y| lit(o.at(100, y))).sum::<u32>())
+    };
+    assert_eq!(rows(4.0), (200, 50));
+    assert_eq!(rows(1.0), (100, 100));
+    assert_eq!(rows(2.0), (200, 100));
+}
+
+#[test]
+fn a_matte_file_limits_the_node_and_must_exist() {
+    let mut g = edited(|c| {
+        c.primaries.offset.master = 0.2;
+        c.matte.path = "m".into();
+        c.matte.delay = 2;
+    });
+    let src = Image::from_fn(64, 32, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    // Half the size of the picture; white on the left.
+    let matte = Image::from_fn(32, 16, |x, _| if x < 16 { [1.0; 4] } else { [0.0; 4] });
+    let info = MatteInfo {
+        size: [32, 16],
+        frames: 5,
+    };
+    let render = |g: &NodeGraph, known: bool| {
+        let mattes = known
+            .then(|| (g.corrector(1).unwrap().matte.file(), info))
+            .into_iter()
+            .collect();
+        let rq = RenderRequest {
+            graphs: &[g],
+            luts: &LutLibrary::default(),
+            source_size: [64, 32],
+            output_size: [64, 32],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &mattes,
+            masks: &NoMasks,
+            frame: 9,
+            frames: 20,
+            view: View::Final,
+            keep_timeline: false,
+        };
+        let p = plan(&rq)?;
+        assert_eq!(p.sources[1].frame, 4, "the last frame is held");
+        Ok::<_, engine::plan::PlanError>(
+            cpu::render_with(&p, &[&src, &matte], &mut NoEffects).unwrap(),
+        )
+    };
+    let o = render(&g, true).unwrap();
+    assert!(o.at(8, 16)[0] > 0.5 && (o.at(56, 16)[0] - 0.4).abs() < 0.01);
+    g.corrector_mut(1).unwrap().matte.invert = true;
+    let o = render(&g, true).unwrap();
+    assert!(o.at(56, 16)[0] > 0.5 && (o.at(8, 16)[0] - 0.4).abs() < 0.01);
+    assert!(render(&g, false).is_err());
+}
+
+#[test]
+fn node_sizing_copies_one_place_over_another() {
+    // A bright spot on the left is covered with the plain area beside it.
+    let src = Image::from_fn(200, 100, |x, y| {
+        let spot = (x as f32 - 50.0).hypot(y as f32 - 50.0) < 8.0;
+        let v = if spot { 0.9 } else { 0.3 };
+        [v, v, v, 1.0]
+    });
+    let g = edited(|c| {
+        c.sizing.pan = -0.3;
+        c.windows.push(Window {
+            center: [0.25, 0.5],
+            size: [0.15, 0.15],
+            shape: WindowShape::Circle { softness: 0.02 },
+            ..Window::default()
+        });
+    });
+    let o = srgb(&g, &src);
+    assert!((o.at(50, 50)[0] - 0.3).abs() < 0.01, "{:?}", o.at(50, 50));
+    assert!((o.at(150, 50)[0] - 0.3).abs() < 0.01);
+}
+
+#[test]
+fn black_offset_moves_only_the_darkest_tones() {
+    let src = Image::from_fn(256, 1, |x, _| [x as f32 / 255.0; 4]);
+    let at = |offset: f32| srgb(&edited(|c| c.hdr.black_offset = offset), &src);
+    let (none, up, down) = (at(0.0), at(1.0), at(-1.0));
+    assert!(up.at(0, 0)[0] > 0.1, "{:?}", up.at(0, 0));
+    assert!(down.at(30, 0)[0] < none.at(30, 0)[0] - 0.02);
+    for o in [&up, &down] {
+        assert!((o.at(190, 0)[0] - none.at(190, 0)[0]).abs() < 0.003);
+        for x in 1..256 {
+            assert!(
+                o.at(x, 0)[0] >= o.at(x - 1, 0)[0] - 1e-5,
+                "tones keep their order"
+            );
+        }
+    }
+}
+
+fn with_lens(src: &Image, lens: Lens) -> Image {
+    let size = [src.width, src.height];
+    let rq = RenderRequest {
+        graphs: &[&NodeGraph::default()],
+        luts: &LutLibrary::default(),
+        source_size: size,
+        output_size: size,
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens,
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        frames: 1,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    cpu::render(&plan(&rq).unwrap(), src)
+}
+
+#[test]
+fn a_bent_line_becomes_straight() {
+    let (w, h) = (320.0f32, 180.0f32);
+    // A horizontal line at 0.35 of the half height above the center, as a wide
+    // lens shows it: points move inward with the square of their distance.
+    let bend = 0.6 * 0.35;
+    let src = Image::from_fn(320, 180, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - w / 2.0, y as f32 + 0.5 - h / 2.0);
+        let mut r = 1.0f32;
+        for _ in 0..30 {
+            let far = 4.0 * (dx * dx + dy * dy) * r * r / (w * w + h * h);
+            r = 1.0 / (1.0 - bend * far);
+        }
+        let line = (1.5 - (dy * r + 60.0).abs()).clamp(0.0, 1.0);
+        [0.1 + 0.8 * line; 4]
+    });
+    let height = |i: &Image, x: u32| {
+        let (mut sum, mut total) = (0.0, 0.0);
+        for y in 0..90 {
+            let v = i.at(x, y)[1] - 0.1;
+            (sum, total) = (sum + v * y as f32, total + v);
+        }
+        sum / total
+    };
+    let spread = |i: &Image| {
+        let at: Vec<f32> = (10..310).step_by(20).map(|x| height(i, x)).collect();
+        at.iter().copied().fold(f32::MIN, f32::max) - at.iter().copied().fold(f32::MAX, f32::min)
+    };
+    assert!(spread(&src) > 5.0, "{}", spread(&src));
+    let distortion = |distortion| Lens {
+        distortion,
+        ..Lens::default()
+    };
+    let fixed = with_lens(&src, distortion(0.6));
+    assert!(spread(&fixed) < 0.3, "{}", spread(&fixed));
+    // Neither direction shows what is outside the picture.
+    let grey = Image::from_fn(64, 36, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    for d in [-1.0, 1.0] {
+        let o = with_lens(&grey, distortion(d));
+        assert!(o.pixels.iter().all(|p| (p[0] - 0.5).abs() < 0.01), "{d}");
+    }
+}
+
+#[test]
+fn dirt_goes_and_moving_detail_stays() {
+    let size = [240, 135];
+    let scene = |f: i32, dirty: bool| {
+        Image::from_fn(size[0], size[1], move |x, y| {
+            // A textured background and a small bright ball moving over it.
+            let u = x as f32 + 1.5 * f as f32;
+            let v = y as f32;
+            let c = 0.35 + 0.08 * (u * 0.31).sin() + 0.08 * (v * 0.23 + u * 0.11).cos();
+            let ball = (x as f32 - 60.0 - 4.0 * f as f32).hypot(v - 40.0) < 5.0;
+            let speck = dirty && f == 5 && x.abs_diff(150) < 3 && y.abs_diff(90) < 3;
+            let scratch = dirty && f == 5 && x == 200 && y > 20 && y < 110;
+            let c = match () {
+                _ if speck => 0.95,
+                _ if scratch => 0.02,
+                _ if ball => 0.8,
+                _ => c,
+            };
+            [c, c, c, 1.0]
+        })
+    };
+    let g = edited(|c| c.repair.dirt = 0.6);
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &LutLibrary::default(),
+        source_size: size,
+        output_size: size,
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 5,
+        frames: 10,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    let frames: Vec<Image> = p
+        .sources
+        .iter()
+        .map(|s| scene(s.frame as i32, true))
+        .collect();
+    let out = cpu::render_with(&p, &frames.iter().collect::<Vec<_>>(), &mut NoEffects).unwrap();
+    let clean = scene(5, false);
+    let off = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+        let mut worst = 0.0f32;
+        for y in ys {
+            for x in xs.clone() {
+                worst = worst.max((out.at(x, y)[1] - clean.at(x, y)[1]).abs());
+            }
+        }
+        worst
+    };
+    assert!(
+        off(146..155, 86..95) < 0.1,
+        "speck: {}",
+        off(146..155, 86..95)
+    );
+    assert!(
+        off(198..203, 30..100) < 0.1,
+        "scratch: {}",
+        off(198..203, 30..100)
+    );
+    assert!(off(70..90, 30..50) < 0.02, "ball: {}", off(70..90, 30..50));
+    assert!(off(10..60, 60..130) < 0.02, "background");
+}
+
+/// A frame of `scene` graded with `g`, in the display's encoding.
+fn of_clip(g: &NodeGraph, size: [u32; 2], frame: u32, scene: impl Fn(u32) -> Image) -> Image {
+    let rq = RenderRequest {
+        graphs: &[g],
+        luts: &LutLibrary::default(),
+        source_size: size,
+        output_size: size,
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame,
+        frames: 10,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    let frames: Vec<Image> = p.sources.iter().map(|s| scene(s.frame)).collect();
+    cpu::render_with(&p, &frames.iter().collect::<Vec<_>>(), &mut NoEffects).unwrap()
+}
+
+#[test]
+fn motion_blur_matches_a_long_exposure() {
+    // A textured square that moves 12 pixels a frame in front of a still wall.
+    let size = [320, 180];
+    let light = |x: f32, y: f32, f: f32| {
+        let left = 60.0 + 12.0 * f;
+        let u = x - left;
+        if (0.0..60.0).contains(&u) && (60.0..120.0).contains(&y) {
+            0.45 + 0.2 * (u * 0.35).sin() * (y * 0.3).cos()
+        } else {
+            0.06 + 0.02 * (x * 0.4).sin() * (y * 0.5).cos()
+        }
+    };
+    let code = |v: f32| Transfer::Srgb.encode(v);
+    let picture = |v: &dyn Fn(f32, f32) -> f32| {
+        Image::from_fn(size[0], size[1], |x, y| {
+            let c = code(v(x as f32 + 0.5, y as f32 + 0.5));
+            [c, c, c, 1.0]
+        })
+    };
+    let scene = |f: u32| picture(&|x, y| light(x, y, f as f32));
+    for frame in [4, 9] {
+        let exposed = picture(&|x, y| {
+            let at = |i: i32| frame as f32 + (i as f32 + 0.5) / 48.0 - 0.5;
+            (0..48).map(|i| light(x, y, at(i))).sum::<f32>() / 48.0
+        });
+        let g = edited(|c| c.motion_blur.shutter = 1.0);
+        let out = of_clip(&g, size, frame, scene);
+        let still = scene(frame);
+        let error = |i: &Image| {
+            let left = 60 + 12 * frame;
+            let mut sum = 0.0;
+            for y in 66..114 {
+                for x in left - 10..left + 70 {
+                    sum += (i.at(x, y)[1] - exposed.at(x, y)[1]).abs();
+                }
+            }
+            sum / (48.0 * 80.0)
+        };
+        assert!(
+            error(&out) < 0.2 * error(&still),
+            "frame {frame}: {} of {}",
+            error(&out),
+            error(&still)
+        );
+        for (x, y) in [(20, 20), (300, 150), (30, 90)] {
+            assert!((out.at(x, y)[1] - still.at(x, y)[1]).abs() < 2e-3);
+        }
+    }
+}
+
+#[test]
+fn mist_spreads_light_without_adding_any() {
+    let light = |i: &Image| -> f32 {
+        let t = Transfer::Srgb;
+        i.pixels.iter().map(|p| t.decode(p[1])).sum()
+    };
+    let src = Image::from_fn(200, 200, |x, y| {
+        let c = if x.abs_diff(100) < 8 && y.abs_diff(100) < 8 {
+            0.95
+        } else {
+            0.3
+        };
+        [c, c, c, 1.0]
+    });
+    let out = srgb(
+        &edited(|c| (c.mist.amount, c.mist.radius) = (0.4, 0.03)),
+        &src,
+    );
+    assert!((light(&out) / light(&src) - 1.0).abs() < 0.01);
+    assert!(out.at(100, 100)[1] < 0.93, "the light itself is dimmer");
+    assert!(out.at(88, 100)[1] > 0.33, "and has a halo");
+    assert!((out.at(5, 5)[1] - 0.3).abs() < 0.002);
+}
+
+#[test]
+fn despill_neutralizes_the_screen_and_spares_other_colors() {
+    let colors: [[f32; 3]; 5] = [
+        [0.2, 0.8, 0.25],
+        [0.55, 0.62, 0.5],
+        [0.8, 0.58, 0.46],
+        [0.85, 0.8, 0.15],
+        [0.3, 0.35, 0.8],
+    ];
+    let src = Image::from_fn(5, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    let out = srgb(&edited(|c| c.despill.amount = 1.0), &src);
+    let spread = |p: [f32; 4]| p[1] - (p[0] + p[2]) / 2.0;
+    assert!(spread(out.at(0, 0)) < 0.12, "{:?}", out.at(0, 0));
+    assert!(spread(out.at(1, 0)) < 0.03, "{:?}", out.at(1, 0));
+    for x in 2..5 {
+        for c in 0..3 {
+            let moved = (out.at(x, 0)[c] - src.at(x, 0)[c]).abs();
+            assert!(moved < 2e-3, "color {x}: {:?}", out.at(x, 0));
+        }
+    }
+}
+
+#[test]
+fn a_node_can_blend_and_leave_channels_alone() {
+    let src = ramp();
+    let before = srgb(&NodeGraph::default(), &src);
+    let red = srgb(
+        &edited(|c| {
+            c.primaries.offset.master = 0.05;
+            c.channels = [true, false, false];
+        }),
+        &src,
+    );
+    // Channels are those of the timeline, whose primaries differ from sRGB's.
+    assert!(max_error(&before, &red) > 0.02);
+    let multiplied = srgb(&edited(|c| c.blend = BlendMode::Multiply), &src);
+    let mean = |i: &Image| i.pixels.iter().map(|p| p[1]).sum::<f32>();
+    assert!(mean(&multiplied) < mean(&before) * 0.8);
+    let off = srgb(
+        &edited(|c| {
+            c.primaries.offset.master = 0.3;
+            c.channels = [false; 3];
+        }),
+        &src,
+    );
+    assert!(max_error(&before, &off) < 1e-4);
+}
+
+#[test]
+fn the_chroma_luma_grid_moves_only_colors_near_its_axis() {
+    // Orange, its opposite, and a green far from both; then greys.
+    let colors = [
+        [0.8, 0.45, 0.2],
+        [0.2, 0.45, 0.6],
+        [0.2, 0.6, 0.2],
+        [0.5; 3],
+    ];
+    let src = Image::from_fn(4, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    let g = |dx: f32, dy: f32| {
+        edited(move |c| {
+            c.warper.chroma_luma[0].points = (0..7)
+                .flat_map(|luma| {
+                    (6..9).map(move |chroma| AxisPoint {
+                        chroma,
+                        luma,
+                        dx,
+                        dy,
+                    })
+                })
+                .collect();
+        })
+    };
+    let (before, more) = (srgb(&g(0.0, 0.0), &src), srgb(&g(0.15, 0.0), &src));
+    let spread = |i: &Image, x: u32| i.at(x, 0)[0] - i.at(x, 0)[2];
+    let change = |i: &Image, x: u32| {
+        let (a, b) = (before.at(x, 0), i.at(x, 0));
+        (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max)
+    };
+    assert!(spread(&more, 0) > spread(&before, 0) + 0.02, "more orange");
+    for x in 1..4 {
+        assert!(change(&more, x) < 0.02, "{x}: {}", change(&more, x));
+    }
+    let brighter = srgb(&g(0.0, 0.05), &src);
+    assert!(brighter.at(0, 0)[1] > before.at(0, 0)[1] + 0.02);
+}
+
+#[test]
+fn twelve_printer_points_are_a_stop() {
+    let mut c = Corrector::default();
+    c.add_printer_points(ColorSpace::DAVINCI, [12.0, 12.0, 12.0]);
+    let t = ColorSpace::DAVINCI.transfer;
+    let light = t.decode(t.encode(0.18) + c.primaries.offset.master);
+    assert!((light / 0.18 - 2.0).abs() < 1e-3, "{light}");
+    c.add_printer_points(ColorSpace::DAVINCI, [0.0, 0.0, -1.0]);
+    let o = c.primaries.offset;
+    assert!(o.r == 0.0 && o.b < 0.0);
+}
+
+#[test]
+fn a_key_makes_the_finished_picture_transparent() {
+    let mut g = edited(|c| c.primaries.gain.master = 1.2);
+    let key = g.append(Corrector::default());
+    let c = g.corrector_mut(key).unwrap();
+    c.windows.push(Window {
+        shape: WindowShape::Linear { softness: [0.0; 4] },
+        center: [0.25, 0.5],
+        size: [0.25, 0.5],
+        ..Window::default()
+    });
+    // It may lie beside the way to the output.
+    g.output = 1;
+    let src = Image::from_fn(64, 32, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    let opaque = srgb(&g, &src);
+    g.connect_alpha(Some(key)).unwrap();
+    let o = srgb(&g, &src);
+    assert_eq!(o.at(8, 16)[0], opaque.at(8, 16)[0]);
+    assert_eq!(o.at(56, 16)[0], opaque.at(56, 16)[0]);
+    assert!(o.at(8, 16)[3] > 0.99 && o.at(56, 16)[3] < 0.01);
+    let last = g.append(Corrector::default());
+    g.connect_alpha(Some(last)).unwrap();
+    assert!(srgb(&g, &src).at(56, 16)[3] > 0.99);
+    g.remove(last).unwrap();
+    assert_eq!(g.alpha, None);
+    assert!(g.connect_alpha(Some(99)).is_err());
+}
+
+/// A ball in the middle, in front of a wall. Known for the first frame only.
+struct Ball;
+
+impl MaskSource for Ball {
+    fn mask(&self, _: &str, _: u32) -> Option<Mask> {
+        None
+    }
+    fn depth(&self, frame: u32) -> Option<Depth> {
+        let n = mask::MASK_SIZE;
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let at = |v: usize| v as f32 / n as f32 - 0.5;
+                let inside = 0.09 - at(i % n).powi(2) - at(i / n).powi(2);
+                if inside > 0.0 {
+                    0.6 + inside.sqrt()
+                } else {
+                    0.1
+                }
+            })
+            .collect();
+        (frame == 0).then(|| Depth::new(&values))
+    }
+}
+
+#[test]
+fn depth_selects_and_relights() {
+    let src = Image::from_fn(100, 100, |x, y| {
+        let ball = (x as f32 - 49.5).hypot(y as f32 - 49.5) < 30.0;
+        let v = if ball { 0.5 } else { 0.4 };
+        [v, v, v, 1.0]
+    });
+    let render = |g: &NodeGraph, frame| {
+        let rq = RenderRequest {
+            graphs: &[g],
+            luts: &LutLibrary::default(),
+            source_size: [100; 2],
+            output_size: [100; 2],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &Ball,
+            frame,
+            frames: 2,
+            view: View::Final,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &src)
+    };
+    let level = |i: &Image, x, y| i.at(x, y)[0];
+
+    let mut g = edited(|c| {
+        c.primaries.offset.master = 0.2;
+        (c.depth.enabled, c.depth.low_soft) = (true, 0.1);
+    });
+    let o = render(&g, 0);
+    assert!(level(&o, 50, 50) > 0.6, "the ball changes");
+    assert!((level(&o, 5, 50) - 0.4).abs() < 0.01, "the wall does not");
+    g.corrector_mut(1).unwrap().depth.invert = true;
+    let o = render(&g, 0);
+    assert!((level(&o, 50, 50) - 0.5).abs() < 0.01 && level(&o, 5, 50) > 0.5);
+    // Where the depth is not known, nothing happens.
+    assert!(max_error(&render(&g, 1), &src) < 0.01);
+
+    let lit = |kind, position, height| {
+        edited(|c| {
+            c.relight = Relight {
+                enabled: true,
+                kind,
+                position,
+                height,
+                ..Relight::default()
+            }
+        })
+    };
+    let g = lit(LightKind::Sun, [0.0, 0.5], 0.5);
+    let o = render(&g, 0);
+    assert!(level(&o, 30, 50) > level(&o, 70, 50) + 0.1);
+    assert!((level(&o, 50, 32) - level(&o, 50, 68)).abs() < 0.01);
+    assert!(max_error(&render(&g, 1), &src) < 0.01);
+    // A lamp in front of the wall lights it most where it hangs.
+    let o = render(&lit(LightKind::Lamp, [0.1, 0.1], 1.0), 0);
+    assert!(level(&o, 10, 10) > level(&o, 90, 10) + 0.1);
+}

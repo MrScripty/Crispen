@@ -1,0 +1,49 @@
+[package]
+name = "crispen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embeddable color grading: projects, media, tools, rendering and export"
+
+[features]
+default = ["gpu"]
+# Render on the GPU when one is present. Without it everything runs on the CPU.
+gpu = ["dep:crispen-gpu"]
+# Display/view transforms from an OpenColorIO config (needs the C++ library).
+ocio = ["dep:crispen-ocio"]
+# Camera raw and further formats through OpenImageIO (needs the C++ library).
+oiio = ["crispen-io/oiio"]
+
+# OpenFX plug-ins as nodes (needs a C compiler to build).
+ofx = ["dep:crispen-ofx"]
+# Select objects by clicking on them, and follow them through a clip.
+objects = ["dep:crispen-segment"]
+
+[dependencies]
+bytemuck.workspace = true
+crispen-core.workspace = true
+crispen-gpu = { workspace = true, optional = true }
+crispen-io.workspace = true
+crispen-ocio = { workspace = true, optional = true }
+crispen-ofx = { workspace = true, optional = true }
+crispen-segment = { workspace = true, optional = true }
+rayon.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[[test]]
+name = "ofx"
+required-features = ["ofx"]
+
+[[test]]
+name = "objects"
+required-features = ["objects"]
+
+[[test]]
+name = "ocio"
+required-features = ["ocio"]
+
+[lints]
+workspace = true

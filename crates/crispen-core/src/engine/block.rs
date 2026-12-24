@@ -1,0 +1,217 @@
+//! Layout of the flat `f32` parameter buffer read by both renderers.
+//!
+//! The slot lists below generate the Rust offsets and, through
+//! [`wgsl_constants`], the WGSL offsets. A slot added here exists in both.
+
+use std::fmt::Write as _;
+
+use crate::color::aces2::slot as aces2;
+use crate::scopes;
+
+macro_rules! block {
+    ($(#[$doc:meta])* $module:ident, $prefix:literal { $($name:ident : $len:expr,)* }) => {
+        $(#[$doc])*
+        pub mod $module {
+            block!(@offsets 0; $($name : $len,)*);
+            pub const SLOTS: &[(&str, usize)] = &[$((stringify!($name), $name),)*];
+            pub const PREFIX: &str = $prefix;
+        }
+    };
+    (@offsets $at:expr; ) => { pub const LEN: usize = $at; };
+    (@offsets $at:expr; $name:ident : $len:expr, $($rest:tt)*) => {
+        pub const $name: usize = $at;
+        block!(@offsets $at + $len; $($rest)*);
+    };
+}
+
+/// `kind` followed by eight coefficients.
+pub const TF_LEN: usize = 9;
+pub const CURVE_SIZE: usize = 1024;
+pub const HUE_TABLE: usize = 512;
+pub const AXIS_TABLE: usize = 256;
+pub const WARP_HUES: usize = 64;
+pub const WARP_SATS: usize = 33;
+pub const AXIS_GRID: usize = 33;
+
+block! {
+    /// The light of a node.
+    light, "L" {
+        TF: 9,
+        // Place of a lamp or direction to a sun, in picture heights.
+        FROM: 3,
+        COLOR: 3,
+        AMBIENT: 1,
+        // Zero for a sun.
+        REACH: 1,
+        SHINE: 1,
+    }
+}
+
+block! {
+    /// One corrector node.
+    node, "N" {
+        FLAGS: 1,
+        TF: 9, TL_TF: 9, TO_NODE: 9, FROM_NODE: 9,
+        WHITE: 9,
+        HDR_LUMA: 3, HDR_CONES: 9, HDR_FROM_CONES: 9, HDR_CONTRAST: 1, HDR_PIVOT: 1,
+        // Cones that a balance shifts colors between, and what luminance is.
+        HDR_CAT: 9, HDR_CAT_XYZ: 9, HDR_FROM_XYZ: 9,
+        // Exposure and balance of all tones; the zones add saturation and a ramp.
+        HDR_BLACK: 1, HDR_GLOBAL: 3, HDR_SAT: 1, HDR_ZONES: 36, HDR_MORE: 1, HDR_COUNT: 1,
+        OFFSET: 3, LIFT: 3, GAIN: 3, INV_GAMMA: 3,
+        Y_OFFSET: 1, Y_LIFT: 1, Y_GAIN: 1, Y_INV_GAMMA: 1, LUM_MIX: 1,
+        CONTRAST: 1, PIVOT: 1,
+        // The S-curve: rise at the pivot, rise and start of the far line, zero, scale.
+        S_CURVE: 5,
+        LOG_SHADOW: 3, LOG_MID: 3, LOG_MID_SKEW: 3, LOG_HIGH: 3,
+        LOG_LOW_RANGE: 1, LOG_HIGH_RANGE: 1,
+        SHADOWS: 1, HIGHLIGHTS: 1, HIGHLIGHT_KNEE: 1, BOOST: 1,
+        SATURATION: 9,
+        MIXER: 9,
+        CURVES: 5, CURVE_MIX: 1,
+        CLIP: 4,
+        TO_LMS: 9, FROM_LMS: 9,
+        HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, DENSITY: 1,
+        AXIS: 2, AXIS_DIR: 4,
+        // Direction of the screen's hue, amount.
+        DESPILL: 3,
+        Q_MODE: 1, Q_INVERT: 1, Q_HUE: 3, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
+        Q_SAMPLES: 1, Q_COUNT: 1, Q_TOLERANCE: 1, Q_SOFT: 1,
+        Q_LEVELS: 4, Q_IN_OUT: 1,
+        WINDOWS: 1, WINDOW_COUNT: 1,
+        KEY_GAIN: 1, KEY_OFFSET: 1, KEY_INVERT: 1,
+        BLEND: 1, CHANNELS: 3,
+        GRAIN: 1, GRAIN_SIZE: 1, GRAIN_SAT: 1, GRAIN_SEED: 1,
+        LUT: 1, LUT_KIND: 1, LUT_SIZE: 1, LUT_MIX: 1, LUT_MIN: 3, LUT_SCALE: 3,
+    }
+}
+
+block! {
+    /// One power window. Coordinates are in units of image height.
+    window, "W" {
+        KIND: 1, MODE: 1, INVERT: 1, OPACITY: 1,
+        CENTER: 2, COS: 1, SIN: 1, SIZE: 2, SOFT: 4,
+        POINTS: 1, COUNT: 1,
+    }
+}
+
+block! {
+    /// Source to timeline.
+    input, "I" { TF: 9, MATRIX: 9, TL_TF: 9, BYPASS: 1, }
+}
+
+block! {
+    /// Timeline to display.
+    output, "O" {
+        TL_TF: 9, TONE: 1, TO_RENDER: 9, SCALE: 4, TO_DISPLAY: 9,
+        COMPRESS: 1, PEAK: 1, TABLE: 1, SURROUND: 1, ODT_SAT: 1, NITS: 1,
+        AP0_TO_AP1: 9, TF: 9, CLAMP: 1, BYPASS: 1,
+        LUT: 1, LUT_SIZE: 1, BARS: 2, EDGE: 8,
+    }
+}
+
+/// Bits of `node::FLAGS`.
+pub mod flag {
+    pub const CONVERT: u32 = 1 << 0;
+    pub const WHITE: u32 = 1 << 1;
+    pub const HDR: u32 = 1 << 2;
+    pub const PRIMARY: u32 = 1 << 3;
+    pub const BOOST: u32 = 1 << 5;
+    pub const CONTRAST: u32 = 1 << 6;
+    pub const S_CURVE: u32 = 1 << 7;
+    pub const LOG_WHEELS: u32 = 1 << 8;
+    pub const TONE: u32 = 1 << 9;
+    pub const SATURATION: u32 = 1 << 10;
+    pub const MIXER: u32 = 1 << 12;
+    pub const PRESERVE_LUM: u32 = 1 << 13;
+    pub const CURVES: u32 = 1 << 14;
+    pub const SOFT_CLIP: u32 = 1 << 15;
+    pub const PERCEPTUAL: u32 = 1 << 16;
+    pub const QUALIFIER: u32 = 1 << 17;
+    pub const GRAIN: u32 = 1 << 18;
+    pub const LUT: u32 = 1 << 19;
+    /// The key is not simply 1 everywhere.
+    pub const KEYED: u32 = 1 << 20;
+    /// The result is blended, or some channels stay as they were.
+    pub const JOIN: u32 = 1 << 21;
+    pub const DESPILL: u32 = 1 << 22;
+
+    pub const ALL: &[(&str, u32)] = &[
+        ("CONVERT", CONVERT),
+        ("WHITE", WHITE),
+        ("HDR", HDR),
+        ("PRIMARY", PRIMARY),
+        ("BOOST", BOOST),
+        ("CONTRAST", CONTRAST),
+        ("S_CURVE", S_CURVE),
+        ("LOG_WHEELS", LOG_WHEELS),
+        ("TONE", TONE),
+        ("SATURATION", SATURATION),
+        ("MIXER", MIXER),
+        ("PRESERVE_LUM", PRESERVE_LUM),
+        ("CURVES", CURVES),
+        ("SOFT_CLIP", SOFT_CLIP),
+        ("PERCEPTUAL", PERCEPTUAL),
+        ("QUALIFIER", QUALIFIER),
+        ("GRAIN", GRAIN),
+        ("LUT", LUT),
+        ("KEYED", KEYED),
+        ("JOIN", JOIN),
+        ("DESPILL", DESPILL),
+    ];
+}
+
+/// WGSL declarations for every offset and flag above.
+pub fn wgsl_constants() -> String {
+    let mut s = String::new();
+    let mut emit = |prefix: &str, slots: &[(&str, usize)], len: usize| {
+        for (name, at) in slots {
+            let _ = writeln!(s, "const {prefix}_{name}: u32 = {at}u;");
+        }
+        let _ = writeln!(s, "const {prefix}_LEN: u32 = {len}u;");
+    };
+    emit(light::PREFIX, light::SLOTS, light::LEN);
+    emit(node::PREFIX, node::SLOTS, node::LEN);
+    emit(window::PREFIX, window::SLOTS, window::LEN);
+    emit(input::PREFIX, input::SLOTS, input::LEN);
+    emit(output::PREFIX, output::SLOTS, output::LEN);
+    for (name, bit) in flag::ALL {
+        let _ = writeln!(s, "const F_{name}: u32 = {bit}u;");
+    }
+    for (name, v) in [
+        ("TF_LEN", TF_LEN),
+        ("CURVE_SIZE", CURVE_SIZE),
+        ("HUE_TABLE", HUE_TABLE),
+        ("AXIS_TABLE", AXIS_TABLE),
+        ("WARP_HUES", WARP_HUES),
+        ("WARP_SATS", WARP_SATS),
+        ("AXIS_GRID", AXIS_GRID),
+        ("A2_FORWARD_LIMIT", aces2::FORWARD_LIMIT),
+        ("A2_F_L", aces2::F_L),
+        ("A2_A_WHITE", aces2::A_WHITE),
+        ("A2_J_MAX", aces2::J_MAX),
+        ("A2_A_MAX", aces2::A_MAX),
+        ("A2_EXPAND", aces2::EXPAND),
+        ("A2_EXPAND_FLOOR", aces2::EXPAND_FLOOR),
+        ("A2_COMPRESS", aces2::COMPRESS),
+        ("A2_CHROMA_SCALE", aces2::CHROMA_SCALE),
+        ("A2_J_MID", aces2::J_MID),
+        ("A2_FOCUS", aces2::FOCUS),
+        ("A2_LOWER_GAMMA", aces2::LOWER_GAMMA),
+        ("A2_PEAK", aces2::PEAK),
+        ("A2_TONE", aces2::TONE),
+        ("A2_TO_CONE", aces2::TO_CONE),
+        ("A2_FROM_CONE", aces2::FROM_CONE),
+        ("A2_TABLE", aces2::TABLE),
+        ("A2_HUES", crate::color::aces2::HUES),
+        ("SCOPE_LEVELS", scopes::LEVELS),
+        ("WAVEFORM_COLUMNS", scopes::WAVEFORM_COLUMNS),
+        ("VECTORSCOPE_SIZE", scopes::VECTORSCOPE_SIZE),
+        ("CIE_SIZE", scopes::CIE_SIZE),
+        ("ACES_TABLE", crate::color::render::ACES_TABLE_SIZE),
+    ] {
+        let _ = writeln!(s, "const {name}: u32 = {v}u;");
+    }
+    let _ = writeln!(s, "const CIE_EXTENT: f32 = {};", scopes::CIE_EXTENT);
+    s
+}

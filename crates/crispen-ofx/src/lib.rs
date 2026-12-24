@@ -1,5 +1,31 @@
-//! Crispen OpenFX — host-side OpenFX plugin support.
+//! OpenFX host: finds image effect plug-ins and runs them on pictures.
+//!
+//! [`Registry`] loads plug-ins and describes their parameters. [`Effects`]
+//! holds running instances and applies them to RGBA `f32` images.
 #![allow(unsafe_code)]
-// Dynamic library symbol loading and C ABI calls require unsafe in this crate.
+// Plug-ins are C libraries that call back through tables of function pointers.
 
-pub mod host;
+mod instance;
+mod props;
+mod registry;
+mod suites;
+
+pub use instance::{Effects, Job};
+pub use registry::{ParamInfo, ParamKind, PluginInfo, Registry};
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum OfxError {
+    #[error("no effect named `{0}` is installed")]
+    NotFound(String),
+    #[error("{0}")]
+    Unusable(String),
+    #[error("there is no parameter `{0}`")]
+    UnknownParam(String),
+    #[error("parameter `{name}` needs {wanted}")]
+    BadValue { name: String, wanted: &'static str },
+    #[error("{action} failed{message}")]
+    Failed {
+        action: &'static str,
+        message: String,
+    },
+}

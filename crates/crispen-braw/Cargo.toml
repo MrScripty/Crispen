@@ -1,0 +1,18 @@
+[package]
+name = "crispen-braw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reads Blackmagic RAW clips through an installed Blackmagic RAW library"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+rayon.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

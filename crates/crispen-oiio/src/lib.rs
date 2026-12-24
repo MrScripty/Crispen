@@ -11,4 +11,4 @@ mod image_input;
 mod sys;
 
 pub use error::OiioError;
-pub use image_input::OiioImageInput;
+pub use image_input::{BitDepth, OiioImageInput};

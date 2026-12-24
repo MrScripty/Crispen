@@ -3,15 +3,19 @@ name = "crispen-gpu"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Compute-shader renderer for Crispen grades"
 
 [dependencies]
-crispen-core = { path = "../crispen-core" }
-wgpu = { workspace = true }
-bytemuck = { workspace = true }
-tracing = { workspace = true }
-parking_lot = { workspace = true }
-thiserror = { workspace = true }
-pollster = "0.4"
+bytemuck.workspace = true
+crispen-core.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+[[example]]
+name = "bench"
 
 [lints]
 workspace = true

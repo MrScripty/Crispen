@@ -1,0 +1,839 @@
+//! Reference renderer: runs a [`Plan`] on the CPU.
+//!
+//! Used where no GPU is available and as the oracle for the GPU renderer.
+
+use rayon::prelude::*;
+
+use super::block::{light, output};
+use super::plan::{EffectError, EffectHost, NoEffects, Op, Pass, Plan};
+use super::point::{self, LUMA, Params, Site};
+use crate::color::transfer::{decode_rgb, encode_rgb};
+use crate::image::Image;
+use crate::mask::MASK_SIZE;
+use crate::math::{Rgb, dot, mix, mix3, ramp};
+
+fn rgb(p: [f32; 4]) -> Rgb {
+    [p[0], p[1], p[2]]
+}
+
+fn with_alpha(c: Rgb, a: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], a]
+}
+
+/// Execute a plan that needs one frame and no effects.
+pub fn render(plan: &Plan, source: &Image) -> Image {
+    render_with(plan, &[source], &mut NoEffects).expect("the plan has no effects")
+}
+
+/// Execute every pass. `sources` are the frames listed in [`Plan::sources`], in
+/// the size the plan was made for.
+pub fn render_with(
+    plan: &Plan,
+    sources: &[&Image],
+    effects: &mut dyn EffectHost,
+) -> Result<Image, EffectError> {
+    assert_eq!(plan.sources.len(), sources.len(), "frames are missing");
+    for (s, i) in plan.sources.iter().zip(sources) {
+        let size = [i.width, i.height];
+        assert_eq!(
+            plan.textures[s.texture], size,
+            "plan made for another image"
+        );
+    }
+    let external = |id: usize| {
+        let i = plan.sources.iter().position(|s| s.texture == id)?;
+        Some(sources[i])
+    };
+    let mut last_use = vec![0; plan.textures.len()];
+    for (i, p) in plan.passes.iter().enumerate() {
+        for t in p.inputs.iter().flatten() {
+            last_use[*t] = i;
+        }
+    }
+    let mut images: Vec<Option<Image>> = vec![None; plan.textures.len()];
+    for (i, p) in plan.passes.iter().enumerate() {
+        let out = {
+            let input = |slot: usize| {
+                let id = p.inputs[slot]
+                    .or(p.inputs[0])
+                    .expect("every pass has an input");
+                external(id).unwrap_or_else(|| images[id].as_ref().expect("passes are ordered"))
+            };
+            if p.op == Op::Effect {
+                effects.run(&plan.effects[p.u[0] as usize], input(0).clone())?
+            } else {
+                run(plan, p, [input(0), input(1), input(2), input(3)])
+            }
+        };
+        images[p.output] = Some(out);
+        for t in p.inputs.iter().flatten() {
+            if last_use[*t] == i && *t != plan.output {
+                images[*t] = None;
+            }
+        }
+    }
+    Ok(images[plan.output].take().expect("the output was rendered"))
+}
+
+fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
+    let [w, h] = plan.textures[p.output];
+    let q = Params {
+        p: &plan.params,
+        luts: &plan.luts,
+    };
+    let height = h as f32;
+    let pixel = |x: u32, y: u32| -> [f32; 4] {
+        let site = Site {
+            x: x as f32 + 0.5,
+            y: y as f32 + 0.5,
+            height,
+        };
+        let at = |i: usize| src[i].clamped(x as i32, y as i32);
+        // Sample a smaller blurred image at this pixel's position.
+        let soft = |i: usize| {
+            let s = src[i];
+            s.bilinear(
+                site.x * s.width as f32 / w as f32,
+                site.y * s.height as f32 / h as f32,
+            )
+        };
+        match p.op {
+            Op::Resample => resample(src[0], &p.f, site),
+            Op::Lens => lens(q, src[0], p, site),
+            Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
+            Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
+            Op::Grade => with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0))), 1.0),
+            Op::Morph => morph(src[0], p, x, y),
+            Op::Down => down(src[0], p.u[0], x, y),
+            Op::Blur => blur(src[0], p, x, y),
+            Op::Atrous => atrous(src[0], p, x, y),
+            Op::Lerp => {
+                let (a, b) = (soft(0), soft(1));
+                std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
+            }
+            Op::Detail => {
+                let (g, s) = (rgb(at(0)), rgb(soft(1)));
+                let y = dot(LUMA, g);
+                let mid = (4.0 * y * (1.0 - y)).clamp(0.0, 1.0);
+                let d = (y - dot(LUMA, s)) * p.f[0] * mid;
+                with_alpha(g.map(|c| c + d), 1.0)
+            }
+            Op::Sharpen => {
+                let (g, s) = (rgb(at(0)), rgb(soft(1)));
+                let o = std::array::from_fn(|c| {
+                    let d = g[c] - s[c];
+                    let kept = d.signum() * (d.abs() - p.f[1]).max(0.0);
+                    g[c] + kept * p.f[0]
+                });
+                with_alpha(o, 1.0)
+            }
+            Op::GlowExtract => {
+                let lin = point::node_decode(q, p.u[0] as usize, rgb(at(0)));
+                let peak = lin[0].max(lin[1]).max(lin[2]);
+                let k = (peak - p.f[0]).max(0.0) / peak.max(1e-6);
+                with_alpha(lin.map(|c| c.max(0.0) * k), 1.0)
+            }
+            Op::GlowAdd => {
+                let b = p.u[0] as usize;
+                let lin = point::node_decode(q, b, rgb(at(0)));
+                let s = soft(1);
+                let sum = std::array::from_fn(|c| lin[c] * (1.0 - p.f[3]) + s[c] * p.f[c]);
+                with_alpha(point::node_encode(q, b, sum), 1.0)
+            }
+            Op::Finish => {
+                let matte = (p.u[1] != 0).then(|| at(2)[0]);
+                let external = if p.u[2] != 0 { at(3)[3] } else { 1.0 };
+                let b = p.u[0] as usize;
+                point::run_finish(q, b, rgb(at(0)), rgb(at(1)), site, matte, external)
+            }
+            Op::Parallel => {
+                let (acc, new) = (at(0), at(1));
+                // The small floor averages the inputs where every key is zero.
+                let k = new[3] + 1e-4;
+                let base = if p.u[0] != 0 { [0.0; 4] } else { acc };
+                let sum = [
+                    base[0] + new[0] * k,
+                    base[1] + new[1] * k,
+                    base[2] + new[2] * k,
+                    base[3] + k,
+                ];
+                if p.u[1] != 0 {
+                    with_alpha(rgb(sum).map(|c| c / sum[3]), 1.0)
+                } else {
+                    sum
+                }
+            }
+            Op::Layer => {
+                let (base, top) = (rgb(at(0)), at(1));
+                with_alpha(
+                    mix3(base, point::blend(p.u[0], base, rgb(top)), top[3]),
+                    1.0,
+                )
+            }
+            Op::Combine => [at(0)[0], at(1)[1], at(2)[2], 1.0],
+            Op::KeyMix => {
+                let (a, b) = (at(0), at(1));
+                with_alpha(rgb(a), a[3] * b[3])
+            }
+            Op::Object => [object(q, p, src, site); 4],
+            Op::Depth => [depth(q, p, src, site); 4],
+            Op::DepthRange => {
+                let d = at(0)[0];
+                let [low, high, below, above] = [p.f[0], p.f[1], p.f[2], p.f[3]];
+                let k = if low > 0.0 {
+                    ramp(low - below, low, d)
+                } else {
+                    1.0
+                };
+                let past = if high < 1.0 {
+                    ramp(high, high + above, d)
+                } else {
+                    0.0
+                };
+                [k * (1.0 - past); 4]
+            }
+            Op::Slope => slope(src[0], p.u[0] as i32, p.f[0], h as f32, x, y),
+            Op::Relight => {
+                let h = h as f32;
+                with_alpha(
+                    relight(q, p.u[0] as usize, rgb(at(0)), src[1], site, h, w),
+                    1.0,
+                )
+            }
+            Op::ObjectKey => {
+                let (a, k) = (at(0), at(1)[0]);
+                let k = if p.u[0] != 0 { 1.0 - k } else { k };
+                with_alpha(rgb(a), if p.u[1] != 0 { a[3] * k } else { k })
+            }
+            Op::MatteKey => {
+                let (a, m) = (at(0), at(1));
+                let k = match p.u[0] {
+                    0 => dot(LUMA, rgb(m)),
+                    c => m[c as usize - 1],
+                };
+                let k = k.clamp(0.0, 1.0);
+                let k = if p.u[1] != 0 { 1.0 - k } else { k };
+                with_alpha(rgb(a), if p.u[2] != 0 { a[3] * k } else { k })
+            }
+            Op::Motion => motion(src, p, x, y),
+            Op::Temporal => temporal(src, p, x, y),
+            Op::Warp => {
+                let k = p.u[0];
+                let m = src[1].clamped((x / k) as i32, (y / k) as i32);
+                let at = [site.x + m[0] * k as f32, site.y + m[1] * k as f32];
+                src[0].bilinear(at[0], at[1])
+            }
+            Op::Fastest => fastest(src[0], p, x, y),
+            Op::MotionBlur => motion_blur(q, src, p, at(0), [site.x, site.y]),
+            Op::FindDirt => {
+                let luma = |i: &Image, dx: i32, dy: i32| {
+                    dot(LUMA, rgb(i.clamped(x as i32 + dx, y as i32 + dy)))
+                };
+                let (mut low, mut high) = (f32::MAX, f32::MIN);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        for v in [luma(src[1], dx, dy), luma(src[2], dx, dy)] {
+                            (low, high) = (low.min(v), high.max(v));
+                        }
+                    }
+                }
+                let v = luma(src[0], 0, 0);
+                [ramp(p.f[0], p.f[0] * 1.5, (v - high).max(low - v)); 4]
+            }
+            Op::FixDirt => {
+                let mut k = 0.0f32;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        k = k.max(src[3].clamped(x as i32 + dx, y as i32 + dy)[0]);
+                    }
+                }
+                let (own, a, b) = (at(0), at(1), at(2));
+                let o = std::array::from_fn(|c| mix(own[c], (a[c] + b[c]) * 0.5, k));
+                with_alpha(o, own[3])
+            }
+            Op::Eyes => {
+                let (a, b) = (at(0), at(1));
+                match p.u[0] {
+                    0 => {
+                        let (at, w) = (site.x * 2.0, w as f32);
+                        if at < w {
+                            src[0].bilinear(at, site.y)
+                        } else {
+                            src[1].bilinear(at - w, site.y)
+                        }
+                    }
+                    1 => {
+                        let (at, h) = (site.y * 2.0, h as f32);
+                        if at < h {
+                            src[0].bilinear(site.x, at)
+                        } else {
+                            src[1].bilinear(site.x, at - h)
+                        }
+                    }
+                    2 => [a[0], b[1], b[2], 1.0],
+                    _ => with_alpha(std::array::from_fn(|c| 0.5 + (a[c] - b[c]) * 0.5), 1.0),
+                }
+            }
+            Op::Effect => unreachable!("effects are not per pixel"),
+        }
+    };
+    let mut pixels = vec![[0.0; 4]; w as usize * h as usize];
+    pixels
+        .par_chunks_mut(w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate() {
+                *out = pixel(x as u32, y as u32);
+            }
+        });
+    Image {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
+
+fn chain(
+    q: Params,
+    p: &Pass,
+    src: [f32; 4],
+    key: f32,
+    alpha: f32,
+    s: Site,
+    size: [f32; 2],
+) -> [f32; 4] {
+    let mut c = rgb(src);
+    let mut k = 1.0;
+    if p.u[0] != 0 {
+        c = point::input_transform(q, p.u[0] as usize - 1, c);
+    }
+    for i in 0..p.u[3] as usize {
+        let block = q.p[p.u[2] as usize + i] as usize;
+        let external = if i == 0 && p.u[5] != 0 { key } else { 1.0 };
+        let o = point::run_node(q, block, c, s, external);
+        (c, k) = (rgb(o), o[3]);
+    }
+    if p.u[3] == 0 && p.u[0] == 0 {
+        k = src[3];
+    }
+    if p.u[1] == 0 {
+        return with_alpha(c, k);
+    }
+    let [w, h] = size;
+    let bars = |i: usize| q.p[p.u[1] as usize - 1 + output::BARS + i];
+    if s.x.min(w - s.x) < bars(0) || s.y.min(h - s.y) < bars(1) {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let e = |i: usize| q.p[p.u[1] as usize - 1 + output::EDGE + i];
+    if e(6) > 0.0 {
+        let x = e(0) * s.x + e(1) * s.y + e(2);
+        let y = e(3) * s.x + e(4) * s.y + e(5);
+        if x < 0.0 || y < 0.0 || x > e(6) || y > e(7) {
+            return [0.0, 0.0, 0.0, alpha];
+        }
+    }
+    if p.u[4] == 1 {
+        return [k, k, k, 1.0];
+    }
+    let mut o = point::output_transform(q, p.u[1] as usize - 1, c);
+    if p.u[4] == 2 {
+        o = mix3([0.5; 3], o, k);
+    }
+    with_alpha(o, alpha)
+}
+
+/// Catmull–Rom when enlarging, area average when reducing.
+fn resample(src: &Image, f: &[f32; 8], s: Site) -> [f32; 4] {
+    let x = f[0] * s.x + f[1] * s.y + f[2];
+    let y = f[3] * s.x + f[4] * s.y + f[5];
+    let (w, h) = (src.width as f32, src.height as f32);
+    if x < 0.0 || y < 0.0 || x > w || y > h {
+        return [0.0; 4];
+    }
+    if f[6] > 1.0 {
+        let n = (f[6].ceil() as i32).min(16);
+        let mut sum = [0.0; 4];
+        for j in 0..n {
+            for i in 0..n {
+                let o = |k: i32| ((k as f32 + 0.5) / n as f32 - 0.5) * f[6];
+                let p = src.bilinear(x + o(i), y + o(j));
+                for c in 0..4 {
+                    sum[c] += p[c];
+                }
+            }
+        }
+        return sum.map(|v| v / (n * n) as f32);
+    }
+    sharp(src, x, y)
+}
+
+/// Undo a lens: every point is fetched from where the lens put it.
+fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
+    let (w, h) = (src.width as f32, src.height as f32);
+    let (dx, dy) = (s.x - w * 0.5, s.y - h * 0.5);
+    // Distance from the center, where a corner is at 1.
+    let far = 4.0 * (dx * dx + dy * dy) / (w * w + h * h);
+    let fetch = |scale: f32| {
+        let k = (1.0 - p.f[0] * far * p.f[1] * p.f[1]) * p.f[1] * scale;
+        let (x, y) = (w * 0.5 + dx * k, h * 0.5 + dy * k);
+        if x < 0.0 || y < 0.0 || x > w || y > h {
+            return [0.0; 4];
+        }
+        sharp(src, x, y)
+    };
+    let mut o = fetch(1.0);
+    if p.f[2] != 1.0 {
+        o[0] = fetch(p.f[2])[0];
+    }
+    if p.f[3] != 1.0 {
+        o[2] = fetch(p.f[3])[2];
+    }
+    if p.u[0] != 0 && p.f[4] > 0.0 {
+        let gain = 1.0 + p.f[4] * far;
+        return with_alpha(
+            point::scale_source(q, p.u[0] as usize - 1, rgb(o), gain),
+            o[3],
+        );
+    }
+    o
+}
+
+/// Catmull–Rom interpolation at a position in pixels.
+fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
+    let (fx, fy) = (x - 0.5, y - 0.5);
+    let (ix, iy) = (fx.floor(), fy.floor());
+    let weights = |t: f32| {
+        [
+            t * (-0.5 + t * (1.0 - 0.5 * t)),
+            1.0 + t * t * (-2.5 + 1.5 * t),
+            t * (0.5 + t * (2.0 - 1.5 * t)),
+            t * t * (-0.5 + 0.5 * t),
+        ]
+    };
+    let (wx, wy) = (weights(fx - ix), weights(fy - iy));
+    let mut sum = [0.0; 4];
+    for j in 0..4 {
+        for i in 0..4 {
+            let p = src.clamped(ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+            for c in 0..4 {
+                sum[c] += p[c] * wx[i] * wy[j];
+            }
+        }
+    }
+    sum
+}
+
+/// Depth at a pixel, taken from the cells around it that look like it.
+fn depth(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
+    let n = MASK_SIZE as i32;
+    let x = p.f[0] * s.x + p.f[1] * s.y + p.f[2];
+    let y = p.f[3] * s.x + p.f[4] * s.y + p.f[5];
+    if x < 0.0 || y < 0.0 || x > n as f32 || y > n as f32 {
+        return 0.0;
+    }
+    let (fx, fy) = (x - 0.5, y - 0.5);
+    let (cx, cy) = (fx.round() as i32, fy.round() as i32);
+    let cells = || (-2..=2).flat_map(|j| (-2..=2).map(move |i| (cx + i, cy + j)));
+    let near = |(tx, ty): (i32, i32)| {
+        let (dx, dy) = (tx as f32 - fx, ty as f32 - fy);
+        (-0.5 * (dx * dx + dy * dy)).exp()
+    };
+    let (mut total, mut squares, mut mean) = (0.0, 0.0, [0.0f32; 3]);
+    for c in cells() {
+        let (w, g) = (near(c), rgb(src[1].clamped(c.0, c.1)));
+        total += w;
+        squares += w * dot(g, g);
+        mean = std::array::from_fn(|k| mean[k] + w * g[k]);
+    }
+    let mean = mean.map(|m| m / total);
+    let spread = (squares / total - dot(mean, mean)).max(0.0);
+    let here = rgb(src[0].clamped(s.x as i32, s.y as i32));
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for c in cells() {
+        let g = rgb(src[1].clamped(c.0, c.1));
+        let d: Rgb = std::array::from_fn(|k| g[k] - here[k]);
+        let unlike = 1.0 + dot(d, d) / (0.1 * spread + 1e-5);
+        let w = near(c) / (unlike * unlike);
+        let cell = c.1.clamp(0, n - 1) * n + c.0.clamp(0, n - 1);
+        sum += w * q.p[p.u[0] as usize + cell as usize];
+        weight += w;
+    }
+    sum / weight
+}
+
+fn slope(depth: &Image, reach: i32, relief: f32, h: f32, x: u32, y: u32) -> [f32; 4] {
+    let near = |dx: i32, dy: i32| depth.clamped(x as i32 + dx, y as i32 + dy)[0];
+    let here = near(0, 0);
+    let lean = |before: f32, after: f32| {
+        // At the edge of a thing, one side still lies on it.
+        let (a, b) = (here - before, after - here);
+        let step = if a.abs() < b.abs() { a } else { b };
+        let s = step * relief * h / reach as f32;
+        s / (1.0 + (s / STEEPEST).powi(4))
+    };
+    [
+        lean(near(-reach, 0), near(reach, 0)),
+        lean(near(0, -reach), near(0, reach)),
+        here * relief,
+        1.0,
+    ]
+}
+
+/// Anything much steeper is taken for a jump from one thing to another.
+const STEEPEST: f32 = 1.5;
+
+/// Add a light to a pixel of the timeline's signal.
+fn relight(q: Params, b: usize, x: Rgb, slope: &Image, s: Site, h: f32, w: u32) -> Rgb {
+    let at = |i: usize| q.p[b + i];
+    let three = |i: usize| [at(i), at(i + 1), at(i + 2)];
+    let (ambient, reach) = (at(light::AMBIENT), at(light::REACH));
+    let shine = at(light::SHINE);
+    // The slope may be smaller than the picture.
+    let k = [slope.width as f32 / w as f32, slope.height as f32 / h];
+    let [right, down, z, _] = slope.bilinear(s.x * k[0], s.y * k[1]);
+    let n = unit([-right, -down, 1.0]);
+    let from = three(light::FROM);
+    let (to, strength) = if reach > 0.0 {
+        let here = [s.x / h, s.y / h, z];
+        let v: Rgb = std::array::from_fn(|i| from[i] - here[i]);
+        let far = dot(v, v) / (reach * reach);
+        (unit(v), 1.0 / (1.0 + far))
+    } else {
+        (unit(from), 1.0)
+    };
+    let half = unit([to[0], to[1], to[2] + 1.0]);
+    let falls = dot(n, to).max(0.0) * strength;
+    let gleam = dot(n, half).max(0.0).powi(32) * strength * shine * 0.18;
+    let color = three(light::COLOR);
+    let tf = q.tf(b + light::TF);
+    let lin = decode_rgb(&tf, x);
+    let lit = |i: usize| lin[i] * (ambient + color[i] * falls) + color[i] * gleam;
+    encode_rgb(&tf, std::array::from_fn(lit))
+}
+
+fn unit(v: Rgb) -> Rgb {
+    let l = dot(v, v).sqrt().max(1e-6);
+    v.map(|c| c / l)
+}
+
+/// Strength of an object at a pixel. Near the outline the coarse mask gives way
+/// to the picture: a pixel is judged by which side's colors it resembles, as far
+/// as the two sides differ.
+fn object(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
+    const REACH: i32 = 2;
+    let n = MASK_SIZE as i32;
+    let x = p.f[0] * s.x + p.f[1] * s.y + p.f[2];
+    let y = p.f[3] * s.x + p.f[4] * s.y + p.f[5];
+    if x < 0.0 || y < 0.0 || x > n as f32 || y > n as f32 {
+        return 0.0;
+    }
+    let (fx, fy) = (x - 0.5, y - 0.5);
+    let (cx, cy) = (fx.round() as i32, fy.round() as i32);
+    let mut total = 0.0;
+    // Weight and colors on the object and off it, and squared colors of both.
+    let (mut on, mut off) = ([0.0f32; 4], [0.0f32; 4]);
+    let mut squares = 0.0;
+    for j in -REACH..=REACH {
+        for i in -REACH..=REACH {
+            let (tx, ty) = (cx + i, cy + j);
+            let (dx, dy) = (tx as f32 - fx, ty as f32 - fy);
+            let w = (-0.5 * (dx * dx + dy * dy)).exp();
+            let g = src[1].clamped(tx, ty);
+            let cell = ty.clamp(0, n - 1) * n + tx.clamp(0, n - 1);
+            let m = q.p[p.u[0] as usize + cell as usize];
+            let v = [1.0, g[0], g[1], g[2]];
+            total += w;
+            squares += dot(rgb(g), rgb(g)) * w;
+            for c in 0..4 {
+                on[c] += v[c] * w * m;
+                off[c] += v[c] * w * (1.0 - m);
+            }
+        }
+    }
+    let k = on[0] / total;
+    let edge = (k.min(1.0 - k) * 20.0).min(1.0);
+    if edge < 1e-3 {
+        return k;
+    }
+    let (a, b): (Rgb, Rgb) = (
+        std::array::from_fn(|c| on[c + 1] / on[0]),
+        std::array::from_fn(|c| off[c + 1] / off[0]),
+    );
+    let spread = (squares - dot(a, a) * on[0] - dot(b, b) * off[0]).max(0.0) / total;
+    let d: Rgb = std::array::from_fn(|c| a[c] - b[c]);
+    let apart = dot(d, d);
+    // Averaged, and trusted less where it is noisy, so that noise does not end
+    // up in the edge.
+    let (mut here, mut power) = ([0.0f32; 3], 0.0);
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let v = rgb(src[0].clamped(s.x as i32 + i, s.y as i32 + j));
+            here = std::array::from_fn(|c| here[c] + v[c] / 9.0);
+            power += dot(v, v) / 9.0;
+        }
+    }
+    let noise = (power - dot(here, here)).max(0.0) / 9.0;
+    let t = dot(std::array::from_fn(|c| here[c] - b[c]), d) / apart.max(1e-9);
+    // The coarse mask puts some pixels on the wrong side, so even clearly
+    // different sides show some spread.
+    let trust = ramp(0.2, 0.7, apart / (apart + spread + 8.0 * noise + 1e-6));
+    mix(k, ramp(0.15, 0.85, t), edge * trust)
+}
+
+fn along(p: &Pass, x: u32, y: u32, i: i32) -> (i32, i32) {
+    if p.u[0] == 0 {
+        (x as i32 + i, y as i32)
+    } else {
+        (x as i32, y as i32 + i)
+    }
+}
+
+fn morph(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let reach = p.u[1] as i32;
+    let v = (-reach..=reach)
+        .map(|i| {
+            let (sx, sy) = along(p, x, y, i);
+            src.clamped(sx, sy)[0] * p.f[0]
+        })
+        .fold(f32::MIN, f32::max);
+    [v * p.f[0]; 4]
+}
+
+fn down(src: &Image, factor: u32, x: u32, y: u32) -> [f32; 4] {
+    let mut sum = [0.0; 4];
+    for j in 0..factor {
+        for i in 0..factor {
+            let v = src.clamped((x * factor + i) as i32, (y * factor + j) as i32);
+            for c in 0..4 {
+                sum[c] += v[c];
+            }
+        }
+    }
+    sum.map(|v| v / (factor * factor) as f32)
+}
+
+fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let reach = p.u[1] as i32;
+    let rate: Rgb = std::array::from_fn(|c| 1.0 / (2.0 * p.f[c] * p.f[c]).max(1e-6));
+    let (mut sum, mut total) = ([0.0f32; 3], [0.0f32; 3]);
+    for i in -reach..=reach {
+        let (sx, sy) = along(p, x, y, i);
+        let v = src.clamped(sx, sy);
+        for c in 0..3 {
+            let w = (-(i * i) as f32 * rate[c]).exp();
+            sum[c] += v[c] * w;
+            total[c] += w;
+        }
+    }
+    [sum[0] / total[0], sum[1] / total[1], sum[2] / total[2], 1.0]
+}
+
+/// B3-spline taps weighted by how alike the pixels are, in luma and chroma.
+fn atrous(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    const TAPS: [f32; 3] = [0.375, 0.25, 0.0625];
+    let split = |v: [f32; 4]| {
+        let y = dot(LUMA, rgb(v));
+        [y, v[0] - y, v[2] - y]
+    };
+    let step = p.u[0] as i32;
+    let center = src.at(x, y);
+    let c = split(center);
+    let (nl, nc) = (
+        1.0 / (p.f[0] * p.f[0]).max(1e-10),
+        1.0 / (p.f[1] * p.f[1]).max(1e-10),
+    );
+    let (mut sum, mut wl, mut wc) = ([0.0f32; 3], 0.0, 0.0);
+    for j in -2i32..=2 {
+        for i in -2i32..=2 {
+            let k = TAPS[i.unsigned_abs() as usize] * TAPS[j.unsigned_abs() as usize];
+            let v = split(src.clamped(x as i32 + i * step, y as i32 + j * step));
+            let d = [v[0] - c[0], v[1] - c[1], v[2] - c[2]];
+            let luma = (-d[0] * d[0] * nl).exp();
+            let chroma = (-(d[1] * d[1] + d[2] * d[2]) * nc).exp();
+            let (a, b) = (k * luma, k * chroma);
+            sum[0] += v[0] * a;
+            sum[1] += v[1] * b;
+            sum[2] += v[2] * b;
+            wl += a;
+            wc += b;
+        }
+    }
+    let (y, cr, cb) = (sum[0] / wl, sum[1] / wc, sum[2] / wc);
+    let g = -(LUMA[0] * cr + LUMA[2] * cb) / LUMA[1];
+    [y + cr, y + g, y + cb, center[3]]
+}
+
+/// Mean difference in luma between the blocks around two positions.
+fn block_cost(a: &Image, b: &Image, x: i32, y: i32, v: [i32; 2]) -> f32 {
+    let mut sum = 0.0;
+    for j in -2..=2 {
+        for i in -2..=2 {
+            let p = rgb(a.clamped(x + i, y + j));
+            let q = rgb(b.clamped(x + v[0] + i, y + v[1] + j));
+            sum += (dot(LUMA, p) - dot(LUMA, q)).abs();
+        }
+    }
+    sum / 25.0
+}
+
+/// Vertex of the parabola through three costs, as an offset from the middle.
+fn vertex(before: f32, best: f32, after: f32) -> f32 {
+    let curve = before - 2.0 * best + after;
+    if curve < 1e-9 {
+        return 0.0;
+    }
+    (0.5 * (before - after) / curve).clamp(-0.5, 0.5)
+}
+
+/// Pixels searched to each side at the coarsest level.
+const NEAR: i32 = 3;
+const FAR: i32 = 6;
+
+fn motion(src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let (x, y) = (x as i32, y as i32);
+    let cost = |v: [i32; 2]| block_cost(src[0], src[1], x, y, v);
+    let still = cost([0, 0]);
+    let (mut best, mut lowest) = ([0, 0], still);
+    let mut reach = NEAR;
+    if p.u[0] != 0 {
+        reach = 1;
+        // The neighbours' motion as well, or blocks at edges get stuck.
+        for [i, j] in [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]] {
+            let c = src[2].clamped(x / 2 + i, y / 2 + j);
+            let v = [c[0], c[1]].map(|v| (v * 2.0 + 0.5).floor() as i32);
+            let k = cost(v);
+            if k < lowest {
+                (best, lowest) = (v, k);
+            }
+        }
+    }
+    let base = best;
+    for j in -reach..=reach {
+        for i in -reach..=reach {
+            let v = [base[0] + i, base[1] + j];
+            let k = cost(v);
+            if k < lowest {
+                (best, lowest) = (v, k);
+            }
+        }
+    }
+    if p.u[0] == 0 && p.u[1] != 0 {
+        // Repeating patterns match in many places. Far ones must be clearly better.
+        let near = lowest;
+        for j in -FAR..=FAR {
+            for i in -FAR..=FAR {
+                if i.abs().max(j.abs()) > NEAR {
+                    let k = cost([i, j]);
+                    if k < lowest && k < near * 0.5 {
+                        (best, lowest) = ([i, j], k);
+                    }
+                }
+            }
+        }
+    }
+    // Noise alone makes some other place look slightly better than none.
+    if still <= lowest * 1.15 + 1e-5 {
+        return [0.0, 0.0, still, 1.0];
+    }
+    let [a, b] = best;
+    [
+        a as f32 + vertex(cost([a - 1, b]), lowest, cost([a + 1, b])),
+        b as f32 + vertex(cost([a, b - 1]), lowest, cost([a, b + 1])),
+        lowest,
+        1.0,
+    ]
+}
+
+fn fastest(field: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let reach = p.u[1] as i32;
+    let step = if p.u[0] == 0 { [1, 0] } else { [0, 1] };
+    let mut best = [0.0; 4];
+    let mut most = 0.0;
+    for i in -reach..=reach {
+        let v = field.clamped(x as i32 + step[0] * i, y as i32 + step[1] * i);
+        let k = v[0] * v[0] + v[1] * v[1];
+        if k > most {
+            (best, most) = (v, k);
+        }
+    }
+    best
+}
+
+/// A pixel shows its own content along its own path, and in front of that
+/// whatever else passes over it. Nothing tells which of two things is nearer.
+fn motion_blur(q: Params, src: [&Image; 4], p: &Pass, own: [f32; 4], at: [f32; 2]) -> [f32; 4] {
+    let (b, scale) = (p.u[0] as usize, p.u[1] as f32);
+    let path = |field: &Image, at: [f32; 2]| {
+        let v = field.bilinear(at[0] / scale, at[1] / scale);
+        let v = [v[0], v[1]].map(|v| v * scale * p.f[0]);
+        let k = (p.f[1] / v[0].hypot(v[1]).max(1e-6)).min(1.0);
+        v.map(|v| v * k)
+    };
+    let widest = path(src[2], at);
+    let far = widest[0].hypot(widest[1]);
+    if far < 0.5 {
+        return own;
+    }
+    let mine = path(src[1], at);
+    let light = |at: [f32; 2]| point::timeline_decode(q, b, rgb(src[0].bilinear(at[0], at[1])));
+    let n = (far.ceil() as i32 * 2).clamp(8, 64);
+    let (mut base, mut over, mut covered) = ([0.0; 3], [0.0; 3], 0.0);
+    for i in 0..n {
+        let t = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+        let c = light([at[0] + mine[0] * t, at[1] + mine[1] * t]);
+        base = std::array::from_fn(|i| base[i] + c[i]);
+        let there = [at[0] + widest[0] * t, at[1] + widest[1] * t];
+        let v = path(src[1], there);
+        let arrives = (v[0].hypot(v[1]) - far * t.abs() + 1.0).clamp(0.0, 1.0);
+        let differs = ((v[0] - mine[0]).hypot(v[1] - mine[1]) / far * 4.0 - 1.0).clamp(0.0, 1.0);
+        let k = arrives * differs;
+        if k > 0.0 {
+            let c = light(there);
+            over = std::array::from_fn(|i| over[i] + c[i] * k);
+            covered += k;
+        }
+    }
+    let n = n as f32;
+    let sum = std::array::from_fn(|i| (base[i] * (1.0 - covered / n) + over[i]) / n);
+    with_alpha(point::timeline_encode(q, b, sum), own[3])
+}
+
+fn temporal(src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let split = |v: [f32; 4]| {
+        let y = dot(LUMA, rgb(v));
+        [y, v[0] - y, v[2] - y]
+    };
+    let [sum, own, other, field] = src;
+    let mut v = [0.0; 2];
+    if p.u[0] != 0 {
+        let m = field.clamped((x / p.u[1]) as i32, (y / p.u[1]) as i32);
+        v = [m[0] * p.u[1] as f32, m[1] * p.u[1] as f32];
+    }
+    let there = |i: i32, j: i32| {
+        let (sx, sy) = (x as f32 + 0.5 + v[0], y as f32 + 0.5 + v[1]);
+        split(other.bilinear(sx + i as f32, sy + j as f32))
+    };
+    let (mut luma, mut chroma) = (0.0, 0.0);
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (a, b) = (split(own.clamped(x as i32 + i, y as i32 + j)), there(i, j));
+            luma += (a[0] - b[0]) * (a[0] - b[0]);
+            chroma += (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+        }
+    }
+    let alike = |d: f32, t: f32| (-d / 9.0 / (t * t).max(1e-10)).exp();
+    let (wl, wc) = (alike(luma, p.f[0]), alike(chroma, p.f[1]));
+    let center = own.at(x, y);
+    let (a, b) = (split(center), there(0, 0));
+    let l = mix(a[0], b[0], wl);
+    let (cr, cb) = (mix(a[1], b[1], wc), mix(a[2], b[2], wc));
+    let g = -(LUMA[0] * cr + LUMA[2] * cb) / LUMA[1];
+    let s = sum.at(x, y);
+    let k = p.f[2];
+    [
+        (s[0] + l + cr) * k,
+        (s[1] + l + g) * k,
+        (s[2] + l + cb) * k,
+        center[3],
+    ]
+}

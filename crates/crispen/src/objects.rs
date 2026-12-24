@@ -1,0 +1,830 @@
+//! Selecting an object in the picture and following it through a clip, and
+//! working out how near everything is.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crispen_core::color::OutputTransform;
+use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
+use crispen_core::track::{Pyramid, estimate};
+use crispen_core::{Depth, Image, Mask, Sizing};
+use crispen_segment::{
+    DEPTH_SIDE, DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point,
+    SIDE, SeeDepth, Segment, SegmentError, View, follow, select,
+};
+use serde::Serialize;
+
+use crate::engine::{Engine, FrameOptions, FrameView};
+use crate::export::{JobState, Worker};
+use crate::masks::MaskLibrary;
+use crate::project::{Clip, ClipId, Project, Scope, Target};
+use crate::session::{Session, shot};
+use crate::{Error, Result, not_found};
+
+/// Pictures studied at the same time while following an object
+/// (about half a gigabyte each).
+const AT_ONCE: usize = 4;
+/// Studied pictures that are kept, at 4 MB each.
+const KEPT: usize = 32;
+
+fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The model and what it has seen, shared by all jobs of a session.
+#[derive(Default)]
+pub(crate) struct Finder {
+    model: Mutex<Option<Arc<dyn Segment>>>,
+    depth: Mutex<Option<Arc<dyn SeeDepth>>>,
+    faces: Mutex<Option<Arc<dyn FindFaces>>>,
+    /// Most recent last.
+    views: Mutex<Vec<(ViewKey, Arc<View>)>>,
+}
+
+fn opened<T: ?Sized>(
+    slot: &Mutex<Option<Arc<T>>>,
+    open: impl FnOnce() -> Result<Arc<T>>,
+) -> Result<Arc<T>> {
+    let mut slot = guard(slot);
+    if let Some(m) = &*slot {
+        return Ok(m.clone());
+    }
+    Ok(slot.insert(open()?).clone())
+}
+
+/// Everything about a clip that changes what the model sees.
+#[derive(Clone, PartialEq)]
+struct ViewKey {
+    /// Without grades.
+    clip: Arc<Clip>,
+    frame: u32,
+}
+
+impl Finder {
+    /// Reads the model files the first time.
+    fn model(&self) -> Result<Arc<dyn Segment>> {
+        opened(&self.model, || {
+            Ok(Arc::new(Model::open(&crispen_segment::model_folder())?))
+        })
+    }
+
+    fn face_model(&self) -> Result<Arc<dyn FindFaces>> {
+        opened(&self.faces, || {
+            Ok(Arc::new(FaceModel::open(&crispen_segment::model_folder())?))
+        })
+    }
+
+    fn depth_model(&self) -> Result<Arc<dyn SeeDepth>> {
+        opened(&self.depth, || {
+            Ok(Arc::new(
+                DepthModel::open(&crispen_segment::model_folder())?,
+            ))
+        })
+    }
+
+    /// What the model makes of pictures of a clip.
+    fn views(&self, clip: &Arc<Clip>, pictures: &[(u32, Arc<Image>)]) -> Result<Vec<Arc<View>>> {
+        let model = self.model()?;
+        let known = |frame: u32| {
+            let views = guard(&self.views);
+            let hit = views
+                .iter()
+                .find(|(k, _)| k.frame == frame && k.clip == *clip);
+            hit.map(|(_, v)| v.clone())
+        };
+        let found: Vec<_> = pictures.iter().map(|(f, _)| known(*f)).collect();
+        let sharing = found.iter().filter(|v| v.is_none()).count();
+        let results = std::thread::scope(|threads| {
+            let started: Vec<_> = pictures
+                .iter()
+                .zip(found)
+                .map(|((_, picture), known)| match known {
+                    Some(v) => Ok(v),
+                    None => Err(threads.spawn(|| study(&*model, sharing, picture))),
+                })
+                .collect();
+            let crashed = |_| Err(SegmentError::Model("it crashed".into()));
+            started
+                .into_iter()
+                .map(|s| s.or_else(|t| t.join().unwrap_or_else(crashed).map(Arc::new)))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })?;
+        let mut views = guard(&self.views);
+        for ((frame, _), v) in pictures.iter().zip(&results) {
+            let key = ViewKey {
+                clip: clip.clone(),
+                frame: *frame,
+            };
+            views.retain(|(k, _)| *k != key);
+            views.push((key, v.clone()));
+        }
+        let extra = views.len().saturating_sub(KEPT);
+        views.drain(..extra);
+        Ok(results)
+    }
+}
+
+/// Show a picture to the model. The model knows ordinary photographs, so dark
+/// pictures are brightened first.
+fn study(
+    model: &dyn Segment,
+    sharing: usize,
+    picture: &Image,
+) -> std::result::Result<View, SegmentError> {
+    let pixel = square(picture, SIDE);
+    model.view(sharing, &pixel)
+}
+
+/// A picture as a function of place, in fractions of its width and height,
+/// brightened if it is dark.
+fn bright(picture: &Image) -> impl Fn(f32, f32) -> [f32; 3] + '_ {
+    let sum: f32 = picture.pixels.iter().map(|p| p[0] + p[1] + p[2]).sum();
+    let mean = (sum / 3.0 / picture.pixels.len() as f32).clamp(1e-3, 1.0);
+    let gamma = (0.35f32.ln() / mean.ln()).clamp(0.3, 1.0);
+    let [w, h] = [picture.width, picture.height].map(|v| v as f32);
+    move |x, y| {
+        let p = picture.bilinear(x * w, y * h);
+        [p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0).powf(gamma))
+    }
+}
+
+/// The same as a function of column and row of a model's square input.
+fn square(picture: &Image, side: usize) -> impl Fn(usize, usize) -> [f32; 3] + '_ {
+    let look = bright(picture);
+    let at = move |i: usize| (i as f32 + 0.5) / side as f32;
+    move |x, y| look(at(x), at(y))
+}
+
+/// Brings the model's numbers, whose scale wanders from frame to frame, to a
+/// steady range from 0 to 1, and calms flicker.
+#[derive(Default)]
+struct Steady {
+    range: Option<[f32; 2]>,
+    last: Vec<f32>,
+}
+
+impl Steady {
+    fn next(&mut self, near: &[f32]) -> Depth {
+        let mut sorted = near.to_vec();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let ends = [0.005, 0.995].map(|p| sorted[((sorted.len() - 1) as f32 * p) as usize]);
+        let [low, high] = match self.range {
+            None => ends,
+            Some(r) => std::array::from_fn(|i| r[i] + (ends[i] - r[i]) * 0.1),
+        };
+        self.range = Some([low, high]);
+        let span = (high - low).max(1e-4);
+        let mut now: Vec<f32> = near
+            .iter()
+            .map(|v| ((v - low) / span).clamp(0.0, 1.0))
+            .collect();
+        for (v, last) in now.iter_mut().zip(&self.last) {
+            // Small changes are mostly flicker; large ones are movement.
+            let follow = (0.3 + (*v - last).abs() * 10.0).min(1.0);
+            *v = last + (*v - last) * follow;
+        }
+        self.last = now;
+        Depth::new(&self.last)
+    }
+}
+
+/// Where an outline should be in the next frame, judging by how the picture
+/// inside it moved.
+fn moved(outline: &[f32], a: &Image, b: &Image) -> Vec<f32> {
+    let cell = [a.width, a.height].map(|s| s as f32 / GRID as f32);
+    let (mut center, mut total) = ([0.0f32; 2], 0.0f32);
+    for (i, v) in outline.iter().enumerate() {
+        center[0] += v * ((i % GRID) as f32 + 0.5) * cell[0];
+        center[1] += v * ((i / GRID) as f32 + 0.5) * cell[1];
+        total += v;
+    }
+    let center = center.map(|c| c / total.max(1e-6));
+    let read = |x: f32, y: f32| {
+        let (i, j) = ((x / cell[0]).floor(), (y / cell[1]).floor());
+        let inside = |v: f32| (0.0..GRID as f32).contains(&v);
+        if inside(i) && inside(j) {
+            outline[j as usize * GRID + i as usize]
+        } else {
+            0.0
+        }
+    };
+    let motion = estimate(&Pyramid::new(a), &Pyramid::new(b), center, |x, y| {
+        read(x, y) >= 0.5
+    });
+    let Some(m) = motion.filter(|m| m.confidence > 0.3) else {
+        return outline.to_vec();
+    };
+    let (sn, cs) = m.rotation.to_radians().sin_cos();
+    let scale = m.scale.max(0.1);
+    (0..GRID * GRID)
+        .map(|i| {
+            let x = ((i % GRID) as f32 + 0.5) * cell[0] - center[0] - m.dx;
+            let y = ((i / GRID) as f32 + 0.5) * cell[1] - center[1] - m.dy;
+            read(
+                center[0] + (x * cs + y * sn) / scale,
+                center[1] + (y * cs - x * sn) / scale,
+            )
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Search {
+    Object,
+    /// The depth of a clip. It belongs to no node; `node` is 0.
+    Depth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObjectStatus {
+    pub id: u32,
+    pub search: Search,
+    pub clip: ClipId,
+    pub scope: Scope,
+    pub node: NodeId,
+    pub done: u32,
+    pub total: u32,
+    /// The last frame that got an outline.
+    pub reached: u32,
+    /// The object could not be found again after `reached`.
+    pub lost: bool,
+    #[serde(flatten)]
+    pub state: JobState,
+}
+
+/// An object being selected or followed on its own thread. The outlines appear
+/// in the picture as they are found.
+pub struct ObjectJob {
+    id: u32,
+    search: Search,
+    target: Target,
+    node: NodeId,
+    total: u32,
+    done: AtomicU32,
+    reached: AtomicU32,
+    lost: AtomicBool,
+    cancelled: AtomicBool,
+    state: Mutex<JobState>,
+    ended: Condvar,
+    pub(crate) worker: Worker,
+}
+
+impl ObjectJob {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn status(&self) -> ObjectStatus {
+        ObjectStatus {
+            id: self.id,
+            search: self.search,
+            clip: self.target.clip,
+            scope: self.target.scope,
+            node: self.node,
+            state: guard(&self.state).clone(),
+            done: self.done.load(Ordering::Relaxed),
+            total: self.total,
+            reached: self.reached.load(Ordering::Relaxed),
+            lost: self.lost.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Block until the job has ended, or for this long.
+    pub fn wait(&self, limit: Duration) -> ObjectStatus {
+        let state = guard(&self.state);
+        let running = |s: &mut JobState| *s == JobState::Running;
+        drop(self.ended.wait_timeout_while(state, limit, running));
+        self.status()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn found(&self, frame: u32) {
+        self.reached.store(frame, Ordering::Relaxed);
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What a job works with, independent of later edits.
+struct Work {
+    job: Arc<ObjectJob>,
+    engine: Engine,
+    finder: Arc<Finder>,
+    project: Arc<Project>,
+    masks: Arc<MaskLibrary>,
+    clip: Arc<Clip>,
+    mask: String,
+}
+
+impl Work {
+    /// The ungraded source as it would look on an ordinary display.
+    fn picture(&mut self, frame: u32) -> Result<Arc<Image>> {
+        let o = FrameOptions {
+            output: Some(OutputTransform::default()),
+            unframed: true,
+            ..FrameOptions::fit(SIDE as u32, SIDE as u32).view(FrameView::Ungraded)
+        };
+        let luts = Default::default();
+        let mut shot = shot(&self.project, &luts, &self.masks, self.clip.id, frame)?;
+        (shot.clip, shot.group) = (&self.clip, None);
+        let out = self.engine.render(&shot, &o)?;
+        self.engine.read(&out)
+    }
+
+    fn depth(&mut self, frames: &[u32]) -> Result<()> {
+        let model = self.finder.depth_model()?;
+        let mut steady = Steady::default();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
+            let mut pictures = Vec::new();
+            for f in some {
+                if self.job.is_cancelled() {
+                    return Ok(());
+                }
+                pictures.push(self.picture(*f)?);
+            }
+            let judged = std::thread::scope(|threads| {
+                let judge = |p| model.depth(some.len(), &square(p, DEPTH_SIDE));
+                let started: Vec<_> = pictures
+                    .iter()
+                    .map(|p| threads.spawn(move || judge(p)))
+                    .collect();
+                let crashed = |_| Err(SegmentError::Model("it crashed".into()));
+                started
+                    .into_iter()
+                    .map(|t| t.join().unwrap_or_else(crashed))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })?;
+            for (frame, near) in some.iter().zip(judged) {
+                self.masks
+                    .insert_depth(&self.clip.path, *frame, steady.next(&near));
+                self.job.found(*frame);
+            }
+        }
+        Ok(())
+    }
+
+    /// The face nearest to `near` in a picture, or the largest one.
+    fn face(&mut self, picture: &Image, near: Option<&Face>) -> Result<Option<Face>> {
+        let model = self.finder.face_model()?;
+        let [w, h] = [picture.width, picture.height].map(|v| v as f32);
+        let aspect = w / h;
+        let color = bright(picture);
+        // Look at a square of this size around a point, in picture heights.
+        let look = |center: [f32; 2], size: f32| {
+            let step = size / FACE_SIDE as f32;
+            let corner = center.map(|c| c - size * 0.5);
+            let faces = model.faces(&|x, y| {
+                let [x, y] = [x, y].map(|v| (v as f32 + 0.5) * step);
+                let [x, y] = [corner[0] + x, corner[1] + y];
+                match (0.0..aspect).contains(&x) && (0.0..1.0).contains(&y) {
+                    true => color(x / aspect, y),
+                    false => [0.0; 3],
+                }
+            })?;
+            let own = |f: Face| f.moved(|p| [0, 1].map(|k| corner[k] + p[k] * step));
+            Ok::<_, SegmentError>(faces.into_iter().map(own).collect::<Vec<_>>())
+        };
+        let gap = |a: &Face, b: &Face| {
+            let ([x, y], [u, v]) = (a.center(), b.center());
+            (x - u).hypot(y - v) / b.size().max(1e-6)
+        };
+        let nearest = |faces: Vec<Face>, to: &Face| {
+            let close = faces.into_iter().filter(|f| gap(f, to) < 0.7);
+            close.min_by(|a, b| gap(a, to).total_cmp(&gap(b, to)))
+        };
+        let rough = match near {
+            // Seldom does it leave this square between two frames.
+            Some(n) => match nearest(look(n.center(), n.size() * 2.5)?, n) {
+                Some(f) => return Ok(Some(f)),
+                None => nearest(look([aspect * 0.5, 0.5], aspect.max(1.0))?, n),
+            },
+            None => {
+                let faces = look([aspect * 0.5, 0.5], aspect.max(1.0))?;
+                let sure = faces.into_iter().filter(|f| f.score > 0.6);
+                sure.max_by(|a, b| a.size().total_cmp(&b.size()))
+            }
+        };
+        let Some(rough) = rough else { return Ok(None) };
+        let close = nearest(look(rough.center(), rough.size() * 2.5)?, &rough);
+        Ok(Some(close.unwrap_or(rough)))
+    }
+
+    fn draw(&self, frame: u32, picture: &Image, face: &Face, part: FacePart) {
+        let aspect = picture.width as f32 / picture.height as f32;
+        let color = bright(picture);
+        let outline = face.outline(part, aspect, &|[x, y]| color(x / aspect, y));
+        let mask = Mask::new(&outline);
+        self.masks.insert(self.clip.id, &self.mask, frame, mask);
+        self.job.found(frame);
+    }
+
+    /// Draw part of the face at a place, or the largest, on frames `from` to `to`,
+    /// starting at `frame`.
+    fn follow_face(
+        &mut self,
+        part: FacePart,
+        at: Option<[f32; 2]>,
+        frame: u32,
+        [from, to]: [u32; 2],
+    ) -> Result<()> {
+        let picture = self.picture(frame)?;
+        let aspect = picture.width as f32 / picture.height as f32;
+        let first = match at {
+            None => self.face(&picture, None)?,
+            Some([x, y]) => {
+                // Any size will do to find what is there.
+                let there = |size: f32| {
+                    let [x, y] = [x * aspect, y];
+                    let area = [x - size, y - size, x + size, y + size];
+                    Face {
+                        score: 1.0,
+                        area,
+                        marks: [[x, y]; 5],
+                    }
+                };
+                let mut found = None;
+                for size in [0.05, 0.1, 0.2, 0.4] {
+                    if found.is_none() {
+                        found = self.face(&picture, Some(&there(size)))?;
+                    }
+                }
+                found
+            }
+        };
+        let first = first.ok_or_else(|| Error::Invalid("no face was found there".into()))?;
+        self.draw(frame, &picture, &first, part);
+        let ahead: Vec<u32> = (frame + 1..=to).collect();
+        for frames in [ahead, (from..frame).rev().collect()] {
+            let mut last = first;
+            // Frames on which it was not seen, for example behind a hand.
+            let mut missed: Vec<(u32, Arc<Image>)> = Vec::new();
+            for f in frames {
+                if self.job.is_cancelled() {
+                    return Ok(());
+                }
+                let picture = self.picture(f)?;
+                let Some(new) = self.face(&picture, Some(&last))? else {
+                    missed.push((f, picture));
+                    if missed.len() > MISSES {
+                        self.job.lost.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    continue;
+                };
+                // Small changes are mostly jitter; large ones are movement.
+                let moves = new.marks.iter().zip(&last.marks);
+                let moves = moves.map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]));
+                let moved = moves.fold(0.0, f32::max) / new.size().max(1e-6);
+                let now = last.towards(&new, (0.35 + moved * 15.0).min(1.0));
+                let steps = missed.len() as f32 + 1.0;
+                for (i, (f, picture)) in missed.drain(..).enumerate() {
+                    let between = last.towards(&now, (i + 1) as f32 / steps);
+                    self.draw(f, &picture, &between, part);
+                }
+                self.draw(f, &picture, &now, part);
+                last = now;
+            }
+        }
+        Ok(())
+    }
+
+    fn select(&mut self, frame: u32, points: &[Point]) -> Result<()> {
+        let picture = self.picture(frame)?;
+        let model = self.finder.model()?;
+        let view = self
+            .finder
+            .views(&self.clip, &[(frame, picture)])?
+            .remove(0);
+        let outline = select(points, &mut |p| model.outlines(&view, p))?;
+        let mask = Mask::new(&outline);
+        if mask.coverage() == 0.0 {
+            return Err(Error::Invalid("nothing was found at that point".into()));
+        }
+        if !self.job.is_cancelled() {
+            self.masks.insert(self.clip.id, &self.mask, frame, mask);
+            self.job.found(frame);
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, from: u32, frames: &[u32]) -> Result<()> {
+        let model = self.finder.model()?;
+        let start = self.masks.get(self.clip.id, &self.mask, from);
+        let mut outline = start.ok_or_else(|| no_outline(from))?.values();
+        let mut last = self.picture(from)?;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
+            let mut pictures = Vec::new();
+            for f in some {
+                if self.job.is_cancelled() {
+                    return Ok(());
+                }
+                pictures.push((*f, self.picture(*f)?));
+            }
+            let views = self.finder.views(&self.clip, &pictures)?;
+            for ((frame, picture), view) in pictures.into_iter().zip(views) {
+                if self.job.is_cancelled() {
+                    return Ok(());
+                }
+                let expected = moved(&outline, &last, &picture);
+                let Some(next) = follow(&expected, &mut |p| model.outlines(&view, p))? else {
+                    self.job.lost.store(true, Ordering::Relaxed);
+                    return Ok(());
+                };
+                self.masks
+                    .insert(self.clip.id, &self.mask, frame, Mask::new(&next));
+                self.job.found(frame);
+                (outline, last) = (next, picture);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Frames in a row on which a face may be out of sight.
+const MISSES: usize = 12;
+
+fn no_outline(frame: u32) -> Error {
+    Error::Invalid(format!("the node has no object outline at frame {frame}"))
+}
+
+impl Session {
+    /// Use another model than the published one read from the model folder.
+    pub fn with_object_model(self, model: Arc<dyn Segment>) -> Self {
+        *guard(&self.finder.model) = Some(model);
+        self
+    }
+
+    /// Use another depth model than the published one.
+    pub fn with_depth_model(self, model: Arc<dyn SeeDepth>) -> Self {
+        *guard(&self.finder.depth) = Some(model);
+        self
+    }
+
+    /// Work out how near everything in a clip is, on frames `from` to `to`. The
+    /// `depth` and `relight` tools of its nodes use the result. It belongs to the
+    /// clip's picture, not to a grade, so undo does not remove it.
+    pub fn find_depth(&mut self, clip: ClipId, from: u32, to: u32) -> Result<Arc<ObjectJob>> {
+        let info = self.media_info(clip)?;
+        self.check_frame(&info, from.max(to))?;
+        if from > to {
+            return Err(Error::Invalid(
+                "the first frame comes after the last".into(),
+            ));
+        }
+        self.finder.depth_model()?;
+        for job in &self.objects {
+            if job.search == Search::Depth && job.target.clip == clip {
+                job.cancel();
+            }
+        }
+        let frames: Vec<u32> = (from..=to).collect();
+        let total = frames.len() as u32;
+        let t = Target::clip(clip);
+        self.start(
+            Search::Depth,
+            t,
+            INPUT,
+            String::new(),
+            total,
+            from,
+            move |w| w.depth(&frames),
+        )
+    }
+
+    /// Forget the depth of a clip's media.
+    pub fn clear_depth(&mut self, clip: ClipId) -> Result<()> {
+        self.masks.clear_depth(&self.project().clip(clip)?.path);
+        Ok(())
+    }
+
+    /// Limit a node to the object at some points of a frame, given as fractions
+    /// of the framed picture. With `add`, the points refine the object that the
+    /// node already has: they join those placed on the same frame before, and
+    /// other frames keep their outlines.
+    pub fn select_object(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        points: &[ObjectPoint],
+        add: bool,
+    ) -> Result<Arc<ObjectJob>> {
+        let info = self.media_info(t.clip)?;
+        self.check_frame(&info, frame)?;
+        let size = [info.width, info.height];
+        let framing = self.project().clip(t.clip)?.framing(frame, size);
+        let before = self
+            .project()
+            .grade(t)?
+            .graph
+            .corrector(node)?
+            .object
+            .clone();
+        let refines = add && !before.mask.is_empty();
+        let mut all = if refines && before.frame == frame {
+            before.points
+        } else {
+            Vec::new()
+        };
+        for p in points {
+            let [x, y] = framing.to_source(size, [p.x, p.y]);
+            // Written so that NaN is refused too.
+            if !((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) {
+                return Err(Error::Invalid("the point is outside the picture".into()));
+            }
+            all.push(ObjectPoint { x, y, ..*p });
+        }
+        if all.iter().all(|p| p.exclude) {
+            return Err(Error::Invalid("give a point on the object".into()));
+        }
+        self.finder.model()?;
+        let mask = self
+            .masks
+            .fork(t.clip, refines.then_some(before.mask.as_str()));
+        self.edit_node(t, node, None, |c| {
+            let o = &mut c.object;
+            (o.enabled, o.mask, o.frame) = (true, mask.clone(), frame);
+            o.points = all.clone();
+        })?;
+        let points: Vec<_> = all
+            .iter()
+            .map(|p| Point {
+                at: [p.x, p.y],
+                exclude: p.exclude,
+            })
+            .collect();
+        // Only the latest click on a node matters.
+        for job in &self.objects {
+            if job.search == Search::Object && (job.target, job.node) == (t, node) {
+                job.cancel();
+            }
+        }
+        self.start(Search::Object, t, node, mask, 1, frame, move |w| {
+            w.select(frame, &points)
+        })
+    }
+
+    /// Use another way of finding faces than the published one.
+    pub fn with_face_model(self, model: Arc<dyn FindFaces>) -> Self {
+        *guard(&self.finder.faces) = Some(model);
+        self
+    }
+
+    /// Limit a node to part of a face, on frames `from` to `to`. Of several faces
+    /// it is the one at a place of the framed picture on frame `at`, or the largest
+    /// there. The result is an object like any other.
+    pub fn select_face(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        part: FacePart,
+        at: u32,
+        place: Option<[f32; 2]>,
+        [from, to]: [u32; 2],
+    ) -> Result<Arc<ObjectJob>> {
+        let info = self.media_info(t.clip)?;
+        self.check_frame(&info, at.max(to))?;
+        if !(from..=to).contains(&at) {
+            let e = "the frame to start from must be one of those to select on";
+            return Err(Error::Invalid(e.into()));
+        }
+        let size = [info.width, info.height];
+        let framing = self.project().clip(t.clip)?.framing(at, size);
+        let place = place.map(|p| framing.to_source(size, p));
+        let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+        if place.as_ref().is_some_and(|p| !inside(p)) {
+            return Err(Error::Invalid("the point is outside the picture".into()));
+        }
+        self.finder.face_model()?;
+        let mask = self.masks.fork(t.clip, None);
+        self.edit_node(t, node, None, |c| {
+            let o = &mut c.object;
+            (o.enabled, o.mask, o.frame) = (true, mask.clone(), at);
+            o.points.clear();
+        })?;
+        for job in &self.objects {
+            if job.search == Search::Object && (job.target, job.node) == (t, node) {
+                job.cancel();
+            }
+        }
+        let total = to - from + 1;
+        self.start(Search::Object, t, node, mask, total, at, move |w| {
+            w.follow_face(part, place, at, [from, to])
+        })
+    }
+
+    /// Follow a node's object from a frame that has its outline to another one,
+    /// in either direction. Outlines on the way are replaced.
+    pub fn track_object(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        from: u32,
+        to: u32,
+    ) -> Result<Arc<ObjectJob>> {
+        let info = self.media_info(t.clip)?;
+        self.check_frame(&info, from.max(to))?;
+        let old = &self.project().grade(t)?.graph.corrector(node)?.object.mask;
+        if self.masks.get(t.clip, old, from).is_none() {
+            return Err(no_outline(from));
+        }
+        self.finder.model()?;
+        let mask = self.masks.fork(t.clip, Some(old));
+        self.edit_node(t, node, None, |c| c.object.mask = mask.clone())?;
+        let frames: Vec<u32> = if to >= from {
+            (from + 1..=to).collect()
+        } else {
+            (to..from).rev().collect()
+        };
+        let total = frames.len() as u32;
+        self.start(Search::Object, t, node, mask, total, from, move |w| {
+            w.follow(from, &frames)
+        })
+    }
+
+    /// Objects being selected or followed, and those that ended.
+    pub fn object_jobs(&self) -> &[Arc<ObjectJob>] {
+        &self.objects
+    }
+
+    fn check_frame(&self, info: &crispen_io::MediaInfo, frame: u32) -> Result<()> {
+        if frame >= info.frames {
+            return Err(not_found("frame", frame));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &mut self,
+        search: Search,
+        target: Target,
+        node: NodeId,
+        mask: String,
+        total: u32,
+        at: u32,
+        run: impl FnOnce(&mut Work) -> Result<()> + Send + 'static,
+    ) -> Result<Arc<ObjectJob>> {
+        let id = self.objects.last().map_or(1, |j| j.id + 1);
+        let job = Arc::new(ObjectJob {
+            id,
+            search,
+            target,
+            node,
+            total,
+            done: AtomicU32::new(0),
+            reached: AtomicU32::new(at),
+            lost: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            state: Mutex::new(JobState::Running),
+            ended: Condvar::new(),
+            worker: Worker::default(),
+        });
+        let mut clip = self.project().clip(target.clip)?.clone();
+        // None of this changes what the source shows.
+        clip.sizing = Sizing::default();
+        clip.stabilizer = Default::default();
+        clip.versions.truncate(1);
+        clip.versions[0].grade = Default::default();
+        (clip.active_version, clip.group) = (0, None);
+        clip.name.clear();
+        clip.versions[0].name.clear();
+        let mut work = Work {
+            job: job.clone(),
+            engine: self.engine.sibling(),
+            finder: self.finder.clone(),
+            project: self.snapshot(),
+            masks: self.masks.clone(),
+            clip: Arc::new(clip),
+            mask,
+        };
+        let thread = std::thread::Builder::new()
+            .name(format!("object {id}"))
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut work)));
+                let state = match result {
+                    _ if work.job.is_cancelled() => JobState::Cancelled,
+                    Ok(Ok(())) => JobState::Done,
+                    Ok(Err(e)) => JobState::Failed {
+                        message: e.to_string(),
+                    },
+                    Err(_) => JobState::Failed {
+                        message: "the search crashed".into(),
+                    },
+                };
+                *guard(&work.job.state) = state;
+                work.job.ended.notify_all();
+            })
+            .map_err(|e| Error::Invalid(format!("could not start the search: {e}")))?;
+        job.worker.started(thread);
+        self.objects.push(job.clone());
+        Ok(job)
+    }
+}

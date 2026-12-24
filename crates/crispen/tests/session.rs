@@ -1,0 +1,1254 @@
+//! The library's workflow, on whichever device this machine offers.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crispen::core::cdl::Cdl;
+use crispen::core::grade::*;
+use crispen::core::{ColorSpace, Image, Lut, Steadiness};
+use crispen::io::{Media, PixelBuffer, RawSettings, StillFormat, VideoFormat, save};
+use crispen::*;
+use serde_json::json;
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("crispen-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    /// A numbered 16-bit sequence and its pattern.
+    fn sequence(&self, frames: u32, f: impl Fn(u32, u32, u32) -> [f32; 3]) -> PathBuf {
+        let (w, h) = (320, 180);
+        for n in 0..frames {
+            let px = (0..w * h)
+                .map(|i| {
+                    let [r, g, b] =
+                        f(n, i % w, i / w).map(|v| (v.clamp(0.0, 1.0) * 65535.0) as u16);
+                    [r, g, b, u16::MAX]
+                })
+                .collect();
+            let path = self.0.join(format!("src.{n:04}.png"));
+            save(
+                &path,
+                StillFormat::Png16,
+                w,
+                h,
+                &PixelBuffer::U16(px),
+                ColorSpace::SRGB,
+            )
+            .unwrap();
+        }
+        self.0.join("src.####.png")
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn gradient(_: u32, x: u32, y: u32) -> [f32; 3] {
+    [x as f32 / 320.0, y as f32 / 180.0, 0.4]
+}
+
+fn render(s: &mut Session, clip: ClipId, frame: u32) -> std::sync::Arc<Image> {
+    let f = s.render(clip, frame, &FrameOptions::default()).unwrap();
+    s.read(&f).unwrap()
+}
+
+fn difference(a: &Image, b: &Image) -> f32 {
+    a.pixels
+        .iter()
+        .flatten()
+        .zip(b.pixels.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn edits_undo_and_projects_reopen_identically() {
+    let d = Dir::new("project");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(2, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    let plain = render(&mut s, clip, 0);
+
+    s.set_params(
+        t,
+        1,
+        &json!({"primaries": {"contrast": 1.3, "gain": {"r": 1.1}}}),
+        None,
+    )
+    .unwrap();
+    let node = s.add_node(t, Some(1), NodePlacement::Parallel).unwrap();
+    s.set_params(t, node, &json!({"windows": [{"shape": {"kind": "circle", "softness": 0.1}}], "primaries": {"saturation": 0.0}}), None).unwrap();
+    s.add_lut("look", Lut::from_fn_3d("look", 9, |c| c.map(|v| v * v)))
+        .unwrap();
+    s.set_params(
+        t,
+        node,
+        &json!({"lut": {"name": "look", "intensity": 0.5}}),
+        None,
+    )
+    .unwrap();
+    s.set_group(clip, Some("scene 1")).unwrap();
+    let post = Target {
+        clip,
+        scope: Scope::GroupPost,
+    };
+    let n = s.add_node(post, None, NodePlacement::After).unwrap();
+    s.set_params(post, n, &json!({"primaries": {"temperature": 500}}), None)
+        .unwrap();
+    let graded = render(&mut s, clip, 0);
+    assert!(difference(&plain, &graded) > 0.05);
+
+    // Mistakes leave no trace.
+    let before = s.revision();
+    assert!(
+        s.set_params(t, 1, &json!({"primaries": {"contarst": 2}}), None)
+            .is_err()
+    );
+    assert!(s.set_params(t, 99, &json!({}), None).is_err());
+    assert!(s.remove_lut("look").is_err());
+    assert_eq!(s.revision(), before);
+
+    let file = d.0.join("p.crispen");
+    s.save(&file).unwrap();
+    assert!(!s.is_modified());
+    let mut other = Session::new();
+    other.open(&file).unwrap();
+    assert_eq!(other.project(), s.project());
+    assert!(difference(&graded, &render(&mut other, clip, 0)) < 1e-4);
+
+    // A drag is one step.
+    let steps = |s: &mut Session| {
+        let mut n = 0;
+        while s.undo() {
+            n += 1;
+        }
+        n
+    };
+    for i in 0..5 {
+        other
+            .set_params(
+                t,
+                1,
+                &json!({"primaries": {"hue": i as f32 + 1.0}}),
+                Some("drag"),
+            )
+            .unwrap();
+    }
+    assert_eq!(steps(&mut other), 1);
+    assert!(difference(&graded, &render(&mut other, clip, 0)) < 1e-4);
+    while s.undo() {}
+    assert!(s.project().clips.is_empty());
+    assert!(s.redo());
+
+    std::fs::write(&file, "{\"project\": {\"version\": 99}}").unwrap();
+    assert!(other.open(&file).unwrap_err().to_string().contains("99"));
+}
+
+#[test]
+fn keyframes_change_the_picture_over_time() {
+    let d = Dir::new("keys");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(5, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    let p = "primaries.offset.master";
+    s.set_keyframe(t, 1, p, 0, Some(0.0), Interpolation::Linear)
+        .unwrap();
+    s.set_keyframe(t, 1, p, 4, Some(0.2), Interpolation::Linear)
+        .unwrap();
+    let level: Vec<f32> = (0..5)
+        .map(|f| render(&mut s, clip, f).at(100, 90)[1])
+        .collect();
+    assert!(level.windows(2).all(|w| w[1] > w[0] + 0.01), "{level:?}");
+    assert!(
+        s.set_keyframe(t, 1, "primaries.nothing", 0, None, Interpolation::Hold)
+            .is_err()
+    );
+    s.remove_keyframe(t, 1, p, None).unwrap();
+    assert!((render(&mut s, clip, 4).at(100, 90)[1] - level[0]).abs() < 1e-3);
+}
+
+#[test]
+fn stills_reproduce_a_look_after_the_grade_moves_on() {
+    let d = Dir::new("stills");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(1, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    s.set_params(
+        t,
+        1,
+        &json!({"primaries": {"gamma": {"master": 1.4}}}),
+        None,
+    )
+    .unwrap();
+    let look = render(&mut s, clip, 0);
+    let still = s.grab_still(clip, 0, None).unwrap();
+    s.add_version(clip, None, true).unwrap();
+    assert!(difference(&look, &render(&mut s, clip, 0)) > 0.05);
+    let f = s.render_still(still, &FrameOptions::default()).unwrap();
+    assert!(difference(&look, &s.read(&f).unwrap()) < 1e-4);
+    s.apply_still(still, clip).unwrap();
+    assert!(difference(&look, &render(&mut s, clip, 0)) < 1e-4);
+    s.select_version(clip, 0).unwrap();
+    assert!(s.select_version(clip, 7).is_err());
+}
+
+#[test]
+fn analysis_tools_reach_their_goal() {
+    let d = Dir::new("analysis");
+    let mut s = Session::new();
+    // A warm cast over a mostly grey scene with one saturated patch.
+    let cast = |_, x: u32, y: u32| {
+        let v = 0.15 + 0.6 * x as f32 / 320.0 + 0.1 * ((x / 8 + y / 8) % 2) as f32;
+        if (200..240).contains(&x) && y < 40 {
+            [0.1, 0.2, 0.8]
+        } else {
+            [v, v * 0.9, v * 0.72]
+        }
+    };
+    let clip = s.import(&d.sequence(1, cast), None).unwrap();
+    let t = Target::clip(clip);
+    let spread = |s: &mut Session| {
+        let p = render(s, clip, 0).at(100, 120);
+        p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
+    };
+    let before = spread(&mut s);
+    s.pick_white(t, 1, 0, [0.31, 0.66]).unwrap();
+    assert!(spread(&mut s) < 0.02, "{} from {before}", spread(&mut s));
+    s.undo();
+    s.auto_balance(t, 1, 0).unwrap();
+    assert!(spread(&mut s) < 0.03, "{} from {before}", spread(&mut s));
+    s.auto_color(t, 1, 0).unwrap();
+
+    s.pick_qualifier(t, 1, 0, &[[0.69, 0.1]], QualifierMode::Hsl)
+        .unwrap();
+    let matte = FrameOptions::default().view(FrameView::Matte {
+        scope: Scope::Clip,
+        node: 1,
+    });
+    let m = s.render(clip, 0, &matte).unwrap();
+    let m = s.read(&m).unwrap();
+    assert!(m.at(220, 20)[0] > 0.95 && m.at(100, 120)[0] < 0.05);
+    let sample = s.sample(t, 1, 0, [0.69, 0.1]).unwrap();
+    assert!(
+        (0.6..0.85).contains(&sample.hue) && sample.saturation > 0.4,
+        "{sample:?}"
+    );
+    assert!(s.sample(t, 1, 0, [1.5, 0.0]).is_err());
+}
+
+#[test]
+fn a_window_follows_a_moving_object() {
+    let d = Dir::new("track");
+    let mut s = Session::new();
+    let moving = |n: u32, x: u32, y: u32| {
+        let (u, v) = (
+            x as f32 - 100.0 - 4.0 * n as f32,
+            y as f32 - 80.0 - 2.0 * n as f32,
+        );
+        let object = u.hypot(v) < 45.0;
+        let v = if object {
+            0.5 + 0.2 * (u * 0.4).sin() * (v * 0.35).cos()
+        } else {
+            0.2
+        };
+        [v; 3]
+    };
+    let clip = s.import(&d.sequence(8, moving), None).unwrap();
+    let t = Target::clip(clip);
+    s.edit_node(t, 1, None, |c| {
+        c.windows.push(Window {
+            center: [100.0 / 320.0, 80.0 / 180.0],
+            size: [0.2, 0.2],
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    assert_eq!(s.track_window(t, 1, 0, 0, 7).unwrap(), 7);
+    let w = &s
+        .project()
+        .grade(t)
+        .unwrap()
+        .graph
+        .corrector(1)
+        .unwrap()
+        .windows[0];
+    let (c, _, _) = w.placed(7);
+    assert!(
+        (c[0] * 320.0 - 128.0).abs() < 1.0 && (c[1] * 180.0 - 94.0).abs() < 1.0,
+        "{c:?}"
+    );
+    s.undo();
+    assert!(
+        s.project()
+            .grade(t)
+            .unwrap()
+            .graph
+            .corrector(1)
+            .unwrap()
+            .windows[0]
+            .track
+            .is_empty()
+    );
+}
+
+fn wait(job: &ExportJob) -> JobState {
+    for _ in 0..1200 {
+        let s = job.status().state;
+        if s != JobState::Running {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the export did not finish");
+}
+
+#[test]
+fn exports_match_the_viewer_and_protect_files() {
+    let d = Dir::new("export");
+    let mut s = Session::new();
+    let source = d.sequence(6, gradient);
+    let clip = s.import(&source, None).unwrap();
+    s.set_params(
+        Target::clip(clip),
+        1,
+        &json!({"primaries": {"contrast": 1.2}}),
+        None,
+    )
+    .unwrap();
+    let want = render(&mut s, clip, 3);
+
+    let one = d.0.join("frame.exr");
+    s.export_frame(clip, 3, &one, None, false).unwrap();
+    let got = Media::open(&one).unwrap().read(0).unwrap().to_image();
+    assert!(difference(&want, &got) < 1e-3);
+    assert!(matches!(
+        s.export_frame(clip, 3, &one, None, false),
+        Err(Error::Exists(_))
+    ));
+    s.export_frame(clip, 3, &one, None, true).unwrap();
+
+    let request = |name: &str, format, overwrite| ExportRequest {
+        clip,
+        followed_by: Vec::new(),
+        path: d.0.join(name),
+        format,
+        range: Some([2, 4]),
+        output: None,
+        fit: None,
+        eyes: Eyes::default(),
+        overwrite,
+    };
+    let png = ExportFormat::Still(StillFormat::Png16);
+    let job = s.start_export(request("out.####.png", png, false)).unwrap();
+    assert_eq!(wait(&job), JobState::Done);
+    let got = Media::open(&d.0.join("out.0003.png"))
+        .unwrap()
+        .read(0)
+        .unwrap()
+        .to_image();
+    assert!(difference(&want, &got) < 1e-4);
+    assert!(s.start_export(request("out.####.png", png, false)).is_err());
+    assert!(s.start_export(request("out.png", png, false)).is_err());
+
+    // Unfinished work ends with its session.
+    let mut other = Session::new();
+    let source = d.0.join("src.####.png");
+    let long = ExportRequest {
+        clip: other.import(&source, None).unwrap(),
+        followed_by: Vec::new(),
+        range: None,
+        ..request(
+            "cut.####.exr",
+            ExportFormat::Still(StillFormat::Exr32),
+            false,
+        )
+    };
+    let job = other.start_export(long).unwrap();
+    drop(other);
+    assert_ne!(job.status().state, JobState::Running);
+
+    // A key can leave as transparency.
+    let t = Target::clip(clip);
+    s.edit_node(t, 1, None, |c| c.windows.push(Window::default()))
+        .unwrap();
+    s.edit_graph(t, |g| g.connect_alpha(Some(1))).unwrap();
+    let mut clear = vec![("clear.png", ExportFormat::Still(StillFormat::Png16))];
+    clear.push(("clear.exr", ExportFormat::Still(StillFormat::Exr16)));
+    clear.push(("clear.tif", ExportFormat::Still(StillFormat::Tiff16)));
+    if crispen::io::ffmpeg_available() {
+        clear.push(("clear.mov", ExportFormat::Video(VideoFormat::ProRes4444)));
+    }
+    for (name, format) in clear {
+        let mut r = request(name, format, false);
+        r.range = Some([2, 2]);
+        assert_eq!(wait(&s.start_export(r).unwrap()), JobState::Done, "{name}");
+        let mut m = Media::open(&d.0.join(name)).unwrap();
+        let got = m.read(0).unwrap().to_image();
+        let (w, h) = (got.width, got.height);
+        assert!(got.at(w / 2, h / 2)[3] > 0.98, "{name}");
+        assert!(got.at(0, 0)[3] < 0.02, "{name}");
+    }
+    s.undo();
+    s.undo();
+
+    if crispen::io::ffmpeg_available() {
+        let job = s
+            .start_export(request(
+                "out.mov",
+                ExportFormat::Video(VideoFormat::ProRes422Hq),
+                false,
+            ))
+            .unwrap();
+        assert_eq!(wait(&job), JobState::Done);
+        let mut m = Media::open(&d.0.join("out.mov")).unwrap();
+        assert_eq!(m.info().frames, 3);
+        let got = m.read(1).unwrap().to_image();
+        assert!((got.at(150, 90)[0] - want.at(150, 90)[0]).abs() < 0.02);
+    }
+}
+
+#[test]
+fn baked_tables_and_cdls_carry_the_grade() {
+    let d = Dir::new("bake");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(1, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    let mut cdl = Cdl {
+        slope: [1.1, 1.0, 0.95],
+        offset: [0.01, 0.0, -0.01],
+        power: [1.0, 1.1, 1.0],
+        ..Cdl::default()
+    };
+    cdl.saturation = 0.9;
+    s.apply_cdl(t, 1, &cdl).unwrap();
+    let back = s.cdl(t, 1).unwrap();
+    assert!((back.offset[0] - 0.01).abs() < 1e-6 && (back.power[1] - 1.1).abs() < 1e-5);
+
+    let want = render(&mut s, clip, 0);
+    s.edit_node(t, 1, None, |c| c.glow.amount = 0.5).unwrap();
+    let (lut, dropped) = s.bake_lut(clip, 0, 33, None).unwrap();
+    assert_eq!(dropped, ["glow"]);
+    let source = Image::from_fn(320, 180, |x, y| {
+        let [r, g, b] = gradient(0, x, y);
+        [r, g, b, 1.0]
+    });
+    for (x, y) in [(40, 30), (160, 90), (300, 150)] {
+        let p = source.at(x, y);
+        let (a, b) = (lut.sample([p[0], p[1], p[2]]), want.at(x, y));
+        assert!((0..3).all(|c| (a[c] - b[c]).abs() < 0.004), "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn prores_is_decoded_alike_on_the_gpu_and_by_ffmpeg() {
+    let d = Dir::new("prores");
+    let encode = |name: &str, picture: &str, codec: &[&str]| {
+        let path = d.0.join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", picture])
+            .args(["-frames:v", "5", "-colorspace", "bt709"])
+            .args(codec)
+            .arg(&path)
+            .status();
+        assert!(made.unwrap().success());
+        path
+    };
+    let noisy = "testsrc2=s=1000x562,noise=alls=9:allf=t";
+    let (yuv422, yuv444) = (["-pix_fmt", "yuv422p10le"], ["-pix_fmt", "yuv444p10le"]);
+    let ks = |profile| ["-c:v", "prores_ks", "-profile:v", profile];
+    let files = [
+        encode("proxy.mov", noisy, &[&ks("0")[..], &yuv422].concat()),
+        encode("hq.mov", noisy, &[&ks("3")[..], &yuv422].concat()),
+        encode("4444.mov", noisy, &[&ks("4")[..], &yuv444].concat()),
+        encode(
+            "narrow.mov",
+            "testsrc2=s=62x34",
+            &[&["-c:v", "prores_aw"][..], &yuv422].concat(),
+        ),
+        encode(
+            "fields.mov",
+            "testsrc2=s=320x180",
+            &[&ks("2")[..], &yuv422, &["-flags", "+ildct"]].concat(),
+        ),
+        encode("clean.mov", "smptehdbars=s=1920x1080", &ks("3")),
+    ];
+    for path in files {
+        let pictures = [Engine::new(), Engine::on_cpu()].map(|engine| {
+            let mut s = Session::with_engine(engine);
+            let space: ColorSpace = "rec709".parse().unwrap();
+            s.edit(None, |p| {
+                p.color.output.space = space;
+                Ok(())
+            })
+            .unwrap();
+            let clip = s.import(&path, None).unwrap();
+            [3, 0].map(|frame| {
+                let o = FrameOptions::default().view(FrameView::Ungraded);
+                let f = s.render(clip, frame, &o).unwrap();
+                s.read(&f).unwrap()
+            })
+        });
+        for (a, b) in pictures[0].iter().zip(&pictures[1]) {
+            // FFmpeg rounds the planes to ten bits, and the transform to integers.
+            let pairs = a.pixels.iter().flatten().zip(b.pixels.iter().flatten());
+            let sum: f32 = pairs.map(|(a, b)| (a - b).abs()).sum();
+            let mean = sum / (a.pixels.len() * 3) as f32;
+            let most = difference(a, b);
+            assert!(
+                mean < 1.0 / 1023.0 && most < 0.012,
+                "{}: {mean} {most}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn both_eyes_share_a_grade_and_are_joined() {
+    // The right eye sees the same pattern four pixels further left.
+    let eye = |shift: u32| {
+        move |_: u32, x: u32, y: u32| {
+            let c = 0.5 + 0.3 * ((x + shift) as f32 * 0.09).sin() * (y as f32 * 0.07).cos();
+            [c, c * 0.8, c * 0.6]
+        }
+    };
+    let (a, b) = (Dir::new("left-eye"), Dir::new("right-eye"));
+    let left = a.sequence(1, eye(0));
+    b.sequence(1, eye(4));
+    let right = b.0.join("src.0000.png");
+    let mut joined = Vec::new();
+    for engine in [Engine::new(), Engine::on_cpu()] {
+        let mut s = Session::with_engine(engine);
+        let clip = s.import(&left, None).unwrap();
+        s.set_params(
+            Target::clip(clip),
+            1,
+            &json!({"primaries": {"gain": {"master": 1.2}}}),
+            None,
+        )
+        .unwrap();
+        let mono = render(&mut s, clip, 0);
+        let stereo = |convergence| Stereo {
+            right: right.clone(),
+            convergence,
+            ..Stereo::default()
+        };
+        assert!(s.set_stereo(clip, Some(stereo(0.7)), None).is_err());
+        s.set_stereo(clip, Some(stereo(0.0)), None).unwrap();
+        let see = |s: &mut Session, eyes| {
+            let o = FrameOptions {
+                eyes,
+                ..FrameOptions::default()
+            };
+            let f = s.render(clip, 0, &o).unwrap();
+            s.read(&f).unwrap()
+        };
+        assert_eq!(difference(&mono, &see(&mut s, Eyes::Left)), 0.0);
+        let r = see(&mut s, Eyes::Right);
+        assert!((r.at(100, 50)[0] - mono.at(104, 50)[0]).abs() < 1e-3);
+        let both = see(&mut s, Eyes::SideBySide);
+        let half = |i: &Image, x: u32| (i.at(x, 50)[1] + i.at(x + 1, 50)[1]) / 2.0;
+        assert!((both.at(40, 50)[1] - half(&mono, 80)).abs() < 1e-4);
+        assert!((both.at(200, 50)[1] - half(&r, 80)).abs() < 1e-4);
+        joined.push(both);
+        let both = see(&mut s, Eyes::Anaglyph);
+        assert_eq!(both.at(90, 30)[0], mono.at(90, 30)[0]);
+        assert_eq!(both.at(90, 30)[2], r.at(90, 30)[2]);
+        joined.push(both);
+        joined.push(see(&mut s, Eyes::TopBottom));
+        // Converging by the shift between the eyes makes them agree.
+        s.set_stereo(clip, Some(stereo(-4.0 / 320.0)), None)
+            .unwrap();
+        let apart = see(&mut s, Eyes::Difference);
+        for x in 10..310 {
+            assert!((apart.at(x, 90)[0] - 0.5).abs() < 2e-3, "{x}");
+        }
+        joined.push(apart);
+        // The right eye's file is protected and survives saving.
+        assert!(s.export_frame(clip, 0, &right, None, true).is_err());
+        let file = a.0.join("stereo.crispen");
+        s.save(&file).unwrap();
+        let mut again = Session::new();
+        again.open(&file).unwrap();
+        assert_eq!(again.project(), s.project());
+        s.undo();
+        s.undo();
+        assert!(s.project().clip(clip).unwrap().stereo.is_none());
+    }
+    for i in 0..4 {
+        let apart = difference(&joined[i], &joined[i + 4]);
+        assert!(apart < 3e-4, "{i}: {apart}");
+    }
+}
+
+#[test]
+fn the_cpu_engine_gives_the_same_picture() {
+    let d = Dir::new("cpu");
+    let path = d.sequence(1, gradient);
+    let mut pictures = Vec::new();
+    for engine in [Engine::new(), Engine::on_cpu()] {
+        let mut s = Session::with_engine(engine);
+        let clip = s.import(&path, None).unwrap();
+        s.set_params(
+            Target::clip(clip),
+            1,
+            &json!({"hdr": {"light": {"exposure": 0.5}}, "blur": {"sharpen": 0.5}}),
+            None,
+        )
+        .unwrap();
+        pictures.push(render(&mut s, clip, 0));
+    }
+    assert!(difference(&pictures[0], &pictures[1]) < 3e-4);
+}
+
+#[test]
+fn temporal_noise_reduction_uses_the_neighbouring_frames() {
+    let dir = Dir::new("temporal");
+    // Grain that differs from frame to frame over a still picture.
+    let path = dir.sequence(5, |n, x, y| {
+        let mut h = (x.wrapping_mul(73_856_093)) ^ (y.wrapping_mul(19_349_663)) ^ (n * 83_492_791);
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        let grain = ((h >> 16) & 0xff) as f32 / 255.0 - 0.5;
+        [0.4 + grain * 0.06; 3]
+    });
+    let mut s = Session::new();
+    let clip = s.import(&path, None).unwrap();
+    let spread = |i: &Image| {
+        let n = i.pixels.len() as f32;
+        let mean = i.pixels.iter().map(|p| p[1]).sum::<f32>() / n;
+        (i.pixels.iter().map(|p| (p[1] - mean).powi(2)).sum::<f32>() / n).sqrt()
+    };
+    let before = spread(&render(&mut s, clip, 2));
+    let patch = json!({"noise_reduction": {"temporal_frames": 2, "temporal_luma": 1.0, "temporal_chroma": 1.0}});
+    s.set_params(Target::clip(clip), 1, &patch, None).unwrap();
+    // Every frame, so both ends of the clip are covered too.
+    for frame in 0..5 {
+        let after = spread(&render(&mut s, clip, frame));
+        assert!(after < before * 0.7, "frame {frame}: {before} to {after}");
+    }
+}
+
+#[test]
+fn a_color_chart_corrects_the_camera() {
+    use crispen::core::chart::reference;
+    use crispen::core::color::{Gamut, Transfer};
+    let d = Dir::new("chart");
+    // A chart filling the middle half of the picture, under a dim warm light.
+    let patches = reference(Gamut::Rec709);
+    let picture = |light: [f64; 3]| {
+        move |_: u32, x: u32, y: u32| {
+            let inside = (80..240).contains(&x) && (45..135).contains(&y);
+            let i = (y.max(45) - 45) as usize * 4 / 90 * 6 + (x.max(80) - 80) as usize * 6 / 160;
+            let c = if inside {
+                patches[i.min(23)]
+            } else {
+                [0.05; 3]
+            };
+            [0, 1, 2].map(|k| Transfer::Srgb.encode((c[k] * light[k]).max(0.0) as f32))
+        }
+    };
+    let mut s = Session::new();
+    let clip = s
+        .import(&d.sequence(1, picture([0.8, 0.5, 0.3])), None)
+        .unwrap();
+    let t = Target::clip(clip);
+    let corners = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
+    let m = s.match_chart(t, 1, 0, corners).unwrap();
+    assert!(m.node == 1 && m.before > 10.0 && m.after < 1.5, "{m:?}");
+    let out = render(&mut s, clip, 0);
+    let want = picture([1.0; 3]);
+    for i in 0..24 {
+        let (x, y) = (80 + i % 6 * 27 + 13, 45 + i / 6 * 22 + 11);
+        let (a, b) = (out.at(x, y), want(0, x, y));
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 0.03, "patch {i}: {a:?} {b:?}");
+        }
+    }
+    // A used node keeps its grade; the correction goes before it.
+    s.set_params(t, 1, &json!({"primaries": {"contrast": 1.2}}), None)
+        .unwrap();
+    assert_ne!(s.match_chart(t, 1, 0, corners).unwrap().node, 1);
+    // Turned the wrong way round, or not a chart at all.
+    let revision = s.revision();
+    let [a, b, c, e] = corners;
+    assert!(s.match_chart(t, 1, 0, [c, e, a, b]).is_err());
+    assert!(s.match_chart(t, 1, 0, [a, c, b, e]).is_err());
+    assert_eq!(s.revision(), revision);
+}
+
+/// Needs a clip, which cannot be made here.
+#[test]
+fn blackmagic_raw_is_developed_with_the_project() {
+    let Some(path) = std::env::var_os("CRISPEN_BRAW_CLIP") else {
+        eprintln!("skipped: CRISPEN_BRAW_CLIP is not set");
+        return;
+    };
+    let mut s = Session::new();
+    let clip = s.import(path.as_ref(), None).unwrap();
+    let info = s.media_info(clip).unwrap();
+    // An edit list finds the clip again by reel and the camera's timecode.
+    let dir = Dir::new("raw-edl");
+    let start = info.timecode.clone().expect("cameras write timecode");
+    let first = core::edl::frames_at(&start, info.fps).unwrap();
+    let code = |n| core::edl::timecode(first + n, info.fps, start.contains(';')).unwrap();
+    let reel = std::path::Path::new(&path).file_stem().unwrap();
+    let line = format!(
+        "001  {}  V  C  {} {} 01:00:00:00 01:00:00:10\n",
+        reel.to_string_lossy(),
+        code(5),
+        code(15)
+    );
+    std::fs::write(dir.0.join("a.edl"), line).unwrap();
+    let found = s.import_edit(&dir.0.join("a.edl"), &[]).unwrap();
+    let range = s.project().clip(found.clips[0]).unwrap().range;
+    assert_eq!(range, Some([5, 14]));
+    let shot = info.raw.unwrap();
+    let small = FrameOptions::fit(320, 180);
+    let mean = |s: &mut Session| {
+        let f = s.render(clip, 0, &small).unwrap();
+        let px = s.read_rgba8(&f).unwrap();
+        px.iter().map(|v| *v as f64).sum::<f64>() / px.len() as f64
+    };
+    let before = mean(&mut s);
+    let darker = RawSettings {
+        exposure: Some(shot.exposure - 2.0),
+        ..Default::default()
+    };
+    s.set_raw(clip, darker, None).unwrap();
+    assert!(mean(&mut s) < before - 5.0);
+    let wrong = RawSettings {
+        iso: Some(7),
+        ..Default::default()
+    };
+    assert!(s.set_raw(clip, wrong, None).is_err());
+    assert_eq!(s.project().clip(clip).unwrap().raw, darker);
+    assert!(s.undo());
+    assert_eq!(mean(&mut s), before);
+}
+
+/// Where the camera points in frame `n` of a shaky shot, in pixels.
+fn shake(n: u32) -> [f32; 2] {
+    let n = n as f32;
+    [6.0 * (n * 2.1).sin(), 5.0 * (n * 1.7).cos() - 5.0]
+}
+
+fn wall(x: f32, y: f32) -> [f32; 3] {
+    let v = 0.5 + 0.2 * (x * 0.21).sin() * (y * 0.17).cos() + 0.2 * (x * 0.07 + y * 0.11).sin();
+    [v, 0.8 * v, 0.5]
+}
+
+#[test]
+fn a_shaky_clip_is_analyzed_and_steadied() {
+    let d = Dir::new("shaky");
+    let files = d.sequence(12, |n, x, y| {
+        let [dx, dy] = shake(n);
+        wall(x as f32 + dx, y as f32 + dy)
+    });
+    let mut s = Session::new();
+    let clip = s.import(&files, None).unwrap();
+    // What moves between the first frame and another, away from the edges.
+    let moving = |s: &mut Session, frame: u32| {
+        let (a, b) = (render(s, clip, 0), render(s, clip, frame));
+        let middle = |i: &Image| -> Vec<f32> {
+            (30..150)
+                .flat_map(|y| (30..290).map(move |x| (x, y)))
+                .map(|(x, y)| i.at(x, y)[0])
+                .collect()
+        };
+        let pairs = middle(&a).into_iter().zip(middle(&b));
+        pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    };
+    assert!(moving(&mut s, 3) > 0.1);
+
+    // It can stop on the way and go on later, as one undo step.
+    let some = s.analyze_movement(clip, Duration::ZERO, Some("a")).unwrap();
+    assert_eq!((some.frames, some.of), (2, 12));
+    let all = s
+        .analyze_movement(clip, Duration::from_secs(60), Some("a"))
+        .unwrap();
+    assert!(all.is_complete());
+    s.edit(None, |p| {
+        p.clip_mut(clip)?.stabilizer.mode = Steadiness::Lock;
+        Ok(())
+    })
+    .unwrap();
+    for frame in 1..12 {
+        let left = moving(&mut s, frame);
+        assert!(left < 0.03, "frame {frame} still moves by {left}");
+    }
+    // Filling the frame leaves no black edge anywhere.
+    for frame in 0..12 {
+        let i = render(&mut s, clip, frame);
+        let dark = |x, y| i.at(x, y)[2] < 0.4;
+        assert!(
+            ![(0, 0), (319, 0), (0, 179), (319, 179)]
+                .map(|(x, y)| dark(x, y))
+                .contains(&true)
+        );
+    }
+    s.undo();
+    s.undo();
+    assert_eq!(s.analyzed(clip).unwrap().frames, 0);
+}
+
+#[test]
+fn a_matte_file_is_checked_and_used() {
+    let d = Dir::new("matte");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(1, |_, _, _| [0.4; 3]), None).unwrap();
+    let t = Target::clip(clip);
+    let half = d.0.join("half.png");
+    let px = (0..160 * 90)
+        .map(|i| [if i % 160 < 80 { 65535 } else { 0 }; 4])
+        .collect();
+    let space = ColorSpace::SRGB;
+    save(
+        &half,
+        StillFormat::Png16,
+        160,
+        90,
+        &PixelBuffer::U16(px),
+        space,
+    )
+    .unwrap();
+
+    let plain = render(&mut s, clip, 0);
+    let before = s.revision();
+    let gone = json!({"matte": {"path": d.0.join("gone.png")}});
+    assert!(s.set_params(t, 1, &gone, None).is_err());
+    assert_eq!(s.revision(), before);
+    let patch = json!({"matte": {"path": half}, "primaries": {"offset": {"master": 0.1}}});
+    s.set_params(t, 1, &patch, None).unwrap();
+    let out = render(&mut s, clip, 0);
+    assert!(out.at(40, 90)[0] > plain.at(40, 90)[0] + 0.05);
+    assert!((out.at(280, 90)[0] - plain.at(280, 90)[0]).abs() < 0.005);
+    assert!(s.use_matte(t, 1, &d.0.join("gone.png")).is_err());
+    s.use_matte(t, 1, &half).unwrap();
+    let (_, dropped) = s.bake_lut(clip, 0, 9, None).unwrap();
+    assert!(dropped.contains(&"external matte"), "{dropped:?}");
+}
+
+#[test]
+fn black_and_white_are_picked_from_the_picture() {
+    let d = Dir::new("levels");
+    let mut s = Session::new();
+    // Tinted dark and bright patches in a flat picture.
+    let files = d.sequence(1, |_, x, _| match x {
+        0..100 => [0.22, 0.20, 0.26],
+        220.. => [0.80, 0.72, 0.66],
+        _ => [0.5, 0.45, 0.45],
+    });
+    let clip = s.import(&files, None).unwrap();
+    let t = Target::clip(clip);
+    s.pick_level(t, 1, 0, [0.1, 0.5], Level::Black).unwrap();
+    s.pick_level(t, 1, 0, [0.9, 0.5], Level::White).unwrap();
+    let o = render(&mut s, clip, 0);
+    let (dark, bright) = (o.at(40, 90), o.at(280, 90));
+    let cast = |p: [f32; 4]| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]);
+    assert!(dark[1] < 0.08 && cast(dark) < 0.02, "{dark:?}");
+    assert!(bright[1] > 0.85 && cast(bright) < 0.02, "{bright:?}");
+    // Black cannot be made white.
+    assert!(s.pick_level(t, 1, 0, [2.0, 0.5], Level::White).is_err());
+}
+
+#[test]
+fn an_edit_list_becomes_trimmed_clips() {
+    let dir = Dir::new("edl");
+    // Two takes of one name, told apart by their frame numbers.
+    for (take, from) in [("a", 1000), ("b", 5000)] {
+        let folder = dir.0.join(take);
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 0..48 {
+            let px = PixelBuffer::U8(vec![[n as u8 * 5, 60, 90, 255]; 64 * 36]);
+            let file = folder.join(format!("shot.{:04}.png", from + n));
+            save(&file, StillFormat::Png8, 64, 36, &px, ColorSpace::SRGB).unwrap();
+        }
+    }
+    let list = dir.0.join("edit.edl");
+    // Frame 5012 at 24 fps is 00:03:28:20.
+    let text = "TITLE: Test\n\
+        001  AX  V  C  00:03:28:20 00:03:29:08 01:00:00:00 01:00:00:12\n\
+        * FROM CLIP NAME: shot.[5000-5047].png\n\
+        * ASC_SOP (1.2 1 1)(0 0 0)(1 1 1)\n* ASC_SAT 0.5\n\
+        002  AX  V  C  00:00:41:16 00:00:41:20 01:00:00:12 01:00:00:16\n\
+        * FROM CLIP NAME: shot.[1000-1047].png\n\
+        003  AX  V  C  00:00:10:00 00:00:11:00 01:00:00:16 01:00:01:16\n\
+        * FROM CLIP NAME: shot.[1000-1047].png\n\
+        004  AX  V  C  00:00:10:00 00:00:11:00 01:00:01:16 01:00:02:16\n\
+        * FROM CLIP NAME: elsewhere.mov\n";
+    std::fs::write(&list, text).unwrap();
+    let mut s = Session::new();
+    let done = s.import_edit(&list, std::slice::from_ref(&dir.0)).unwrap();
+    assert_eq!(done.clips.len(), 2, "{done:?}");
+    assert_eq!(done.missing.len(), 2);
+    assert!(done.missing[0].contains("outside the file"), "{done:?}");
+    assert!(done.missing[1].contains("elsewhere.mov"), "{done:?}");
+    let clip = s.project().clip(done.clips[0]).unwrap().clone();
+    assert!(clip.path.starts_with(dir.0.join("b")));
+    assert_eq!(clip.range, Some([12, 23]));
+    let c = clip.grade().graph.corrector(clip.grade().graph.output);
+    assert_eq!(c.unwrap().primaries.saturation, 0.5);
+    let second = s.project().clip(done.clips[1]).unwrap();
+    assert_eq!(second.range, Some([0, 3]));
+
+    // An export covers what the edit uses.
+    let request = ExportRequest {
+        clip: done.clips[0],
+        followed_by: Vec::new(),
+        path: dir.0.join("out.####.png"),
+        format: ExportFormat::Still(StillFormat::Png8),
+        range: None,
+        output: None,
+        fit: None,
+        eyes: Eyes::default(),
+        overwrite: false,
+    };
+    let job = s.start_export(request).unwrap();
+    while job.status().state == JobState::Running {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        (job.status().state, job.status().total),
+        (JobState::Done, 12)
+    );
+    assert!(dir.0.join("out.0012.png").exists() && dir.0.join("out.0023.png").exists());
+
+    // The whole edit in one file, with a shot of another shape in black bars.
+    let tall = dir.0.join("tall.png");
+    let px = PixelBuffer::U8(vec![[200, 200, 200, 255]; 36 * 72]);
+    save(&tall, StillFormat::Png8, 36, 72, &px, ColorSpace::SRGB).unwrap();
+    let last = s.import(&tall, None).unwrap();
+    s.edit_node(Target::clip(last), 1, None, |c| {
+        c.primaries.offset.master = 0.1
+    })
+    .unwrap();
+    let whole = ExportRequest {
+        clip: done.clips[0],
+        followed_by: vec![done.clips[1], last],
+        path: dir.0.join("whole.####.png"),
+        format: ExportFormat::Still(StillFormat::Png8),
+        range: None,
+        output: None,
+        fit: None,
+        eyes: Eyes::default(),
+        overwrite: false,
+    };
+    let trimmed = ExportRequest {
+        range: Some([0, 1]),
+        ..whole.clone()
+    };
+    assert!(s.start_export(trimmed).is_err());
+    let job = s.start_export(whole).unwrap();
+    while job.status().state == JobState::Running {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        (job.status().state, job.status().total),
+        (JobState::Done, 17)
+    );
+    let picture = |n: u32| {
+        let file = dir.0.join(format!("whole.{n:04}.png"));
+        Media::open(&file).unwrap().read(0).unwrap().to_image()
+    };
+    let red = |n: u32| (picture(n).at(30, 15)[0] * 255.0 / 5.0).round();
+    assert_eq!([red(12), red(15)], [0.0, 3.0], "the second shot, untouched");
+    let end = picture(16);
+    assert_eq!([end.width, end.height], [64, 36]);
+    assert!(end.at(32, 18)[1] > 0.7);
+    assert_eq!(end.at(4, 18)[1], 0.0);
+
+    s.undo();
+    s.undo();
+    s.undo();
+    assert!(s.project().clips.is_empty(), "one step");
+    let e = s.import_edit(&list, &[]).unwrap_err().to_string();
+    assert!(e.contains("none of the 4 shots"), "{e}");
+}
+
+#[test]
+fn grades_follow_shots_into_another_project() {
+    let dir = Dir::new("trace");
+    let a = dir.sequence(6, gradient);
+    let other = dir.0.join("other.png");
+    let grey = PixelBuffer::U8(vec![[99; 4]; 64 * 36]);
+    save(&other, StillFormat::Png8, 64, 36, &grey, ColorSpace::SRGB).unwrap();
+    let table = |k: f32| Lut::from_fn_3d("look", 5, move |c| c.map(|v| v * k));
+
+    let mut old = Session::new();
+    old.import(&other, None).unwrap();
+    let from = old.import(&a, None).unwrap();
+    old.add_lut("look", table(0.5)).unwrap();
+    old.set_group(from, Some("day")).unwrap();
+    old.edit_node(Target::clip(from), 1, None, |c| {
+        c.primaries.gain.master = 1.2;
+        c.lut = Some(LutRef {
+            name: "look".into(),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let want = render(&mut old, from, 2);
+    let file = dir.0.join("old.crispen");
+    old.save(&file).unwrap();
+
+    // The new project has another table of that name and another order.
+    let mut new = Session::new();
+    new.add_lut("look", table(0.9)).unwrap();
+    let to = new.import(&a, None).unwrap();
+    let loner = dir.0.join("loner.png");
+    std::fs::copy(&other, &loner).unwrap();
+    let loner = new.import(&loner, None).unwrap();
+    let traced = new.color_trace(&file, &[]).unwrap();
+    assert_eq!(traced.matched, [(to, "src.####.png".to_owned())]);
+    assert_eq!(traced.unmatched, [loner]);
+    assert_eq!(difference(&want, &render(&mut new, to, 2)), 0.0);
+    assert!(new.project().groups.contains_key("day"));
+    let names: Vec<_> = new.luts().names().map(str::to_owned).collect();
+    assert_eq!(names, ["look", "look 2"]);
+    assert_eq!(new.luts().get("look"), Some(&table(0.9)));
+    // Tracing again finds the table it already brought.
+    new.color_trace(&file, &[to]).unwrap();
+    assert_eq!(new.luts().names().count(), 2);
+}
+
+#[test]
+fn shared_nodes_change_together() {
+    let dir = Dir::new("shared");
+    let a = dir.sequence(2, gradient);
+    let mut s = Session::new();
+    let [x, y, z] = [(); 3].map(|()| s.import(&a, None).unwrap());
+    let gain = |s: &Session, c, n| {
+        let g = &s.project().clip(c).unwrap().grade().graph;
+        g.corrector(n).unwrap().primaries.gain.master
+    };
+    let set = |s: &mut Session, c, n, v| {
+        s.edit_node(Target::clip(c), n, None, |c| c.primaries.gain.master = v)
+            .unwrap();
+    };
+    set(&mut s, x, 1, 1.5);
+    s.share_node(Target::clip(x), 1, Some("camera A")).unwrap();
+    // Joining takes over the settings, whatever the node had before.
+    set(&mut s, y, 1, 0.7);
+    s.share_node(Target::clip(y), 1, Some("camera A")).unwrap();
+    assert_eq!(
+        [gain(&s, x, 1), gain(&s, y, 1), gain(&s, z, 1)],
+        [1.5, 1.5, 1.0]
+    );
+    // The object chosen in one shot is no business of the other.
+    s.edit_node(Target::clip(y), 1, None, |c| {
+        c.primaries.gain.master = 2.0;
+        c.object.mask = "object-1".into();
+    })
+    .unwrap();
+    assert_eq!(gain(&s, x, 1), 2.0);
+    let own = s.project().clip(x).unwrap().grade().graph.clone();
+    assert!(own.corrector(1).unwrap().object.mask.is_empty());
+    assert_eq!(s.shared_nodes(), ["camera A"]);
+    s.undo();
+    assert_eq!([gain(&s, x, 1), gain(&s, y, 1)], [1.5, 1.5], "one step");
+    s.share_node(Target::clip(y), 1, None).unwrap();
+    set(&mut s, x, 1, 3.0);
+    assert_eq!([gain(&s, x, 1), gain(&s, y, 1)], [3.0, 1.5]);
+
+    // A tree behind another one renders like both in turn.
+    let look = s.project().clip(x).unwrap().grade().clone();
+    s.set_keyframe(
+        Target::clip(x),
+        1,
+        "primaries.gain.r",
+        0,
+        Some(0.5),
+        Interpolation::Hold,
+    )
+    .unwrap();
+    let keyed = s.project().clip(x).unwrap().grade().clone();
+    s.append_grade(Target::clip(z), &keyed).unwrap();
+    let g = s.project().clip(z).unwrap().grade();
+    assert_eq!((g.graph.nodes.len(), g.graph.output), (2, 2));
+    assert_eq!((g.animation[0].node, gain(&s, z, 2)), (2, 3.0));
+    let (alone, behind) = (render(&mut s, x, 1), render(&mut s, z, 1));
+    assert_eq!(difference(&alone, &behind), 0.0);
+    // It is still shared there, so that editing it reaches the first clip.
+    set(&mut s, z, 2, 1.1);
+    assert_eq!(gain(&s, x, 1), 1.1);
+    assert_eq!(look.graph.nodes[0].shared.as_deref(), Some("camera A"));
+}
+
+/// A film whose frame number is its brightness, with a steady tone.
+fn film(path: &std::path::Path, frames: u32, tone: u32) {
+    let picture = format!(
+        "color=black:s=64x36:r=24:d={},geq=lum='16+N*4':cb=128:cr=128",
+        frames as f64 / 24.0
+    );
+    let sound = format!("sine=frequency={tone}:sample_rate=48000");
+    let done = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &picture])
+        .args(["-f", "lavfi", "-i", &sound, "-shortest"])
+        .args(["-c:v", "prores_ks", "-c:a", "pcm_s16le"])
+        .arg(path)
+        .status();
+    assert!(done.unwrap().success());
+}
+
+#[test]
+fn an_aaf_edit_finds_its_media_by_name() {
+    let dir = Dir::new("aaf");
+    for name in ["one", "two"] {
+        for n in 0..300 {
+            let px = PixelBuffer::U8(vec![[90, 60, 90, 255]; 4]);
+            let file = dir.0.join(format!("{name}.{n:04}.png"));
+            save(&file, StillFormat::Png8, 2, 2, &px, ColorSpace::SRGB).unwrap();
+        }
+    }
+    let packed = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../crispen-core/tests/data/cut.aaf.gz"
+    );
+    let bytes = std::process::Command::new("gzip")
+        .args(["-dc", packed])
+        .output()
+        .unwrap()
+        .stdout;
+    let list = dir.0.join("cut.aaf");
+    std::fs::write(&list, bytes).unwrap();
+    let mut s = Session::new();
+    let done = s.import_edit(&list, std::slice::from_ref(&dir.0)).unwrap();
+    assert_eq!((done.clips.len(), done.missing.len()), (6, 0), "{done:?}");
+    let clips = &s.project().clips;
+    assert_eq!(clips[3].range, Some([100, 159]));
+    assert_eq!(clips[3].placement.dissolve, 20);
+    assert_eq!(
+        (clips[4].placement.speed, clips[4].placement.gap),
+        (2.0, 10)
+    );
+    assert_eq!(clips[5].range, Some([200, 219]));
+    assert_eq!(clips[5].placement.speed, -1.0);
+}
+
+/// How loud a file is at a pitch, from `from` for `length` seconds.
+fn loudness(path: &std::path::Path, tone: u32, from: f64, length: f64) -> f32 {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", &from.to_string()])
+        .arg("-i")
+        .arg(path)
+        .args(["-t", &length.to_string(), "-map", "0:a:0", "-ac", "1"])
+        .args(["-ar", "48000", "-f", "f32le", "pipe:1"])
+        .output()
+        .unwrap();
+    let samples = out.stdout.chunks_exact(4);
+    let n = samples.len() as f32;
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, b) in samples.enumerate() {
+        let v = f32::from_le_bytes(b.try_into().unwrap());
+        let a = i as f32 * tone as f32 / 48_000.0 * std::f32::consts::TAU;
+        re += v * a.cos();
+        im += v * a.sin();
+    }
+    re.hypot(im) * 2.0 / n
+}
+
+#[test]
+fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
+    if !crispen::io::ffmpeg_available() {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    }
+    let dir = Dir::new("xml");
+    let [a, b] = ["a one.mov", "b.mov"].map(|n| dir.0.join(n));
+    film(&a, 48, 440);
+    film(&b, 48, 1000);
+    let address = |p: &std::path::Path| p.display().to_string().replace(' ', "%20");
+    // a for a second; b dissolves in over 6 frames around the cut; a gap of 4;
+    // a again, twice as fast and backwards.
+    let list = dir.0.join("cut.fcpxml");
+    let text = format!(
+        r#"<fcpxml version="1.10"><resources><format id="f" frameDuration="1/24s"/>
+        <asset id="a" name="a" start="0s" hasVideo="1" src="file://{}"/>
+        <asset id="b" name="b" start="0s" hasVideo="1" src="file://{}"/></resources>
+        <project><sequence format="f"><spine>
+        <asset-clip ref="a" offset="0s" start="0s" duration="1s"/>
+        <transition name="Cross Dissolve" offset="21/24s" duration="6/24s"/>
+        <asset-clip ref="b" offset="1s" start="12/24s" duration="1s"/>
+        <gap offset="2s" duration="4/24s"/>
+        <asset-clip ref="a" offset="52/24s" start="0s" duration="12/24s"><timeMap>
+        <timept time="0s" value="2s"/><timept time="1s" value="0s"/></timeMap></asset-clip>
+        </spine></sequence></project></fcpxml>"#,
+        address(&a),
+        address(&b)
+    );
+    std::fs::write(&list, text).unwrap();
+    let mut s = Session::new();
+    // The files are found where the edit says they are.
+    let done = s.import_edit(&list, &[]).unwrap();
+    assert_eq!((done.clips.len(), done.notes.len()), (3, 0), "{done:?}");
+    let place = |s: &Session, i: usize| {
+        let c = s.project().clip(done.clips[i]).unwrap();
+        let p = c.placement;
+        (c.range.unwrap(), p.speed, p.gap, p.dissolve)
+    };
+    assert_eq!(place(&s, 0), ([0, 20], 1.0, 0, 0));
+    assert_eq!(place(&s, 1), ([9, 35], 1.0, 0, 6));
+    assert_eq!(place(&s, 2), ([24, 47], -2.0, 4, 0));
+    assert_eq!(s.project().frame_rate, Some(24.0));
+
+    // Written the way it was read, so that values come back as they were.
+    s.edit(None, |p| {
+        p.color.output.space = p.clips[0].source_space;
+        Ok(())
+    })
+    .unwrap();
+    let out = dir.0.join("all.mov");
+    let job = s
+        .start_export(ExportRequest {
+            clip: done.clips[0],
+            followed_by: done.clips[1..].to_vec(),
+            path: out.clone(),
+            format: ExportFormat::Video(VideoFormat::ProRes422Hq),
+            range: None,
+            output: None,
+            fit: None,
+            eyes: Eyes::default(),
+            overwrite: false,
+        })
+        .unwrap();
+    while job.status().state == JobState::Running {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        (job.status().state, job.status().total),
+        (JobState::Done, 64)
+    );
+    let mut film = Media::open(&out).unwrap();
+    let mut value = |n: u32| {
+        let v = film.read(n).unwrap().to_image().at(32, 18)[1];
+        // Back to the number of the frame it came from.
+        v * 219.0 / 4.0
+    };
+    let near = |v: f32, want: f32| assert!((v - want).abs() < 0.6, "{v} is not {want}");
+    near(value(10), 10.0);
+    // Three of the six frames in: 4/7 of b's frame 12, 3/7 of a's frame 24.
+    near(value(24), 12.0 * 4.0 / 7.0 + 24.0 * 3.0 / 7.0);
+    near(value(30), 18.0);
+    near(value(49), 0.0);
+    near(value(52), 47.0);
+    near(value(57), 37.0);
+    let loud = |tone, from: f64, length: f64| loudness(&out, tone, from / 24.0, length / 24.0);
+    let full = loud(440, 4.0, 12.0);
+    assert!(full > 0.05, "{full}");
+    assert!((loud(1000, 30.0, 12.0) / full - 1.0).abs() < 0.05);
+    assert!(loud(1000, 4.0, 12.0) < full * 0.02 && loud(440, 30.0, 12.0) < full * 0.02);
+    // Both are heard halfway through the dissolve, and nothing later on.
+    assert!(loud(440, 23.0, 2.0) > full * 0.3 && loud(1000, 23.0, 2.0) > full * 0.3);
+    assert!(loud(440, 52.0, 10.0) < full * 0.02);
+    let left = std::fs::read_dir(&dir.0).unwrap().flatten();
+    assert!(
+        !left
+            .into_iter()
+            .any(|e| e.path().to_string_lossy().contains(".sound"))
+    );
+}

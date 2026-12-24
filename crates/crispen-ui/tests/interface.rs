@@ -1,0 +1,1019 @@
+//! Drives the real interface with synthetic input, without a window. Set
+//! `CRISPEN_SHOTS` to a directory to keep a picture of every step.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use crispen::core::color::{ColorSpace, Transfer};
+use crispen::core::grade::Corrector;
+use crispen::gpu::{Context, wgpu};
+use crispen::io::{PixelBuffer, StillFormat, save};
+use crispen::{Engine, Session, Target};
+use crispen_rpc::{Shared, lock};
+use crispen_ui::Shell;
+use crispen_ui::app::Ask;
+use crispen_ui::ui::{Input, Key, Mods};
+
+const SIZE: [u32; 2] = [1680, 980];
+
+struct Desk {
+    shell: Shell,
+    ctx: Context,
+    target: wgpu::Texture,
+    input: Input,
+    session: Shared,
+    dir: PathBuf,
+}
+
+/// A scene with a sky, ground, a lit sphere, chips and a grey scale, in linear
+/// light with highlights far above white.
+fn scene(shift: f32) -> (u32, u32, Vec<[f32; 4]>) {
+    let (w, h) = (960u32, 540u32);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0))
+    };
+    let mut px = Vec::new();
+    for j in 0..h {
+        for i in 0..w {
+            let (x, y) = (i as f32 / h as f32, j as f32 / h as f32);
+            let mut c = mix([0.10, 0.22, 0.55], [0.9, 0.62, 0.38], y / 0.6);
+            let sun = (-((x - 1.35 - shift).powi(2) + (y - 0.36).powi(2)) * 90.0).exp();
+            c = [c[0] + 14.0 * sun, c[1] + 9.0 * sun, c[2] + 4.0 * sun];
+            if y > 0.6 {
+                let ripple = 0.5 + 0.5 * ((x * 60.0).sin() * (y * 90.0).sin());
+                c = mix([0.05, 0.09, 0.03], [0.16, 0.2, 0.06], ripple * (1.3 - y));
+            }
+            let (dx, dy) = ((x - 0.55 - shift) / 0.2, (y - 0.52) / 0.2);
+            let d = dx * dx + dy * dy;
+            if d < 1.0 {
+                let n = (1.0 - d).sqrt();
+                let light = (dx * 0.55 - dy * 0.5 + n * 0.67).max(0.0);
+                let skin = [0.42, 0.21, 0.13];
+                c = [0, 1, 2].map(|k| skin[k] * (0.06 + 1.5 * light) + 1.8 * light.powi(40));
+            }
+            if (0.84..0.95).contains(&y) {
+                let k = (x / 1.7778 * 16.0) as usize;
+                c = if k < 8 {
+                    [
+                        [0.30, 0.03, 0.03],
+                        [0.03, 0.18, 0.04],
+                        [0.03, 0.05, 0.33],
+                        [0.45, 0.35, 0.03],
+                        [0.30, 0.05, 0.25],
+                        [0.03, 0.25, 0.33],
+                        [0.42, 0.21, 0.13],
+                        [0.14, 0.08, 0.05],
+                    ][k]
+                } else {
+                    [0.18 * 2f32.powi(k as i32 - 13); 3]
+                };
+            }
+            px.push([c[0], c[1], c[2], 1.0]);
+        }
+    }
+    (w, h, px)
+}
+
+fn screen(ctx: &Context, format: wgpu::TextureFormat) -> wgpu::Texture {
+    ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: SIZE[0],
+            height: SIZE[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+impl Desk {
+    fn new(name: &str) -> Option<Self> {
+        let ctx = match Context::headless() {
+            Ok(c) => c,
+            Err(e) if std::env::var_os("CRISPEN_REQUIRE_GPU").is_some() => panic!("{e}"),
+            Err(_) => return None,
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = screen(&ctx, format);
+        let dir = std::env::temp_dir().join(format!("crispen-ui-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::on_gpu(&ctx);
+        #[cfg(feature = "ofx")]
+        let engine = {
+            let registry = crispen::openfx::Registry::with_paths(vec![dir.clone()]);
+            engine.with_plugins(Arc::new(registry))
+        };
+        let session: Shared = Arc::new(Mutex::new(Session::with_engine(engine)));
+        let shell = Shell::new(&ctx, format, session.clone());
+        Some(Self {
+            shell,
+            ctx,
+            target,
+            input: Input::default(),
+            session,
+            dir,
+        })
+    }
+
+    fn frame(&mut self) {
+        self.input.time += 1.0 / 60.0;
+        let view = self.target.create_view(&Default::default());
+        self.shell.frame(&self.input, &view, SIZE, 1.0);
+        (self.input.pressed, self.input.released, self.input.wheel) = ([false; 3], [false; 3], 0.0);
+        self.input.keys.clear();
+        self.input.text.clear();
+    }
+    fn settle(&mut self) {
+        (0..24).for_each(|_| self.frame());
+    }
+    fn button(&mut self, b: usize, down: bool) {
+        self.input.down[b] = down;
+        (if down {
+            &mut self.input.pressed
+        } else {
+            &mut self.input.released
+        })[b] = true;
+        self.frame();
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        self.input.time += 1.0;
+        self.input.mouse = [x, y];
+        self.frame();
+        self.button(0, true);
+        self.button(0, false);
+        self.frame();
+        self.frame();
+    }
+    fn drag(&mut self, from: [f32; 2], to: [f32; 2]) {
+        self.input.time += 1.0;
+        self.input.mouse = from;
+        self.frame();
+        self.button(0, true);
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.input.mouse = [0, 1].map(|k| from[k] + (to[k] - from[k]) * t);
+            self.frame();
+        }
+        self.button(0, false);
+        self.frame();
+    }
+    fn key(&mut self, k: Key, mods: Mods) {
+        // The modifiers are already released again when the frame is drawn.
+        self.input.keys.push((k, mods));
+        self.frame();
+        self.frame();
+    }
+    fn import(&mut self, files: &[PathBuf]) {
+        let s = self.session.clone();
+        self.shell
+            .app
+            .use_files(&mut lock(&s), Ask::Import, files)
+            .unwrap();
+        self.settle();
+    }
+    fn grade(&self) -> Corrector {
+        let app = &self.shell.app;
+        let s = lock(&self.session);
+        let t = Target {
+            clip: app.clip.unwrap(),
+            scope: app.scope,
+        };
+        s.project()
+            .grade(t)
+            .unwrap()
+            .graph
+            .corrector(app.node)
+            .unwrap()
+            .clone()
+    }
+    /// The target's contents, `texel` bytes a pixel.
+    fn bytes(&self, texel: u32) -> Vec<u8> {
+        let row = (SIZE[0] * texel).next_multiple_of(256);
+        let d = &self.ctx.device;
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * SIZE[1]) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut e = d.create_command_encoder(&Default::default());
+        e.copy_texture_to_buffer(
+            self.target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            self.target.size(),
+        );
+        self.ctx.queue.submit([e.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range();
+        data.chunks(row as usize)
+            .flat_map(|r| r[..(SIZE[0] * texel) as usize].to_vec())
+            .collect()
+    }
+    fn pixels(&self) -> Vec<[u8; 4]> {
+        self.bytes(4).as_chunks::<4>().0.to_vec()
+    }
+    fn shot(&mut self, name: &str) {
+        let Some(dir) = std::env::var_os("CRISPEN_SHOTS").map(PathBuf::from) else {
+            return;
+        };
+        self.settle();
+        let px = PixelBuffer::U8(self.pixels());
+        save(
+            &dir.join(format!("{name}.png")),
+            StillFormat::Png8,
+            SIZE[0],
+            SIZE[1],
+            &px,
+            ColorSpace::SRGB,
+        )
+        .unwrap();
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn exr(dir: &std::path::Path, name: &str, shift: f32) -> PathBuf {
+    let path = dir.join(name);
+    let (w, h, px) = scene(shift);
+    let acescg: ColorSpace = "acescg".parse().unwrap();
+    save(
+        &path,
+        StillFormat::Exr16,
+        w,
+        h,
+        &PixelBuffer::F32(px),
+        acescg,
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn every_panel_draws_and_edits_reach_the_project() {
+    let Some(mut d) = Desk::new("panels") else {
+        return;
+    };
+    d.frame();
+    d.shot("00-empty");
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    let b = exr(&d.dir, "wide.exr", 0.12);
+    d.import(&[a, b]);
+    d.shell.app.select_clip(1);
+    d.settle();
+    d.shot("01-wheels");
+    for (i, name) in ["wheels", "bars", "log", "hdr", "mixer", "slice"]
+        .iter()
+        .enumerate()
+    {
+        d.shell.app.primary = i;
+        d.shell.app.secondary = i;
+        d.shell.app.left_tab = i.min(3);
+        d.shot(&format!("02-{i}-{name}"));
+    }
+    for i in 6..11 {
+        d.shell.app.primary = 0;
+        d.shell.app.secondary = i;
+        d.shot(&format!("03-{i}"));
+    }
+    d.shell.app.secondary = 9;
+    for i in 0..4 {
+        d.shell.app.framing = i;
+        d.shot(&format!("04-{i}-sizing"));
+    }
+    d.shell.app.lightbox = true;
+    d.shot("04-lightbox");
+    // The second picture of the first row.
+    d.settle();
+    d.click(340.0, 120.0);
+    assert_eq!(d.shell.app.clip, Some(2));
+    d.key(Key::Escape, Mods::default());
+    assert!(!d.shell.app.lightbox);
+    d.shell.app.select_clip(1);
+    d.settle();
+    let right = d.dir.join("wide.exr");
+    let eye = crispen::Stereo {
+        right,
+        ..Default::default()
+    };
+    lock(&d.session).set_stereo(1, Some(eye), None).unwrap();
+    d.shell.app.framing = 4;
+    d.shot("04-stereo");
+    lock(&d.session).undo();
+    // "All clips in one file" shows how the clip sits in the edit.
+    d.shell.app.left_tab = 3;
+    d.click(17.0, 219.0);
+    d.shot("04-joined");
+    d.drag([200.0, 289.0], [240.0, 289.0]);
+    let speed = lock(&d.session).project().clips[0].placement.speed;
+    assert!(speed != 1.0, "the speed was dragged");
+    d.shell.app.primary = 1;
+    d.shell.app.secondary = 2;
+    d.shell.app.warp_grid = 1;
+    d.shot("05-chroma-luma");
+    d.shell.app.secondary = 8;
+    d.shot("05-key");
+    d.shell.app.primary = 3;
+    d.shell.app.hdr_added = true;
+    d.click(50.0, 701.0);
+    d.frame();
+    d.click(140.0, 701.0);
+    d.frame();
+    d.click(30.0, 701.0);
+    d.frame();
+    let zones = d.grade().hdr.extra;
+    assert_eq!(
+        zones.iter().map(|z| z.above).collect::<Vec<_>>(),
+        [false, true]
+    );
+    d.shot("05-added-zones");
+    d.key(Key::Char('z'), ctrl());
+    d.key(Key::Char('z'), ctrl());
+    d.key(Key::Char('z'), ctrl());
+    assert_eq!(
+        d.grade(),
+        Corrector::default(),
+        "looking around must not change the grade"
+    );
+}
+
+#[test]
+fn a_trimmed_clip_plays_only_what_it_uses() {
+    let Some(mut d) = Desk::new("trim") else {
+        return;
+    };
+    let files: Vec<_> = (0..20)
+        .map(|n| exr(&d.dir, &format!("run.{n:04}.exr"), n as f32 * 0.01))
+        .collect();
+    d.import(&files);
+    d.settle();
+    let range = |d: &Desk| lock(&d.session).project().clips[0].range;
+    d.shell.app.frame = 5;
+    d.key(Key::Char('i'), Mods::default());
+    d.shell.app.frame = 12;
+    d.key(Key::Char('o'), Mods::default());
+    d.frame();
+    assert_eq!(range(&d), Some([5, 12]));
+    d.key(Key::Home, Mods::default());
+    assert_eq!(d.shell.app.frame, 5);
+    d.key(Key::Left, Mods::default());
+    assert_eq!(d.shell.app.frame, 5);
+    d.key(Key::End, Mods::default());
+    d.key(Key::Right, Mods::default());
+    assert_eq!(d.shell.app.frame, 12);
+    d.shot("06-trimmed");
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    d.key(Key::Char('x'), alt);
+    d.frame();
+    assert_eq!(range(&d), None);
+}
+
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
+#[test]
+fn nodes_are_copied_and_shared() {
+    let Some(mut d) = Desk::new("share") else {
+        return;
+    };
+    let (a, b) = (exr(&d.dir, "a.exr", 0.0), exr(&d.dir, "b.exr", 0.1));
+    d.import(&[a, b]);
+    d.shell.app.select_clip(1);
+    d.settle();
+    // One printer point up on red, then to the other clip through the clipboard.
+    d.shell.app.primary = 1;
+    d.settle();
+    d.shot("07-printer-points");
+    let gain = |c: &mut Corrector| c.primaries.gain.master = 1.3;
+    let first = Target::clip(1);
+    lock(&d.session).edit_node(first, 1, None, gain).unwrap();
+    d.key(Key::Char('c'), ctrl());
+    d.frame();
+    d.shell.app.select_clip(2);
+    d.key(Key::Char('v'), ctrl());
+    d.frame();
+    d.settle();
+    assert_eq!(d.grade().primaries.gain.master, 1.3);
+    for clip in [1, 2] {
+        lock(&d.session)
+            .share_node(Target::clip(clip), 1, Some("Look"))
+            .unwrap();
+    }
+    d.settle();
+    d.shot("08-shared");
+    // A chroma and luma point dragged in one clip shows up in the other.
+    d.shell.app.secondary = 2;
+    d.shell.app.warp_grid = 1;
+    d.settle();
+    d.drag([847.0, 814.0], [860.0, 800.0]);
+    let points = d.grade().warper.chroma_luma[0].points.clone();
+    assert_eq!(points.len(), 1, "{points:?}");
+    let s = lock(&d.session);
+    let other = s
+        .project()
+        .grade(first)
+        .unwrap()
+        .graph
+        .corrector(1)
+        .unwrap();
+    assert_eq!(other.warper.chroma_luma[0].points, points);
+}
+
+#[test]
+fn a_key_dragged_to_the_alpha_port_makes_the_picture_transparent() {
+    let Some(mut d) = Desk::new("alpha") else {
+        return;
+    };
+    let a = exr(&d.dir, "a.exr", 0.0);
+    d.import(&[a]);
+    let t = Target::clip(1);
+    let window = |c: &mut Corrector| c.windows.push(crispen::core::grade::Window::default());
+    lock(&d.session).edit_node(t, 1, None, window).unwrap();
+    d.settle();
+    let alpha = |d: &Desk| lock(&d.session).project().grade(t).unwrap().graph.alpha;
+    d.drag([1515.0, 317.0], [1665.0, 317.0]);
+    d.shot("09-alpha");
+    assert_eq!(alpha(&d), Some(1));
+    d.click(1665.0, 317.0);
+    assert_eq!(alpha(&d), None);
+}
+
+/// Picture position in the viewer at this window size, from fractions.
+fn at(x: f32, y: f32) -> [f32; 2] {
+    [365.0 + x * 754.0, 71.0 + y * 424.0]
+}
+
+#[test]
+fn grading_with_the_mouse() {
+    let Some(mut d) = Desk::new("mouse") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    let undo_depth = |d: &Desk| lock(&d.session).revision();
+
+    // A drag on the gain wheel toward red is one undo step.
+    d.drag([404.0, 811.0], [440.0, 811.0]);
+    let g = d.grade().primaries.gain;
+    assert!(g.r > 1.05 && g.g < 1.0 && g.b < 1.0, "{g:?}");
+    assert!(
+        (g.r + g.g + g.b - 3.0).abs() < 1e-3,
+        "balance keeps the mean: {g:?}"
+    );
+    d.key(
+        Key::Char('z'),
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(d.grade(), Corrector::default());
+    d.key(
+        Key::Char('z'),
+        Mods {
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(d.grade().primaries.gain, g);
+
+    // Type an exact contrast; keys must not reach shortcuts meanwhile.
+    d.click(355.0, 700.0);
+    d.input.text.push_str("1.25");
+    d.frame();
+    d.input.keys.push((Key::Enter, Mods::default()));
+    d.frame();
+    d.frame();
+    assert_eq!(d.grade().primaries.contrast, 1.25);
+
+    // Shape the master curve with two points, then remove one.
+    d.drag([760.0, 890.0], [760.0, 915.0]);
+    d.drag([950.0, 740.0], [950.0, 715.0]);
+    let points = d.grade().curves.master.points;
+    assert_eq!(points.len(), 4, "{points:?}");
+    assert!(points[1][1] < points[1][0] && points[2][1] > points[2][0]);
+    d.shot("10-graded");
+    d.input.mouse = [950.0, 715.0];
+    d.frame();
+    d.button(1, true);
+    d.button(1, false);
+    assert_eq!(d.grade().curves.master.points.len(), 3);
+
+    // Key the green ground and look at its matte.
+    d.key(
+        Key::Char('s'),
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    );
+    d.frame();
+    let second = d.shell.app.node;
+    assert_eq!(
+        lock(&d.session).project().clips[0]
+            .grade()
+            .graph
+            .nodes
+            .len(),
+        2
+    );
+    d.click(830.0, 635.0);
+    d.click(712.0, 671.0);
+    d.drag(at(0.3, 0.72), at(0.6, 0.75));
+    assert!(d.grade().qualifier.enabled);
+    d.shell.app.primary = 0;
+    d.shot("11-keyed");
+    d.click(937.0, 671.0);
+    d.shot("12-matte");
+    let px = d.pixels();
+    let value = |p: [f32; 2]| px[p[1] as usize * SIZE[0] as usize + p[0] as usize][0];
+    assert!(value(at(0.5, 0.72)) > 200 && value(at(0.5, 0.1)) < 10);
+    d.click(937.0, 671.0);
+
+    // Add a round window and move it on the picture.
+    d.click(893.0, 635.0);
+    d.click(712.0, 671.0);
+    assert_eq!(d.grade().windows.len(), 1);
+    d.drag(at(0.5, 0.5), at(0.31, 0.52));
+    let w = d.grade().windows[0].clone();
+    assert!(
+        (w.center[0] - 0.31).abs() < 0.005 && (w.center[1] - 0.52).abs() < 0.005,
+        "{w:?}"
+    );
+    d.shot("13-window");
+    // Draw a polygon; the last click closes it.
+    d.click(1049.0, 671.0);
+    for p in [[0.7, 0.2], [0.85, 0.3], [0.75, 0.55], [0.7, 0.2]] {
+        let q = at(p[0], p[1]);
+        d.click(q[0], q[1]);
+    }
+    assert_eq!(d.grade().windows.len(), 2);
+    d.shot("14-polygon");
+
+    // Choose false color from a menu, then compare with the ungraded frame.
+    d.click(402.0, 49.0);
+    d.shot("15-menu");
+    d.click(402.0, 49.0 + 13.0 + 4.0 + 24.0 * 1.5);
+    d.shot("16-false-color");
+    d.click(402.0, 49.0);
+    d.click(402.0, 49.0 + 13.0 + 4.0 + 12.0);
+    d.click(520.0, 49.0);
+    d.click(520.0, 49.0 + 13.0 + 4.0 + 24.0 * 1.5);
+    d.click(1541.0, 635.0);
+    d.click(1541.0, 635.0);
+    d.shot("17-wipe");
+
+    // Nothing moves a revision while the interface only redraws.
+    let before = undo_depth(&d);
+    d.settle();
+    assert_eq!(undo_depth(&d), before);
+    assert_eq!(d.shell.app.node, second);
+}
+
+#[test]
+fn sequences_play_track_and_animate() {
+    let Some(mut d) = Desk::new("motion") else {
+        return;
+    };
+    let files: Vec<_> = (1..=12)
+        .map(|i| exr(&d.dir, &format!("shot.{i:04}.exr"), i as f32 * 0.008))
+        .collect();
+    d.import(&files);
+    let clips = lock(&d.session).project().clips.len();
+    assert_eq!(clips, 1, "numbered files are one clip");
+
+    // Follow the ball with a window.
+    let clip = d.shell.app.clip.unwrap();
+    {
+        let mut s = lock(&d.session);
+        let patch = serde_json::json!({"windows": [{"center": [0.314, 0.52], "size": [0.16, 0.16]}], "primaries": {"saturation": 0.4}});
+        s.set_params(Target::clip(clip), 1, &patch, None).unwrap();
+    }
+    d.shell.app.secondary = 4;
+    d.settle();
+    d.click(1084.0, 841.0);
+    (0..16).for_each(|_| d.frame());
+    d.shot("19-tracking");
+    let w = d.grade().windows[0].clone();
+    assert_eq!(d.shell.app.frame, 11);
+    let moved = w.placed(11).0[0] - w.center[0];
+    let expected = 11.0 * 0.008 / 1.7778;
+    assert!(
+        (moved - expected).abs() < 0.004,
+        "tracked {moved}, moved {expected}"
+    );
+    d.shot("20-tracked");
+
+    // Key a parameter from its context menu, move on, and change it.
+    d.key(Key::Home, Mods::default());
+    d.input.mouse = [398.0, 957.0];
+    d.frame();
+    d.button(1, true);
+    d.button(1, false);
+    d.click(440.0, 957.0 - 2.0 - 80.0 + 4.0 + 12.0);
+    d.key(Key::End, Mods::default());
+    d.drag([398.0, 957.0], [498.0, 957.0]);
+    let keys = lock(&d.session).project().clips[0]
+        .grade()
+        .animation
+        .clone();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0].path, "primaries.saturation");
+    assert_eq!(
+        keys[0].keys.iter().map(|k| k.frame).collect::<Vec<_>>(),
+        [0, 11]
+    );
+    d.shot("21-keyframes");
+
+    // Steady the clip with the button in the sizing palette.
+    (d.shell.app.secondary, d.shell.app.framing) = (9, 2);
+    d.settle();
+    d.click(734.0, 725.0);
+    (0..60).for_each(|_| d.frame());
+    d.shot("22-stabilizer");
+    let s = d.session.clone();
+    let path = lock(&s).project().clips[0].stabilizer.path.clone();
+    assert_eq!(path.len(), 12);
+
+    d.key(Key::Home, Mods::default());
+    d.key(Key::Space, Mods::default());
+    (0..12).for_each(|_| d.frame());
+    assert!(d.shell.app.frame > 2, "playing");
+}
+
+#[test]
+fn agents_and_people_share_one_project() {
+    let Some(mut d) = Desk::new("shared") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.shell.app.rpc_port = 0;
+    d.click(1590.0, 17.0);
+    d.frame();
+    let port = d
+        .shell
+        .app
+        .agent_port()
+        .expect("the button starts the server");
+    let seen = |d: &Desk| d.pixels()[300 * SIZE[0] as usize + 430];
+    let before = seen(&d);
+    let params =
+        serde_json::json!({"clip": 1, "params": {"primaries": {"offset": {"master": 0.1}}}});
+    crispen_rpc::call(port, "adjust_node", &params).unwrap();
+    d.frame();
+    assert_ne!(seen(&d), before, "an agent's edit shows up");
+    assert!((d.grade().primaries.offset.master - 0.1).abs() < 1e-6);
+    d.click(1590.0, 17.0);
+    assert!(d.shell.app.agent_port().is_none());
+}
+
+#[test]
+#[cfg(all(feature = "ofx", target_os = "linux"))]
+fn plug_ins_are_nodes_with_a_panel_of_their_own() {
+    use std::process::Command;
+    let Some(mut d) = Desk::new("plugins") else {
+        return;
+    };
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-w", "-O1"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crispen-ofx/tests/plugin.c"
+        ))
+        .arg("-o")
+        .arg(d.dir.join("test.ofx"))
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    let settings = |d: &Desk| {
+        let app = &d.shell.app;
+        let t = Target::clip(app.clip.unwrap());
+        let s = lock(&d.session);
+        let graph = &s.project().grade(t).unwrap().graph;
+        graph
+            .node(app.node)
+            .unwrap()
+            .effect()
+            .map(|e| e.params.clone())
+    };
+    // Add, then the first entry after the six kinds of corrector node.
+    d.click(1640.0, 49.0);
+    d.shot("10-add-menu");
+    d.click(1640.0, 66.0 + 24.0 * 6.5);
+    d.settle();
+    d.shot("11-effect");
+    assert_eq!(settings(&d).expect("an effect node is selected").len(), 0);
+    // Drag the first slider, `gain`; undo takes the whole drag back.
+    d.drag([147.0, 703.0], [200.0, 703.0]);
+    let gain = settings(&d).unwrap()["gain"].as_f64().unwrap();
+    assert!((1.0..4.0).contains(&gain), "{gain}");
+    d.shot("12-effect-changed");
+    d.key(
+        Key::Char('z'),
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(settings(&d).unwrap().len(), 0);
+    // Keyed at the first frame, later drags change the key.
+    let (t, node) = (Target::clip(d.shell.app.clip.unwrap()), d.shell.app.node);
+    let keys = |d: &Desk| {
+        lock(&d.session)
+            .project()
+            .grade(t)
+            .unwrap()
+            .animation
+            .clone()
+    };
+    lock(&d.session)
+        .set_keyframe(
+            t,
+            node,
+            "gain",
+            0,
+            Some(1.0),
+            crispen::core::grade::Interpolation::Smooth,
+        )
+        .unwrap();
+    d.settle();
+    d.drag([147.0, 703.0], [200.0, 703.0]);
+    assert!(keys(&d)[0].keys[0].value > 1.0, "{:?}", keys(&d));
+    d.shot("13-effect-keyed");
+}
+
+/// What an HDR screen would receive, checked against known light levels.
+#[test]
+fn hdr_pictures_reach_the_screen_at_their_own_brightness() {
+    use crispen::core::color::{OutputTransform, ToneMap};
+    use crispen_ui::gfx::HDR_FORMAT;
+    let Some(mut d) = Desk::new("hdr") else {
+        return;
+    };
+    // Four patches of linear light, 1.0 being 100 nits.
+    let patches = [[0.1; 3], [1.0; 3], [6.0; 3], [3.0, 0.5, 0.2]];
+    let px = (0..800 * 450).map(|i| {
+        let [r, g, b] = patches[i % 800 / 200];
+        [r, g, b, 1.0]
+    });
+    let path = d.dir.join("patches.exr");
+    let space = ColorSpace::LINEAR_SRGB;
+    let px = PixelBuffer::F32(px.collect());
+    save(&path, StillFormat::Exr32, 800, 450, &px, space).unwrap();
+    d.import(&[path]);
+    let panel = d.pixels()[620 * SIZE[0] as usize + 300];
+
+    d.target = screen(&d.ctx, HDR_FORMAT);
+    d.shell.set_format(HDR_FORMAT);
+    d.shell.app.hdr.on = true;
+    let half = |b: &[u8]| {
+        let h = u16::from_le_bytes([b[0], b[1]]) as u32;
+        let (e, m) = ((h >> 10) & 31, (h & 1023) as f32 / 1024.0);
+        let v = if e == 0 {
+            m * 2f32.powi(-14)
+        } else {
+            (1.0 + m) * 2f32.powi(e as i32 - 15)
+        };
+        if h >> 15 == 1 { -v } else { v }
+    };
+    // In multiples of 80 nits, as scRGB defines it.
+    for (output, unit) in [
+        ("rec2100-pq", 100.0 / 80.0),
+        ("rec2100-hlg", 100.0 / 80.0),
+        ("p3-d65", 203.0 / 80.0),
+    ] {
+        let space: ColorSpace = output.parse().unwrap();
+        lock(&d.session)
+            .edit(None, |p| {
+                p.color.output = OutputTransform {
+                    space,
+                    tone_map: ToneMap::None,
+                    peak_nits: 1000.0,
+                    gamut_compress: false,
+                };
+                Ok(())
+            })
+            .unwrap();
+        d.settle();
+        let screen = d.bytes(8);
+        let read = |x: f32, y: f32| {
+            let i = (y as usize * SIZE[0] as usize + x as usize) * 8;
+            [0, 1, 2].map(|c| half(&screen[i + c * 2..]))
+        };
+        for (i, patch) in patches.iter().enumerate() {
+            let [x, y] = at((i as f32 + 0.5) / 4.0, 0.5);
+            let got = read(x, y);
+            for c in 0..3 {
+                // SDR stops at white; its saturated red is checked elsewhere.
+                if unit > 2.0 && i > 1 {
+                    continue;
+                }
+                let want = patch[c] * unit;
+                let error = (got[c] - want).abs();
+                assert!(
+                    error < want * 0.02 + 0.004,
+                    "{output} {i}: {got:?} not {patch:?} x {unit}"
+                );
+            }
+        }
+        // The interface keeps its own brightness, whatever the picture does.
+        let ui = read(300.0, 620.0);
+        let want = Transfer::Srgb.decode(panel[1] as f32 / 255.0) * 203.0 / 80.0;
+        assert!((ui[1] - want).abs() < 0.01, "{ui:?} {want}");
+    }
+}
+
+#[test]
+fn a_color_chart_is_marked_with_four_clicks() {
+    use crispen::core::chart::reference;
+    use crispen::core::color::Gamut;
+    let Some(mut d) = Desk::new("chart") else {
+        return;
+    };
+    // The chart fills the picture, seen by a camera that is too warm.
+    let patches = reference(Gamut::Rec709);
+    let px = (0..960 * 540).map(|i| {
+        let [r, g, b] = patches[i / 960 / 135 * 6 + i % 960 / 160].map(|v| v as f32);
+        [r * 0.9, g * 0.6, b * 0.4, 1.0]
+    });
+    let path = d.dir.join("chart.exr");
+    let px = PixelBuffer::F32(px.collect());
+    save(
+        &path,
+        StillFormat::Exr32,
+        960,
+        540,
+        &px,
+        ColorSpace::LINEAR_SRGB,
+    )
+    .unwrap();
+    d.import(&[path]);
+    d.click(482.0, 671.0);
+    for corner in [[0.003, 0.003], [0.997, 0.003], [0.997, 0.997]] {
+        let [x, y] = at(corner[0], corner[1]);
+        d.click(x, y);
+    }
+    d.shot("22-chart");
+    assert_eq!(d.grade(), Corrector::default());
+    let [x, y] = at(0.003, 0.997);
+    d.click(x, y);
+    d.shot("23-chart-matched");
+    assert!(d.grade().color_space.is_some(), "the matrix is in the node");
+    let [x, y] = at(0.58, 0.875);
+    let [r, g, b, _] = d.pixels()[y as usize * SIZE[0] as usize + x as usize];
+    assert!(
+        r.abs_diff(g) < 5 && g.abs_diff(b) < 5,
+        "grey is {r} {g} {b}"
+    );
+}
+
+#[cfg(feature = "objects")]
+#[test]
+fn an_object_is_graded_alone_after_a_click() {
+    use crispen::segment::{Candidate, GRID, Prompt, Segment, SegmentError, View};
+
+    /// Takes a tenth of the picture around the first point for the object.
+    struct Nearby;
+    impl Segment for Nearby {
+        fn view(
+            &self,
+            _: usize,
+            _: &dyn Fn(usize, usize) -> [f32; 3],
+        ) -> Result<View, SegmentError> {
+            Ok(View(Vec::new()))
+        }
+        fn outlines(&self, _: &View, p: &Prompt) -> Result<Vec<Candidate>, SegmentError> {
+            let near = |i: usize, c: f32| ((i as f32 + 0.5) / GRID as f32 - c).abs() < 0.05;
+            let [x, y] = p.points[0];
+            let inside = |i| near(i % GRID, x) && near(i / GRID, y);
+            Ok(vec![Candidate {
+                outline: (0..GRID * GRID).map(|i| inside(i) as u8 as f32).collect(),
+                score: 1.0,
+            }])
+        }
+    }
+
+    let Some(mut d) = Desk::new("object") else {
+        return;
+    };
+    {
+        let mut s = lock(&d.session);
+        *s = std::mem::take(&mut *s).with_object_model(Arc::new(Nearby));
+    }
+    let dir = d.dir.clone();
+    d.import(&[exr(&dir, "a.exr", 0.0)]);
+    d.shell.app.secondary = 5;
+    d.settle();
+    d.shot("24-object");
+    let before = d.pixels();
+    // "Click object", then the sphere.
+    d.click(712.0, 671.0);
+    let [x, y] = at(0.31, 0.52);
+    d.click(x, y);
+    let job = lock(&d.session).object_jobs()[0].clone();
+    job.wait(std::time::Duration::from_secs(20));
+    let (s, app) = (d.session.clone(), &d.shell.app);
+    let t = Target::clip(app.clip.unwrap());
+    let brighter = serde_json::json!({"primaries": {"offset": {"master": 0.2}}});
+    lock(&s).set_params(t, app.node, &brighter, None).unwrap();
+    d.settle();
+    d.shot("25-object-selected");
+    let after = d.pixels();
+    let changed = |u: f32, v: f32| {
+        let [x, y] = at(u, v);
+        let i = y as usize * SIZE[0] as usize + x as usize;
+        before[i][0].abs_diff(after[i][0]) > 10
+    };
+    assert!(changed(0.32, 0.53));
+    assert!(!changed(0.5, 0.52) && !changed(0.31, 0.75));
+    assert_eq!(d.grade().object.points.len(), 1);
+}
+
+#[cfg(feature = "objects")]
+#[test]
+fn depth_is_found_and_a_light_is_dragged() {
+    use crispen::core::grade::LightKind;
+    use crispen::segment::{GRID, SeeDepth, SegmentError};
+
+    /// The right side is near.
+    struct Slope;
+    impl SeeDepth for Slope {
+        fn depth(
+            &self,
+            _: usize,
+            _: &dyn Fn(usize, usize) -> [f32; 3],
+        ) -> Result<Vec<f32>, SegmentError> {
+            Ok((0..GRID * GRID).map(|i| (i % GRID) as f32).collect())
+        }
+    }
+
+    let Some(mut d) = Desk::new("depth") else {
+        return;
+    };
+    {
+        let mut s = lock(&d.session);
+        *s = std::mem::take(&mut *s).with_depth_model(Arc::new(Slope));
+    }
+    let dir = d.dir.clone();
+    d.import(&[exr(&dir, "a.exr", 0.0)]);
+    d.shell.app.secondary = 10;
+    d.settle();
+    // "Find on frame".
+    d.click(727.0, 671.0);
+    let job = lock(&d.session).object_jobs()[0].clone();
+    job.wait(std::time::Duration::from_secs(20));
+    d.settle();
+    let before = d.pixels();
+    let (s, t) = (d.session.clone(), Target::clip(d.shell.app.clip.unwrap()));
+    let light = serde_json::json!({"relight": {
+        "enabled": true, "kind": "lamp", "position": [0.3, 0.3], "ambient": 0.2, "strength": 2.0
+    }});
+    lock(&s).set_params(t, 1, &light, None).unwrap();
+    d.settle();
+    d.shot("26-relight");
+    let after = d.pixels();
+    let [x, y] = at(0.9, 0.8);
+    let i = y as usize * SIZE[0] as usize + x as usize;
+    assert!(
+        after[i][0] + 10 < before[i][0],
+        "far from the lamp is darker"
+    );
+    let [from, to] = [at(0.3, 0.3), at(0.6, 0.4)];
+    d.drag(from, to);
+    let l = d.grade().relight;
+    assert_eq!(l.kind, LightKind::Lamp);
+    assert!(
+        (l.position[0] - 0.6).abs() < 0.02 && (l.position[1] - 0.4).abs() < 0.02,
+        "{:?}",
+        l.position
+    );
+}

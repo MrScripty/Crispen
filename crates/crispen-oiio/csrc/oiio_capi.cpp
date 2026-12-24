@@ -53,7 +53,16 @@ extern "C" OiioImageInput * oiio_image_input_open(const char * path)
     try
     {
         auto h = new OiioImageInput;
-        h->buf.reset(path);
+        // Camera raw: linear light in the widest gamut, exposed so that middle
+        // grey lands near 0.18, without LibRaw's own brightening. Other
+        // formats ignore these.
+        OIIO::ImageSpec config;
+        config["raw:ColorSpace"] = "ACES";
+        config["raw:auto_bright"] = 0;
+        config["raw:adjust_maximum_thr"] = 0.0f;
+        config["raw:use_camera_wb"] = 1;
+        config["raw:apply_scene_linear_scale"] = 1;
+        h->buf.reset(path, 0, 0, nullptr, &config);
         if (!h->buf.read(0, 0, false, OIIO::TypeFloat))
         {
             std::string err = h->buf.geterror();
@@ -156,13 +165,13 @@ extern "C" int oiio_image_input_read_rgba_f32(
         }
         else if (nchannels < 4)
         {
-            // Map existing channels into RGBA, fill missing with 0 (alpha with 1).
-            std::vector<int> order(4);
-            std::vector<float> fill = {0.0f, 0.0f, 0.0f, 1.0f};
-            for (int i = 0; i < 4; ++i)
+            // Grey becomes equal red, green and blue; missing alpha becomes 1.
+            std::vector<int> order = {0, 1, 2, -1};
+            if (nchannels < 3)
             {
-                order[i] = (i < nchannels) ? i : -1;
+                order = {0, 0, 0, nchannels == 2 ? 1 : -1};
             }
+            std::vector<float> fill = {0.0f, 0.0f, 0.0f, 1.0f};
             rgba = OIIO::ImageBufAlgo::channels(h->buf, 4, order, fill);
         }
         else

@@ -1,0 +1,113 @@
+//! Color grading as a library.
+//!
+//! [`Session`] holds a [`Project`] and does everything the application can do:
+//! import media, edit node graphs with undo, analyze, render and export. The
+//! RPC server and the desktop application are both thin layers over it.
+//!
+//! ```no_run
+//! use crispen::{FrameOptions, Session, Target};
+//!
+//! let mut s = Session::new();
+//! let clip = s.import("shot.exr".as_ref(), None)?;
+//! let target = Target::clip(clip);
+//! s.set_params(target, 1, &serde_json::json!({"primaries": {"contrast": 1.2}}), None)?;
+//! let frame = s.render(clip, 0, &FrameOptions::fit(1920, 1080))?;
+//! let rgba8 = s.read_rgba8(&frame)?;
+//! # Ok::<(), crispen::Error>(())
+//! ```
+
+mod analysis;
+mod conform;
+mod engine;
+mod export;
+mod masks;
+#[cfg(feature = "objects")]
+mod objects;
+#[cfg(feature = "ocio")]
+mod ocio;
+#[cfg(feature = "ofx")]
+mod ofx;
+mod plots;
+mod project;
+mod session;
+mod shared;
+mod stabilize;
+mod timeline;
+
+pub use analysis::{ChartMatch, Level, Sample};
+pub use conform::{Conformed, Traced};
+pub use crispen_core as core;
+pub use crispen_core::engine::plan::Eyes;
+#[cfg(feature = "gpu")]
+pub use crispen_gpu as gpu;
+pub use crispen_io as io;
+#[cfg(feature = "ofx")]
+pub use crispen_ofx as openfx;
+#[cfg(feature = "objects")]
+pub use crispen_segment as segment;
+pub use engine::{Engine, FrameOptions, FrameView, Rendered};
+pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState};
+pub use masks::MaskLibrary;
+#[cfg(feature = "objects")]
+pub use objects::{ObjectJob, ObjectStatus, Search};
+#[cfg(feature = "ocio")]
+pub use ocio::ocio_views;
+pub use plots::{ScopeKind, plot};
+pub use project::{
+    Clip, ClipId, ColorSettings, Grade, Group, PROJECT_VERSION, Project, Scope, Stereo, Still,
+    StillId, Target, Version,
+};
+pub use session::{NodePlacement, Session};
+pub use stabilize::Analyzed;
+pub use timeline::Placement;
+
+use crispen_core::cdl::CdlError;
+use crispen_core::engine::plan::PlanError;
+use crispen_core::grade::animate::ParamError;
+use crispen_core::grade::{GraphError, TooMany};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("there is no {kind} `{name}`")]
+    NotFound { kind: &'static str, name: String },
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0} already exists; allow overwriting to replace it")]
+    Exists(String),
+    #[error(transparent)]
+    Io(#[from] crispen_io::IoError),
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Param(#[from] ParamError),
+    #[error(transparent)]
+    TooMany(#[from] TooMany),
+    #[error(transparent)]
+    Plan(#[from] PlanError),
+    #[error(transparent)]
+    Cdl(#[from] CdlError),
+    #[error("{0}")]
+    Lut(String),
+    #[error(transparent)]
+    Effect(#[from] crispen_core::engine::plan::EffectError),
+    #[cfg(feature = "ofx")]
+    #[error(transparent)]
+    OpenFx(#[from] crispen_ofx::OfxError),
+    #[cfg(feature = "objects")]
+    #[error(transparent)]
+    Segment(#[from] crispen_segment::SegmentError),
+    #[error("{path}: {message}")]
+    Project { path: String, message: String },
+    #[cfg(feature = "gpu")]
+    #[error(transparent)]
+    Gpu(#[from] crispen_gpu::GpuError),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn not_found(kind: &'static str, name: impl ToString) -> Error {
+    Error::NotFound {
+        kind,
+        name: name.to_string(),
+    }
+}

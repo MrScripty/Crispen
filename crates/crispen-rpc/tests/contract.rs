@@ -1,0 +1,585 @@
+//! The interface as a separate program sees it: a real server process, real
+//! sockets and pipes.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use base64::Engine as _;
+use crispen::core::ColorSpace;
+use crispen::io::{PixelBuffer, StillFormat, load, save};
+use crispen_rpc::{RpcError, call};
+use serde_json::{Value, json};
+
+struct Running {
+    child: Child,
+    port: u16,
+    dir: PathBuf,
+}
+
+impl Running {
+    fn start(name: &str) -> Self {
+        Self::with_models(name, None)
+    }
+    /// Without `models`, there is no object model.
+    fn with_models(name: &str, models: Option<std::ffi::OsString>) -> Self {
+        let dir = std::env::temp_dir().join(format!("crispen-rpc-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_crispen-rpc"))
+            .args(["serve", "--port", "0"])
+            .env("OFX_PLUGIN_PATH", &dir)
+            .env("CRISPEN_MODELS", models.unwrap_or(dir.clone().into()))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line
+            .trim()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .expect("the ready line ends in the port");
+        Self { child, port, dir }
+    }
+    fn ok(&self, method: &str, params: Value) -> Value {
+        call(self.port, method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"))
+    }
+    fn err(&self, method: &str, params: Value) -> RpcError {
+        call(self.port, method, &params).expect_err(method)
+    }
+    /// A picture with a red and a grey half.
+    fn picture(&self) -> PathBuf {
+        let path = self.dir.join("in.png");
+        let px = (0..200 * 100).map(|i| {
+            if i % 200 < 100 {
+                [180, 60, 50, 255]
+            } else {
+                [120, 120, 120, 255]
+            }
+        });
+        save(
+            &path,
+            StillFormat::Png8,
+            200,
+            100,
+            &PixelBuffer::U8(px.collect()),
+            ColorSpace::SRGB,
+        )
+        .unwrap();
+        path
+    }
+    fn raw(&self, request: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn decode(dir: &std::path::Path, v: &Value) -> crispen::core::Image {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(v["data"].as_str().unwrap())
+        .unwrap();
+    let path = dir.join("seen.png");
+    std::fs::write(&path, bytes).unwrap();
+    load(&path).unwrap().to_image()
+}
+
+#[test]
+fn an_agent_can_load_view_adjust_and_export() {
+    let r = Running::start("flow");
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    let seen = decode(&r.dir, &r.ok("view_frame", json!({"clip": clip})));
+    assert_eq!((seen.width, seen.height), (200, 100));
+    assert_eq!(seen.at(150, 50)[0], 120.0 / 255.0);
+
+    let node = r.ok(
+        "adjust_node",
+        json!({"clip": clip, "params": {"primaries": {"saturation": 0.0}}}),
+    );
+    assert_eq!(node["params"], json!({"primaries": {"saturation": 0.0}}));
+    let p = decode(&r.dir, &r.ok("view_frame", json!({"clip": clip}))).at(50, 50);
+    assert!(
+        (p[0] - p[1]).abs() < 0.02 && (p[1] - p[2]).abs() < 0.02,
+        "{p:?}"
+    );
+
+    let both = decode(
+        &r.dir,
+        &r.ok("view_frame", json!({"clip": clip, "compare": true})),
+    );
+    assert_eq!(both.width, 404);
+    assert!(
+        both.at(50, 50)[0] > both.at(50, 50)[1] + 0.3 && (both.at(254, 50)[0] - p[0]).abs() < 0.01
+    );
+    let zoom = decode(
+        &r.dir,
+        &r.ok(
+            "view_frame",
+            json!({"clip": clip, "region": [0.5, 0.0, 0.5, 1.0]}),
+        ),
+    );
+    assert_eq!((zoom.width, zoom.height), (100, 100));
+
+    // Isolate the red half, look at the key, and undo everything.
+    r.ok("reset_node", json!({"clip": clip, "node": 1}));
+    r.ok(
+        "pick_qualifier",
+        json!({"clip": clip, "points": [[0.2, 0.5]]}),
+    );
+    let matte = decode(
+        &r.dir,
+        &r.ok("view_frame", json!({"clip": clip, "view": "matte"})),
+    );
+    assert!(matte.at(50, 50)[0] > 0.95 && matte.at(150, 50)[0] < 0.05);
+    let color = r.ok("sample_color", json!({"clip": clip, "x": 0.75, "y": 0.5}));
+    assert!((color["display"][1].as_f64().unwrap() - 120.0 / 255.0).abs() < 0.002);
+    let stats = r.ok("measure_frame", json!({"clip": clip}));
+    assert!(stats["mean"][0].as_f64() > stats["mean"][2].as_f64());
+    for kind in ["waveform", "parade", "vectorscope", "histogram", "cie"] {
+        assert!(
+            r.ok("view_scope", json!({"clip": clip, "scope_kind": kind}))["width"].as_u64()
+                > Some(200)
+        );
+    }
+
+    let from = json!({"clip": clip, "x": 0.75, "y": 0.5});
+    let node = r.ok("pick_white_point", from.clone());
+    assert!(node["params"]["primaries"]["gain"]["r"].as_f64().unwrap() > 1.0);
+    r.err("pick_black_point", json!({"clip": clip, "x": 7, "y": 0.5}));
+    r.ok("undo", json!({}));
+    assert_eq!(r.ok("set_blanking", json!({"ratio": 4}))["blanking"], 4.0);
+    let barred = decode(&r.dir, &r.ok("view_frame", json!({"clip": clip})));
+    assert_eq!((barred.at(150, 10)[0], barred.at(150, 90)[0]), (0.0, 0.0));
+    r.err("set_blanking", json!({"ratio": -2}));
+    r.ok("set_blanking", json!({}));
+    let done = r.ok("stabilize_clip", json!({"clip": clip}));
+    assert_eq!(done["complete"], true, "a still needs no steadying");
+    let info = r.ok(
+        "update_clip",
+        json!({"clip": clip, "stabilizer": {"mode": "lock", "strength": 0.5}}),
+    );
+    assert_eq!(info["stabilizer"]["mode"], "lock");
+    r.err(
+        "update_clip",
+        json!({"clip": clip, "stabilizer": {"path": []}}),
+    );
+
+    r.ok("reset_node", json!({"clip": clip, "node": 1}));
+    let lit = r.ok("printer_lights", json!({"clip": clip, "points": [2, 0, 0]}));
+    assert!(lit["params"]["primaries"]["offset"]["r"].as_f64() > Some(0.0));
+    let share = json!({"clip": clip, "node": 1, "shared": "day"});
+    r.ok("update_node", share);
+    let twin = r.ok("add_node", json!({"clip": clip, "shared": "day"}))["node"].clone();
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "node": twin, "params": {"primaries": {"contrast": 1.4}}}),
+    );
+    let grade = r.ok("get_grade", json!({"clip": clip}));
+    for n in grade["nodes"].as_array().unwrap() {
+        let contrast = n["params"]["primaries"]["contrast"].as_f64().unwrap();
+        assert!((contrast - 1.4).abs() < 1e-6, "{grade}");
+        assert_eq!(n["shared"], "day");
+    }
+    assert_eq!(
+        r.ok("get_project", json!({}))["shared_nodes"],
+        json!(["day"])
+    );
+    r.ok(
+        "update_node",
+        json!({"clip": clip, "node": twin, "shared": ""}),
+    );
+    r.ok("reset_node", json!({"clip": clip, "node": twin}));
+    r.ok(
+        "copy_node",
+        json!({"from_clip": clip, "from_node": 1, "clip": clip, "node": twin}),
+    );
+    r.ok(
+        "copy_grade",
+        json!({"from": clip, "to": [clip], "append": true}),
+    );
+    let nodes = r.ok("get_project", json!({}))["clips"][0]["nodes"].clone();
+    assert_eq!(nodes, 4);
+    r.ok("undo", json!({}));
+    r.ok("remove_node", json!({"clip": clip, "node": twin}));
+
+    // A key can leave through the picture's alpha.
+    let ends = |from: u32| json!({"clip": clip, "from": from, "to": 0, "key": true});
+    r.ok("connect_nodes", ends(1));
+    assert_eq!(r.ok("get_grade", json!({"clip": clip}))["alpha"], 1);
+    r.ok("connect_nodes", ends(0));
+    assert_eq!(
+        r.ok("get_grade", json!({"clip": clip}))["alpha"],
+        json!(null)
+    );
+
+    // Trims and lens settings are checked before anything changes.
+    let info = r.ok(
+        "update_clip",
+        json!({"clip": clip, "range": [0, 0], "lens": {"distortion": 0.2}}),
+    );
+    assert_eq!(
+        (&info["range"], &info["lens"]["vignette"]),
+        (&json!([0, 0]), &json!(0.0))
+    );
+    for wrong in [
+        json!({"clip": clip, "range": [0, 1]}),
+        json!({"clip": clip, "range": [0]}),
+        json!({"clip": clip, "lens": {"bend": 1}}),
+    ] {
+        r.err("update_clip", wrong);
+    }
+    r.ok(
+        "update_clip",
+        json!({"clip": clip, "range": [], "lens": {"distortion": 0}}),
+    );
+
+    // A second eye, here the same file.
+    let right = r.dir.join("in.png");
+    r.err("set_stereo", json!({"clip": clip, "convergence": 0.01}));
+    let info = r.ok(
+        "set_stereo",
+        json!({"clip": clip, "right": right, "convergence": 0.01}),
+    );
+    assert_eq!(info["stereo"]["zoom"], 1.0);
+    r.ok("view_frame", json!({"clip": clip, "eyes": "anaglyph"}));
+    r.err("view_frame", json!({"clip": clip, "eyes": "third"}));
+    let info = r.ok("set_stereo", json!({"clip": clip, "right": ""}));
+    assert_eq!(info["stereo"], json!(null));
+
+    // The same picture through an edit list, graded from a saved project.
+    let old = r.dir.join("old.crispen");
+    r.ok("save_project", json!({"path": old}));
+    let list = r.dir.join("cut.edl");
+    let event = "001 AX V C 00:00:00:00 00:00:00:01 01:00:00:00 01:00:00:01\n\
+        * FROM CLIP NAME: in.png\n\
+        002 AX V C 00:00:00:00 00:00:00:01 01:00:00:01 01:00:00:02\n\
+        * FROM CLIP NAME: lost.png\n";
+    std::fs::write(&list, event).unwrap();
+    let cut = r.ok("import_edit", json!({"path": list, "folders": [r.dir]}));
+    assert_eq!(cut["clips"][0]["range"], json!([0, 0]));
+    assert_eq!(cut["missing"].as_array().unwrap().len(), 1);
+    let new = &cut["clips"][0]["clip"];
+    let traced = r.ok("color_trace", json!({"path": old, "clips": [new]}));
+    assert_eq!(&traced["matched"][0]["clip"], new, "{traced}");
+    let placed = json!({"clip": new, "placement": {"speed": 0.25, "gap": 2, "fade_out": 2}});
+    assert_eq!(r.ok("update_clip", placed)["placement"]["dissolve"], 0);
+    r.err(
+        "update_clip",
+        json!({"clip": new, "placement": {"speed": 0}}),
+    );
+    r.err("set_frame_rate", json!({"fps": 0}));
+    r.ok("set_frame_rate", json!({"fps": 25}));
+    let joined = json!({"clip": new, "followed_by": [clip], "path": r.dir.join("all.####.png"), "format": "png8"});
+    assert_eq!(r.ok("start_export", joined)["total"], 2 + 4 + 1);
+    r.ok("remove_clip", json!({"clip": new}));
+
+    let out = r.dir.join("out.tif");
+    r.ok("export_frame", json!({"clip": clip, "path": out}));
+    assert_eq!(load(&out).unwrap().pixels.bits(), 16);
+    assert!(
+        r.err("export_frame", json!({"clip": clip, "path": out}))
+            .message
+            .contains("exists")
+    );
+    assert_eq!(
+        r.err(
+            "export_frame",
+            json!({"clip": clip, "path": r.dir.join("in.png"), "overwrite": true})
+        )
+        .code,
+        RpcError::INVALID_PARAMS
+    );
+
+    let file = r.dir.join("p.crispen");
+    r.ok("save_project", json!({"path": file}));
+    r.ok("new_project", json!({}));
+    let p = r.ok("open_project", json!({"path": file}));
+    assert_eq!(p["clips"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn mistakes_are_named_and_change_nothing() {
+    let r = Running::start("errors");
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    let grade = r.ok("get_grade", json!({"clip": clip}));
+    let e = r.err(
+        "adjust_node",
+        json!({"clip": clip, "params": {"hdr": {"contrast": -5}}}),
+    );
+    assert!(
+        e.message.contains("`hdr.contrast` goes from 0 to 3"),
+        "{e:?}"
+    );
+    r.err(
+        "set_keyframe",
+        json!({"clip": clip, "node": 1, "path": "primaries.contrast", "frame": 0, "value": 9.0}),
+    );
+    assert_eq!(r.ok("get_grade", json!({"clip": clip})), grade);
+    let hdr = &r.ok("describe_tools", json!({"tool": "hdr"}))["tools"][0];
+    assert_eq!(hdr["limits"]["contrast"], json!([0.0, 3.0]));
+    let before = r.ok("get_status", json!({}))["revision"].clone();
+    let e = r.err(
+        "adjust_node",
+        json!({"clip": clip, "params": {"primaries": {"contarst": 1.2}}}),
+    );
+    assert_eq!(e.code, RpcError::INVALID_PARAMS);
+    assert!(e.message.contains("contarst"), "{}", e.message);
+    let e = r.err("view_frame", json!({"clip": clip, "widht": 10}));
+    assert!(e.message.contains("widht"));
+    assert_eq!(
+        r.err("view_frame", json!({"clip": 77})).code,
+        RpcError::INVALID_PARAMS
+    );
+    assert_eq!(r.err("paint", json!({})).code, RpcError::UNKNOWN_METHOD);
+    assert_eq!(
+        r.err("import_media", json!({"path": "/nowhere.png"})).code,
+        RpcError::FAILED
+    );
+    assert_eq!(r.err("new_project", json!({})).code, RpcError::FAILED);
+    assert_eq!(r.ok("get_status", json!({}))["revision"], before);
+}
+
+#[test]
+fn web_pages_cannot_reach_the_server() {
+    let r = Running::start("web");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"get_status"}"#;
+    let post = |host: &str, extra: &str, kind: &str| {
+        r.raw(&format!(
+            "POST /rpc HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    };
+    let here = format!("127.0.0.1:{}", r.port);
+    assert!(post(&here, "", "application/json").starts_with("HTTP/1.1 200"));
+    assert!(post("evil.example", "", "application/json").starts_with("HTTP/1.1 403"));
+    assert!(
+        post(
+            &here,
+            "Origin: https://evil.example\r\n",
+            "application/json"
+        )
+        .starts_with("HTTP/1.1 403")
+    );
+    assert!(
+        post(
+            &here,
+            "Origin: http://localhost.evil.example\r\n",
+            "application/json"
+        )
+        .starts_with("HTTP/1.1 403")
+    );
+    assert!(post(&here, "", "text/plain").starts_with("HTTP/1.1 415"));
+    let huge = r.raw(&format!(
+        "POST /rpc HTTP/1.1\r\nHost: {here}\r\nContent-Type: application/json\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(huge.starts_with("HTTP/1.1 413"), "{huge}");
+    assert!(
+        r.raw(&format!(
+            "GET /health HTTP/1.1\r\nHost: {here}\r\nConnection: close\r\n\r\n"
+        ))
+        .contains("ok")
+    );
+}
+
+#[test]
+fn mcp_clients_can_list_and_call_tools() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crispen-rpc"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |m: Value| -> Value {
+        writeln!(input, "{m}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let hello = ask(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-03-26");
+    let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let tools = tools["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.len() > 40);
+    for t in &tools {
+        assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        assert!(!t["description"].as_str().unwrap().is_empty());
+        assert!(
+            !t["inputSchema"].to_string().contains("$ref"),
+            "{}",
+            t["name"]
+        );
+    }
+
+    let r = Running::start("mcp");
+    let mut tool = |name: &str, a: Value| {
+        ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": a}}))["result"].clone()
+    };
+    assert!(
+        tool("import_media", json!({"path": r.picture()}))["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"clip\":1")
+    );
+    let seen = tool("view_frame", json!({"clip": 1}));
+    assert_eq!(
+        (
+            seen["content"][0]["type"].as_str(),
+            seen["content"][0]["mimeType"].as_str()
+        ),
+        (Some("image"), Some("image/png"))
+    );
+    assert_eq!(tool("view_frame", json!({"clip": 9}))["isError"], true);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[cfg(all(feature = "ofx", target_os = "linux"))]
+fn agents_can_use_openfx_plug_ins() {
+    let r = Running::start("plugins");
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-w", "-O1"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crispen-ofx/tests/plugin.c"
+        ))
+        .arg("-o")
+        .arg(r.dir.join("test.ofx"))
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let id = "org.crispen.test.gain";
+    let list = r.ok("list_plugins", json!({}));
+    let ours = |p: &&Value| p["id"] == id;
+    assert!(list["plugins"].as_array().unwrap().iter().any(|p| ours(&p)));
+    let about = r.ok("describe_plugin", json!({"plugin": id}));
+    assert_eq!(about["params"][0]["name"], "gain");
+    assert_eq!(about["params"][0]["range"], json!([0.0, 4.0]));
+
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    let view = |r: &Running| decode(&r.dir, &r.ok("view_frame", json!({"clip": clip}))).at(150, 50);
+    let before = view(&r);
+    let revision = r.ok("get_status", json!({}))["revision"].clone();
+    let e = r.err(
+        "add_effect",
+        json!({"clip": clip, "plugin": id, "params": {"gian": 1}}),
+    );
+    assert!(e.message.contains("gian"), "{}", e.message);
+    assert_eq!(r.ok("get_status", json!({}))["revision"], revision);
+    let fx = r.ok(
+        "add_effect",
+        json!({"clip": clip, "plugin": id, "params": {"tint": [0.2, 0, 0]}}),
+    );
+    assert_eq!(fx["label"], "Test gain");
+    let after = view(&r);
+    assert!(after[0] > before[0] + 0.1, "{before:?} {after:?}");
+    let node = fx["node"].clone();
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "node": node, "params": {"tint": null}}),
+    );
+    assert_eq!(view(&r), before);
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "node": node, "params": {"gain": 0.5}}),
+    );
+    // A setting moves between its keyframes, and an edit at a frame keys it.
+    let key = |path: &str, value: f32| json!({"clip": clip, "node": node, "path": path, "frame": 0, "value": value});
+    r.ok("set_keyframe", key("gain", 0.0));
+    assert!(view(&r)[0] < 0.01);
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "node": node, "params": {"gain": 1}, "frame": 0}),
+    );
+    assert_eq!(view(&r), before);
+    r.ok("set_keyframe", key("tint.0", 0.2));
+    assert!(view(&r)[0] > before[0]);
+    assert!(
+        r.err("set_keyframe", key("note", 1.0))
+            .message
+            .contains("not a number")
+    );
+    r.err("set_keyframe", key("tint.7", 1.0));
+    let tracks = r.ok("get_grade", json!({"clip": clip}))["animation"].clone();
+    assert_eq!(tracks.as_array().unwrap().len(), 2, "{tracks}");
+    assert_eq!(
+        r.ok("reset_node", json!({"clip": clip, "node": node}))["effect"]["params"],
+        json!({})
+    );
+}
+
+#[cfg(feature = "objects")]
+#[test]
+fn objects_need_the_model_and_are_then_selected() {
+    let select = json!({"clip": 1, "points": [[0.25, 0.5]]});
+    let r = Running::start("no-model");
+    r.ok("import_media", json!({"path": r.picture()}));
+    let e = r.err("select_object", select.clone());
+    assert!(
+        e.message.contains("efficient_sam_vitt_encoder.onnx"),
+        "{e:?}"
+    );
+    let none = r.ok("get_object", json!({"clip": 1, "node": 1}));
+    assert_eq!(
+        (&none["object"]["mask"], &none["frames"]),
+        (&json!(""), &json!([]))
+    );
+
+    let e = r.err("select_face", json!({"clip": 1, "part": "skin"}));
+    assert!(e.message.contains("yunet"), "{e:?}");
+    r.err("select_face", json!({"clip": 1, "part": "knees"}));
+    let e = r.err("find_depth", json!({"clip": 1}));
+    assert!(e.message.contains("depth_anything_v2_small.onnx"), "{e:?}");
+    assert_eq!(r.ok("get_depth", json!({"clip": 1}))["frames"], json!([]));
+
+    let Some(models) = std::env::var_os("CRISPEN_MODELS") else {
+        eprintln!("skipped: CRISPEN_MODELS is not set");
+        return;
+    };
+    let r = Running::with_models("model", Some(models));
+    r.ok("import_media", json!({"path": r.picture()}));
+    let found = r.ok("select_object", select);
+    assert_eq!(found["state"], "done");
+    let object = r.ok("get_object", json!({"clip": 1, "node": 1}));
+    assert_eq!(object["frames"], json!([[0, 0]]));
+    let seen = r.ok("view_frame", json!({"clip": 1, "view": "matte"}));
+    let seen = decode(&r.dir, &seen);
+    assert!(seen.at(50, 50)[0] > 0.95 && seen.at(150, 50)[0] < 0.05);
+
+    let found = r.ok("find_depth", json!({"clip": 1}));
+    assert_eq!(
+        (&found["state"], &found["search"]),
+        (&json!("done"), &json!("depth"))
+    );
+    assert_eq!(
+        r.ok("get_depth", json!({"clip": 1}))["frames"],
+        json!([[0, 0]])
+    );
+    let lit = json!({"clip": 1, "params": {
+        "object": {"enabled": false}, "depth": {"enabled": true}, "relight": {"enabled": true}
+    }});
+    r.ok("adjust_node", lit);
+    r.ok("stop_depth", json!({"clip": 1, "forget": true}));
+    assert_eq!(r.ok("get_depth", json!({"clip": 1}))["frames"], json!([]));
+}
