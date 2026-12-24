@@ -246,6 +246,26 @@ fn warp(at: u32, hue: f32, sat: f32) -> vec3<f32> {
     return mix(mix(p3(a), p3(c), th), mix(p3(a + 3u), p3(c + 3u), th), s - f32(s0));
 }
 
+fn pinned(b: u32, at: vec2<f32>, lightness: f32) -> vec3<f32> {
+    let first = pu(b + N_PINS);
+    let count = pu(b + N_PIN_COUNT);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    var left = 1.0;
+    for (var i = 0u; i < count; i++) {
+        let p = first + i * PIN;
+        let range = P[p + 5u];
+        let near = 1.0 - ramp(range * 0.2, range, distance(at, vec2<f32>(P[p], P[p + 1u])));
+        if near <= 0.0 { continue; }
+        let k = near / max(1.0 - near, 1e-4);
+        let above = ramp(P[p + 8u] - PIN_BLEND, P[p + 8u] + PIN_BLEND, lightness);
+        sum += p3(p + 2u) * mix(P[p + 6u], P[p + 7u], above) * k;
+        total += k;
+        left *= 1.0 - near;
+    }
+    return sum / max(total, 1e-6) * (1.0 - left);
+}
+
 fn axis_warp(at: u32, chroma: f32, luma: f32) -> vec2<f32> {
     let p = clamp(vec2<f32>(chroma * 0.5 + 0.5, luma), vec2<f32>(0.0), vec2<f32>(1.0)) * f32(AXIS_GRID - 1u);
     let i = min(vec2<u32>(p), vec2<u32>(AXIS_GRID - 2u));
@@ -279,6 +299,11 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
     var uv = sat * vec2<f32>(cos(hue * TAU), sin(hue * TAU));
     if P[b + N_WARP] >= 0.0 {
         let d = warp(pu(b + N_WARP), hue - floor(hue), sat);
+        uv += d.xy;
+        stops += d.z;
+    }
+    if P[b + N_PIN_COUNT] > 0.0 {
+        let d = pinned(b, uv, v.x);
         uv += d.xy;
         stops += d.z;
     }
@@ -335,6 +360,7 @@ fn color_slice(b: u32, source: vec3<f32>) -> vec3<f32> {
     return (k * x + grey) * gain;
 }
 
+const PIN_BLEND: f32 = 0.2;
 const SPILL_SLOPE: f32 = 1.6;
 
 fn despill(b: u32, x: vec3<f32>) -> vec3<f32> {

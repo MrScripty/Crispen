@@ -33,6 +33,8 @@ pub const SLICE_TABLE: usize = 2048;
 pub const WARP_HUES: usize = 64;
 pub const WARP_SATS: usize = 33;
 pub const AXIS_GRID: usize = 33;
+/// Numbers that describe a pin of the warper.
+pub const PIN: usize = 9;
 
 block! {
     /// The light of a node.
@@ -73,6 +75,7 @@ block! {
         CLIP: 4,
         TO_LMS: 9, FROM_LMS: 9,
         HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, SLICE: 1,
+        PINS: 1, PIN_COUNT: 1,
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
@@ -192,6 +195,7 @@ pub fn wgsl_constants() -> String {
         ("WARP_HUES", WARP_HUES),
         ("WARP_SATS", WARP_SATS),
         ("AXIS_GRID", AXIS_GRID),
+        ("PIN", PIN),
         ("A2_FORWARD_LIMIT", aces2::FORWARD_LIMIT),
         ("A2_F_L", aces2::F_L),
         ("A2_A_WHITE", aces2::A_WHITE),

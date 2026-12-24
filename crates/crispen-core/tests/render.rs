@@ -1,6 +1,6 @@
 //! Behavior of the reference renderer through the public API.
 
-use crispen_core::color::perceptual::describe_key;
+use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, NoEffects, plan};
@@ -27,6 +27,22 @@ fn render_with(
     out: &OutputTransform,
     view: View,
 ) -> Image {
+    render_to(g, src, space, Some(out), view)
+}
+
+/// In and out in the timeline's own signal.
+fn working(g: &NodeGraph, src: &Image) -> Image {
+    render_to(g, src, ColorSpace::DAVINCI, None, View::Final)
+}
+
+fn render_to(
+    g: &NodeGraph,
+    src: &Image,
+    space: ColorSpace,
+    out: Option<&OutputTransform>,
+    view: View,
+) -> Image {
+    let unused = OutputTransform::default();
     let luts = LutLibrary::default();
     let size = [src.width, src.height];
     let rq = RenderRequest {
@@ -36,7 +52,7 @@ fn render_with(
         output_size: size,
         source_space: space,
         timeline: ColorSpace::DAVINCI,
-        output: out,
+        output: out.unwrap_or(&unused),
         output_lut: None,
         lens: Lens::default(),
         sizing: Sizing::default(),
@@ -47,7 +63,7 @@ fn render_with(
         frame: 0,
         view,
         frames: 1,
-        keep_timeline: false,
+        keep_timeline: out.is_none(),
     };
     cpu::render(&plan(&rq).unwrap(), src)
 }
@@ -138,6 +154,16 @@ fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
                     dx: 0.2,
                     dy: 0.1,
                     lum: 0.0,
+                })
+            }),
+        ),
+        (
+            "warper pin",
+            Box::new(|c| {
+                c.warper.pins.push(WarpPin {
+                    x: 0.1,
+                    dx: 0.1,
+                    ..Default::default()
                 })
             }),
         ),
@@ -1167,6 +1193,56 @@ fn the_chroma_luma_grid_moves_only_colors_near_its_axis() {
     }
     let brighter = srgb(&g(0.0, 0.05), &src);
     assert!(brighter.at(0, 0)[1] > before.at(0, 0)[1] + 0.02);
+}
+
+#[test]
+fn a_pin_brings_its_color_to_the_target_and_an_idle_one_holds_its_own() {
+    // Two hues, in the plane that sampling a color reports.
+    let place = |rgb: [f32; 3]| {
+        let [hue, saturation, _] = describe(ColorSpace::DAVINCI, rgb);
+        let (s, c) = (hue * std::f32::consts::TAU).sin_cos();
+        [saturation * c, saturation * s]
+    };
+    let colors = [[0.43, 0.4, 0.38], [0.38, 0.4, 0.43]];
+    let src = Image::from_fn(2, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    let [from, other] = colors.map(place);
+    let pin = |at: [f32; 2]| WarpPin {
+        x: at[0],
+        y: at[1],
+        range: 1.5,
+        ..Default::default()
+    };
+    let render = |pins: Vec<WarpPin>| {
+        let g = edited(move |c| c.warper.pins = pins.clone());
+        working(&g, &src)
+    };
+    let at = |i: &Image, x: u32| place([0, 1, 2].map(|c| i.at(x, 0)[c]));
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 2e-3;
+
+    let mut moved = pin(from);
+    (moved.dx, moved.dy) = (0.05, -0.08);
+    let target = [from[0] + 0.05, from[1] - 0.08];
+    let alone = render(vec![moved]);
+    assert!(near(at(&alone, 0), target), "{:?}", at(&alone, 0));
+    assert!(!near(at(&alone, 1), other), "within its range");
+    let held = render(vec![moved, pin(other)]);
+    assert!(near(at(&held, 0), target));
+    assert!(near(at(&held, 1), other));
+
+    // Exposure is a gain in light, and tones can be left out.
+    let mut bright = pin(from);
+    bright.exposure = 1.0;
+    let t = ColorSpace::DAVINCI.transfer;
+    let out = render(vec![bright]);
+    for c in 0..3 {
+        let gain = t.decode(out.at(0, 0)[c]) / t.decode(colors[0][c]);
+        assert!((gain - 2.0).abs() < 0.01, "{gain}");
+    }
+    (bright.low, bright.high, bright.pivot) = (0.0, 1.0, 1.5);
+    assert!(max_error(&render(vec![bright]), &render(vec![])) < 1e-4);
 }
 
 #[test]

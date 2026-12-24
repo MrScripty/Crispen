@@ -58,6 +58,11 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("warper.points.hue", 0.0, 63.0),
     ("warper.points.sat", 0.0, 32.0),
     ("warper.points.lum", -6.0, 6.0),
+    ("warper.pins.range", 0.0, 2.0),
+    ("warper.pins.exposure", -6.0, 6.0),
+    ("warper.pins.low", 0.0, 1.0),
+    ("warper.pins.high", 0.0, 1.0),
+    ("warper.pins.pivot", 0.0, 2.0),
     ("warper.chroma_luma.points.chroma", 0.0, 8.0),
     ("warper.chroma_luma.points.luma", 0.0, 6.0),
     ("warper.*", -2.0, 2.0),
@@ -231,7 +236,13 @@ mod tests {
         paths(&serde_json::to_value(c).unwrap(), "", &mut known);
         // Within lists, only the list itself is known here.
         for (p, ..) in LIMITS {
-            let list = ["windows", "lut", "warper.points", "warper.chroma_luma"];
+            let list = [
+                "windows",
+                "lut",
+                "warper.points",
+                "warper.pins",
+                "warper.chroma_luma",
+            ];
             if list.iter().any(|l| p.starts_with(l)) {
                 continue;
             }

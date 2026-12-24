@@ -6,7 +6,7 @@ use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
     ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, LogWheels,
     LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Primaries,
-    Qualifier, QualifierMode, RgbMixer, SoftClip, Wheel, Window, WindowMode, WindowShape,
+    Qualifier, QualifierMode, RgbMixer, SoftClip, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -18,7 +18,7 @@ use crispen::{
 use crispen::{Level, Session};
 
 use crate::app::{App, Ask, EYES, Tracking};
-use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, warp_point, warper};
+use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, pins, warp_point, warper};
 use crate::gfx::{Align, Color, Rect, rect};
 use crate::theme::*;
 use crate::ui::{Cursor, Number, Ui, id, number};
@@ -76,6 +76,9 @@ fn hue_curve(h: &mut HueCurves, i: usize) -> (&mut Curve, &'static Axis) {
         _ => (&mut h.sat_vs_lum, &LEVEL_VS),
     }
 }
+
+/// The warper's tab for pins, after its three grids.
+const PINS: usize = 3;
 
 /// Bracket a picked hue so that dragging its point affects only that hue.
 pub(crate) fn isolate_hue(c: &mut Corrector, i: usize, hue: f32) {
@@ -570,12 +573,17 @@ impl App {
         let mut side = r.take_right(170.0);
         r.take_right(12.0);
         let row = side.take_top(24.0);
-        for (i, name) in ["Hue", "C–L 1", "C–L 2"].into_iter().enumerate() {
-            if ui.toggle(row.column(i, 3, 4.0), name, self.warp_grid == i) {
+        for (i, name) in ["Hue", "C–L 1", "C–L 2", "Pins"].into_iter().enumerate() {
+            if ui.toggle(row.column(i, 4, 3.0), name, self.warp_grid == i) {
                 self.warp_grid = i;
+                self.viewer.picker = Picker::None;
             }
         }
         side.take_top(6.0);
+        if self.warp_grid == PINS {
+            self.warper_pins(ui, r, side, w);
+            return;
+        }
         if let Some(i) = self.warp_grid.checked_sub(1) {
             let grid = &mut w.chroma_luma[i];
             axis_warper(ui, r, grid, i);
@@ -613,6 +621,7 @@ impl App {
                 hue_steps: grids[i].0,
                 sat_steps: grids[i].1,
                 points: Vec::new(),
+                pins: w.pins.clone(),
                 chroma_luma: w.chroma_luma.clone(),
             };
             self.warp = None;
@@ -651,6 +660,51 @@ impl App {
         side.take_top(8.0);
         if ui.button(side.take_top(24.0), "Reset") {
             w.points.clear();
+        }
+    }
+
+    fn warper_pins(&mut self, ui: &mut Ui, r: Rect, side: Rect, w: &mut ColorWarper) {
+        let mut side = side;
+        pins(ui, r, w, &mut self.pin);
+        let picking = self.viewer.picker == Picker::Pin;
+        if ui.toggle(side.take_top(24.0), "Pick from picture", picking) {
+            self.viewer.picker = if picking { Picker::None } else { Picker::Pin };
+        }
+        side.take_top(6.0);
+        let Some(p) = w.pins.get_mut(self.pin) else {
+            ui.note(side.take_top(20.0), "Click a color to pin it.", Align::Left);
+            return;
+        };
+        let normal = WarpPin::default();
+        for (label, name, v, n) in [
+            (
+                "Range",
+                "range",
+                &mut p.range,
+                &number(0.01, 1.0, normal.range),
+            ),
+            (
+                "Exposure",
+                "exposure",
+                &mut p.exposure,
+                &number(-3.0, 3.0, 0.0),
+            ),
+            ("Low tones", "low", &mut p.low, &number(0.0, 1.0, 1.0)),
+            ("High tones", "high", &mut p.high, &number(0.0, 1.0, 1.0)),
+            (
+                "Tone pivot",
+                "pivot",
+                &mut p.pivot,
+                &number(0.0, 1.5, normal.pivot),
+            ),
+        ] {
+            let path = format!("warper.pins.{}.{name}", self.pin);
+            ui.field(side.take_top(24.0), label, &path, v, n);
+        }
+        side.take_top(6.0);
+        if ui.button(side.take_top(24.0), "Remove pin") {
+            w.pins.remove(self.pin);
+            self.pin = 0;
         }
     }
 

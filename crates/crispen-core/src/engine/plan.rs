@@ -1866,6 +1866,17 @@ impl<'a> Builder<'a> {
             let table = bake_warp(&c.warper);
             self.params.extend(table);
         }
+        if !c.warper.pins.iter().all(WarpPin::is_neutral) {
+            active = true;
+            let list = self.params.len() as f32;
+            let kept = c.warper.pins.len().min(MAX_PINS);
+            self.put(at + node::PINS, &[list, kept as f32]);
+            for p in &c.warper.pins[..kept] {
+                self.params.extend([
+                    p.x, p.y, p.dx, p.dy, p.exposure, p.range, p.low, p.high, p.pivot,
+                ]);
+            }
+        }
         for (i, w) in c.warper.chroma_luma.iter().enumerate() {
             self.params[at + node::AXIS + i] = -1.0;
             if w.points.iter().any(|p| p.dx != 0.0 || p.dy != 0.0) {

@@ -4,8 +4,8 @@
 //! the parity tests in `crispen-gpu` compare the two.
 
 use super::block::{
-    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS, flag,
-    input, node, output, window,
+    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, PIN, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS,
+    flag, input, node, output, window,
 };
 use crate::color::aces2;
 use crate::color::perceptual::{SATURATION_SCALE, key_axes};
@@ -408,6 +408,31 @@ fn warp(q: Params, at: usize, hue: f32, sat: f32) -> Rgb {
     )
 }
 
+/// Movement and stops that the warper's pins give a color of the plane. Near a pin
+/// the others count less and less, so that every pin's color arrives exactly.
+fn pinned(q: Params, b: usize, at: [f32; 2], lightness: f32) -> Rgb {
+    let first = q.u(b + node::PINS) as usize;
+    let (mut sum, mut total, mut left) = ([0.0; 3], 0.0, 1.0);
+    for i in 0..q.f(b + node::PIN_COUNT) as usize {
+        let p = first + i * PIN;
+        let range = q.f(p + 5);
+        let d = (at[0] - q.f(p)).hypot(at[1] - q.f(p + 1));
+        let near = 1.0 - ramp(range * 0.2, range, d);
+        if near <= 0.0 {
+            continue;
+        }
+        let k = near / (1.0 - near).max(1e-4);
+        let pivot = q.f(p + 8);
+        let above = ramp(pivot - PIN_BLEND, pivot + PIN_BLEND, lightness);
+        let tone = mix(q.f(p + 6), q.f(p + 7), above) * k;
+        let change = q.v3(p + 2);
+        sum = std::array::from_fn(|c| sum[c] + change[c] * tone);
+        total += k;
+        left *= 1.0 - near;
+    }
+    sum.map(|v| v / total.max(1e-6) * (1.0 - left))
+}
+
 fn axis_warp(q: Params, at: usize, chroma: f32, luma: f32) -> [f32; 2] {
     let last = (AXIS_GRID - 1) as f32;
     let (c, l) = (
@@ -461,6 +486,12 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
     if q.f(b + node::WARP) >= 0.0 {
         let hue = hue - hue.floor();
         let d = warp(q, q.u(b + node::WARP) as usize, hue, sat);
+        u += d[0];
+        w += d[1];
+        stops += d[2];
+    }
+    if q.f(b + node::PIN_COUNT) > 0.0 {
+        let d = pinned(q, b, [u, w], v.l);
         u += d[0];
         w += d[1];
         stops += d[2];
@@ -535,6 +566,9 @@ fn color_slice(q: Params, b: usize, x: Rgb) -> Rgb {
     let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
     x.map(|c| (k * c + grey) * gain)
 }
+
+/// Half the width in lightness over which a pin's tonal ranges meet.
+const PIN_BLEND: f32 = 0.2;
 
 /// How far beside the screen's hue a color may lean towards it: 32 degrees off,
 /// which leaves yellow and skin alone in front of a green screen.

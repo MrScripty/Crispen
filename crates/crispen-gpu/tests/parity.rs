@@ -277,6 +277,21 @@ fn every_tool_matches_the_reference() {
                 lum: 0.2,
             })
         }),
+        Case::new("warper pins", |c| {
+            let pin = |x, y, dx, exposure| WarpPin {
+                x,
+                y,
+                dx,
+                exposure,
+                low: 0.4,
+                ..Default::default()
+            };
+            c.warper.pins = vec![
+                pin(0.2, 0.1, 0.05, 0.3),
+                pin(0.1, 0.0, 0.0, 0.0),
+                pin(-0.2, 0.1, -0.05, -0.2),
+            ];
+        }),
         Case::new("windows", |c| {
             c.primaries.gain.master = 1.3;
             c.windows = vec![

@@ -1,7 +1,9 @@
 //! Editors for curves, the color warper and qualifier bands.
 
 use crispen::core::grade::curve::{Curve, Domain};
-use crispen::core::grade::{AxisPoint, AxisWarp, Band, ColorWarper, Qualifier, WarpPoint};
+use crispen::core::grade::{
+    AxisPoint, AxisWarp, Band, ColorWarper, MAX_PINS, Qualifier, WarpPin, WarpPoint,
+};
 
 use crate::gfx::{Color, Rect, rect};
 use crate::theme::*;
@@ -179,6 +181,75 @@ pub fn warper(ui: &mut Ui, r: Rect, w: &mut ColorWarper, selected: &mut Option<(
                 color,
             );
         }
+    }
+}
+
+/// Pin a color of the plane, if there is room for another pin.
+pub fn add_pin(w: &mut ColorWarper, [x, y]: [f32; 2]) -> Option<usize> {
+    if w.pins.len() >= MAX_PINS {
+        return None;
+    }
+    w.pins.push(WarpPin {
+        x,
+        y,
+        ..WarpPin::default()
+    });
+    Some(w.pins.len() - 1)
+}
+
+/// Click to pin a color, drag it where it should go. Dragging the place it came
+/// from moves the whole pin, a right click removes it.
+pub fn pins(ui: &mut Ui, r: Rect, w: &mut ColorWarper, selected: &mut usize) {
+    let radius = r.w.min(r.h) * 0.5;
+    let c = r.center();
+    let plane = rect(c[0] - radius, c[1] - radius, radius * 2.0, radius * 2.0);
+    ui.d.warp_plane(plane);
+    let to = |x: f32, y: f32| [c[0] + x * radius, c[1] - y * radius];
+    let ends = |p: &WarpPin| [to(p.x + p.dx, p.y + p.dy), to(p.x, p.y)];
+    let m = ui.i.mouse;
+    let near = {
+        let away = |p: [f32; 2]| (p[0] - m[0]).hypot(p[1] - m[1]);
+        let all = w.pins.iter().enumerate();
+        all.flat_map(|(i, p)| [0, 1].map(|end| (i * 2 + end, away(ends(p)[end]))))
+            .filter(|(_, d)| *d < 9.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(handle, _)| handle)
+    };
+    let res = ui.interact(id("warper pins"), plane);
+    if res.right
+        && let Some(handle) = near
+    {
+        w.pins.remove(handle / 2);
+        *selected = 0;
+    }
+    if res.pressed {
+        let there = [(m[0] - c[0]) / radius, (c[1] - m[1]) / radius];
+        let added = || add_pin(w, there).map(|i| i * 2);
+        ui.s.grabbed = near.or_else(added).unwrap_or(usize::MAX);
+        if ui.s.grabbed != usize::MAX {
+            *selected = ui.s.grabbed / 2;
+        }
+    }
+    if res.held
+        && res.drag != [0.0; 2]
+        && let Some(p) = w.pins.get_mut(ui.s.grabbed / 2)
+    {
+        let (x, y) = (res.drag[0] / radius, -res.drag[1] / radius);
+        if ui.s.grabbed % 2 == 0 {
+            (p.dx, p.dy) = (p.dx + x, p.dy + y);
+        } else {
+            (p.x, p.y) = (p.x + x, p.y + y);
+        }
+    }
+    for (i, p) in w.pins.iter().enumerate() {
+        let [target, from] = ends(p);
+        let color = if i == *selected { ACCENT } else { BRIGHT };
+        if i == *selected {
+            ui.d.circle(from, p.range * radius, 1.0, [1.0, 1.0, 1.0, 0.5]);
+        }
+        ui.d.line(from, target, 1.5, color);
+        ui.d.circle(from, 4.0, 1.5, color);
+        ui.d.disc(target, 4.5, color);
     }
 }
 

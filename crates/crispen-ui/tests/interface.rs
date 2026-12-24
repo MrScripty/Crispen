@@ -442,6 +442,15 @@ fn nodes_are_copied_and_shared() {
         .corrector(1)
         .unwrap();
     assert_eq!(other.warper.chroma_luma[0].points, points);
+    drop(s);
+    // Clicking the plane pins a color, dragging it moves the pin's target.
+    d.shell.app.warp_grid = 3;
+    d.settle();
+    d.drag([847.0, 814.0], [860.0, 800.0]);
+    let pins = d.grade().warper.pins.clone();
+    assert_eq!(pins.len(), 1, "{pins:?}");
+    assert!(pins[0].dx > 0.0 && pins[0].dy > 0.0, "{pins:?}");
+    d.shot("08-pins");
 }
 
 #[test]

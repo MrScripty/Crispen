@@ -371,6 +371,52 @@ impl AxisWarp {
     }
 }
 
+/// Moves the colors around one place of the hue/saturation plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WarpPin {
+    /// The color to move: saturation times the cosine and sine of its hue.
+    pub x: f32,
+    pub y: f32,
+    /// Where it goes, relative to its place.
+    pub dx: f32,
+    pub dy: f32,
+    /// Distance at which colors are no longer affected.
+    pub range: f32,
+    /// Stops of brightness.
+    pub exposure: f32,
+    /// 0..1 effect on tones below and above the pivot.
+    pub low: f32,
+    pub high: f32,
+    /// Lightness where `low` meets `high`: 0.56 is mid grey and 1 is white.
+    pub pivot: f32,
+}
+
+impl Default for WarpPin {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            dx: 0.0,
+            dy: 0.0,
+            range: 0.25,
+            exposure: 0.0,
+            low: 1.0,
+            high: 1.0,
+            pivot: 0.56,
+        }
+    }
+}
+
+impl WarpPin {
+    pub fn is_neutral(&self) -> bool {
+        (self.dx, self.dy, self.exposure) == (0.0, 0.0, 0.0)
+    }
+}
+
+/// The most pins of a warper.
+pub const MAX_PINS: usize = 32;
+
 params! {
     /// Hue/saturation mesh warp. Each point names a grid vertex by `hue` column
     /// and `sat` ring and moves it by `dx`/`dy` (radius of the plane is 1) and
@@ -379,6 +425,12 @@ params! {
         hue_steps: u32 = 12,
         sat_steps: u32 = 6,
         points: Vec<WarpPoint> = Vec::new(),
+        /// Pins at any place of the same plane, applied after the mesh. Each has a
+        /// place `x`, `y` (saturation times the cosine and sine of the hue, as when
+        /// sampling a color), a movement `dx`, `dy`, `exposure` in stops, `range`,
+        /// and its effect on tones `low` and `high` around `pivot`. A pin that
+        /// changes nothing holds the colors around it in place.
+        pins: Vec<WarpPin> = Vec::new(),
         /// Two grids of chroma against luma. Each has an `axis` in degrees and
         /// `points` with `chroma` column 0 to 8 (4 is neutral), `luma` row 0 to
         /// 6, and the movement `dx` toward the color and `dy` toward white.
@@ -1067,6 +1119,7 @@ impl Corrector {
             MAX_SAMPLES,
         )?;
         check("the color warper", self.warper.points.len(), 64 * 33)?;
+        check("the color warper's pins", self.warper.pins.len(), MAX_PINS)?;
         let cells = (AxisWarp::COLUMNS * AxisWarp::ROWS) as usize;
         for w in &self.warper.chroma_luma {
             check("a chroma and luma grid", w.points.len(), cells)?;
