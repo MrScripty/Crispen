@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crispen::core::cdl::Cdl;
+use crispen::core::color::hdr::LightLevel;
 use crispen::core::color::{Gamut, OutputTransform, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
@@ -17,8 +18,8 @@ use crispen::core::{ColorSpace, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
 use crispen::scene3d::{Object, SceneCamera};
 use crispen::{
-    ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, NodePlacement, Rendered,
-    Scope, ScopeKind, Session, Target, plot,
+    ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, LightInfo, NodePlacement,
+    Rendered, Scope, ScopeKind, Session, Target, plot,
 };
 #[cfg(feature = "objects")]
 use crispen::{JobState, ObjectJob, ObjectStatus, Search};
@@ -597,6 +598,11 @@ methods! {
         let job = s.start_export(ExportRequest {
             clip: p.clip, followed_by: p.followed_by, path: p.path, format, range: p.range, output: None,
             fit: p.max_size.map(|m| [m, m]), eyes: eyes(p.eyes)?, overwrite: p.overwrite,
+            light: match (p.light_level, p.measure_light) {
+                (Some([max_cll, max_fall]), _) => LightInfo::Known(LightLevel { max_cll, max_fall }),
+                (None, true) => LightInfo::Measure,
+                (None, false) => LightInfo::Unknown,
+            },
         })?;
         data(serde_json::to_value(job.status()).expect("plain data"))
     };
@@ -1038,6 +1044,13 @@ params! {
         /// For stereoscopic clips: `left` (default), `right`, `side-by-side`,
         /// `top-bottom`, `anaglyph` or `difference`.
         eyes: Option<String>,
+        /// For PQ videos in `h265` and `prores-422-hq`, which always name the
+        /// mastering display: render everything once before, to write how bright
+        /// it gets (MaxCLL and MaxFALL). `light` in `get_exports` holds the result.
+        #[serde(default)]
+        measure_light: bool,
+        /// MaxCLL and MaxFALL in cd/m², if they are known already.
+        light_level: Option<[u16; 2]>,
         #[serde(default)] overwrite: bool,
     }
     CancelExport { export: u32, }

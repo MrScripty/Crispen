@@ -341,6 +341,7 @@ fn exports_match_the_viewer_and_protect_files() {
         output: None,
         fit: None,
         eyes: Eyes::default(),
+        light: LightInfo::Unknown,
         overwrite,
     };
     let png = ExportFormat::Still(StillFormat::Png16);
@@ -631,6 +632,86 @@ fn temporal_noise_reduction_uses_the_neighbouring_frames() {
         let after = spread(&render(&mut s, clip, frame));
         assert!(after < before * 0.7, "frame {frame}: {before} to {after}");
     }
+}
+
+#[test]
+fn hdr10_videos_name_their_display_and_light() {
+    if !crispen::io::ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let dir = Dir::new("hdr10");
+    // One frame has a bright half; the output is what the file holds.
+    let path = dir.sequence(3, |n, x, _| [if n == 1 && x < 160 { 0.75 } else { 0.4 }; 3]);
+    let mut s = Session::new();
+    let pq: ColorSpace = "rec2100-pq".parse().unwrap();
+    let clip = s.import(&path, Some(pq)).unwrap();
+    s.edit(None, |p| {
+        p.color.timeline = pq;
+        p.color.output.space = pq;
+        p.color.output.peak_nits = 2000.0;
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let request = |name: &str, format, light| ExportRequest {
+        clip,
+        followed_by: Vec::new(),
+        path: dir.0.join(name),
+        format: ExportFormat::Video(format),
+        range: None,
+        output: None,
+        fit: None,
+        eyes: Eyes::default(),
+        light,
+        overwrite: false,
+    };
+    let nits = |v: f32| (crispen::core::Transfer::Pq.decode(v) * 100.0).round();
+    let (bright, dark) = (nits(0.75), nits(0.4));
+    for (name, format) in [
+        ("a.mp4", VideoFormat::H265),
+        ("a.mov", VideoFormat::ProRes422Hq),
+    ] {
+        let r = request(name, format, LightInfo::Measure);
+        let job = s.start_export(r).unwrap();
+        assert_eq!(wait(&job), JobState::Done);
+        let status = job.status();
+        assert_eq!((status.done, status.total), (6, 6));
+        let light = status.light.unwrap();
+        assert!(
+            (light.max_cll as f32 - bright).abs() <= 2.0,
+            "{light:?}, {bright}"
+        );
+        let half = (bright + dark) / 2.0;
+        assert!(
+            (light.max_fall as f32 - half).abs() <= 2.0,
+            "{light:?}, {half}"
+        );
+
+        let out = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v",
+                "-read_intervals",
+                "%+#1",
+            ])
+            .args(["-show_frames", "-show_streams"])
+            .arg(dir.0.join(name))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for want in [
+            "green_x=8500/50000".to_owned(),
+            "max_luminance=20000000/10000".to_owned(),
+            format!("max_content={}", light.max_cll),
+            format!("max_average={}", light.max_fall),
+        ] {
+            assert!(text.contains(&want), "{name}: no {want} in {text}");
+        }
+    }
+    let refused = s.start_export(request("b.mov", VideoFormat::DnxhrHqx, LightInfo::Measure));
+    assert!(refused.is_err());
 }
 
 #[test]
@@ -954,6 +1035,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         output: None,
         fit: None,
         eyes: Eyes::default(),
+        light: LightInfo::Unknown,
         overwrite: false,
     };
     let job = s.start_export(request).unwrap();
@@ -984,6 +1066,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         output: None,
         fit: None,
         eyes: Eyes::default(),
+        light: LightInfo::Unknown,
         overwrite: false,
     };
     let trimmed = ExportRequest {
@@ -1261,6 +1344,7 @@ fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
             output: None,
             fit: None,
             eyes: Eyes::default(),
+            light: LightInfo::Unknown,
             overwrite: false,
         })
         .unwrap();

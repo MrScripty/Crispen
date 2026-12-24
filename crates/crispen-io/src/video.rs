@@ -4,12 +4,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
+use crispen_core::color::hdr::Mastering;
 use crispen_core::color::{ColorSpace, Gamut, Transfer};
 use crispen_core::spare;
 use crispen_core::yuv::YuvFormat;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::hdr;
 use crate::mov::{Fragments, Frames, rate};
 use crate::nvenc::{self, Codec};
 use crate::sound::{self, SoundPart};
@@ -553,6 +555,8 @@ pub struct VideoOptions<'a> {
     /// How the frames' code values are encoded; written into the file's tags.
     pub space: ColorSpace,
     pub audio: Option<Audio<'a>>,
+    /// Written into H.265 and ProRes 422 HQ files.
+    pub mastering: Option<Mastering>,
     /// Frames come as finished ProRes, for [`VideoWriter::write_coded`].
     pub coded: bool,
 }
@@ -737,7 +741,14 @@ impl VideoWriter {
                 let to = matrix.trim_end_matches("nc");
                 c.args(["-vf", &format!("scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix={to}:out_range=tv")]);
             }
-            c.args(o.format.arguments());
+            let mut arguments: Vec<_> =
+                o.format.arguments().iter().map(|a| a.to_string()).collect();
+            if o.format == VideoFormat::H265
+                && let (Some(m), Some(last)) = (&o.mastering, arguments.last_mut())
+            {
+                *last += &hdr::x265(m);
+            }
+            c.args(arguments);
             tagged(&mut c);
         }
         c.args([
@@ -756,7 +767,11 @@ impl VideoWriter {
         let input = if sessions.is_empty() {
             Input::Whole(Feeder::start(stdin, 1))
         } else {
-            Input::Split(Split::start(sessions, group, stdin))
+            Input::Split({
+                let message = o.mastering.filter(|_| o.format == VideoFormat::H265);
+                let message = message.as_ref().map(hdr::hevc_message);
+                Split::start(sessions, group, message, stdin)
+            })
         };
         let stream = o.coded.then(|| Fragments::new(o.fps));
         let mut writer = Self {
@@ -770,7 +785,11 @@ impl VideoWriter {
             stream,
         };
         if let Some(s) = &writer.stream {
-            writer.send(s.start([o.width, o.height], code_points(o.space)))?;
+            writer.send(s.start(
+                [o.width, o.height],
+                code_points(o.space),
+                o.mastering.as_ref(),
+            ))?;
         }
         Ok(writer)
     }

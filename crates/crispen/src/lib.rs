@@ -50,7 +50,7 @@ pub use crispen_scene as scene3d;
 #[cfg(feature = "objects")]
 pub use crispen_segment as segment;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
-pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState};
+pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};
 pub use live::{LiveColor, LiveObjects, LivePicture};
 pub use masks::MaskLibrary;
 #[cfg(feature = "objects")]

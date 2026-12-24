@@ -9,6 +9,7 @@ mod braw;
 mod dpx;
 mod exr_file;
 mod find;
+mod hdr;
 pub mod icc;
 mod media;
 mod mov;

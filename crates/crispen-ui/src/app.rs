@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use crispen::core::color::{Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap};
+use crispen::core::color::{
+    Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
+};
 use crispen::core::grade::animate::{at_frame, get_param, key_changes};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState, NodePlacement,
-    Project, Scope, Session, Stereo, StillId, Target,
+    Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState, LightInfo,
+    NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -138,6 +140,7 @@ pub struct App {
     export_format: usize,
     export_all: bool,
     export_joined: bool,
+    export_light: bool,
     export_range: [f32; 2],
     export_size: usize,
     export_eyes: usize,
@@ -254,6 +257,7 @@ impl App {
             export_format: 0,
             export_all: true,
             export_joined: false,
+            export_light: false,
             export_range: [0.0, 0.0],
             export_size: 0,
             export_eyes: 0,
@@ -556,6 +560,10 @@ impl App {
                     Some([1920, 1080]),
                     Some([1280, 720]),
                 ][self.export_size];
+                let light = match self.export_light && carries_light(s, format) {
+                    true => LightInfo::Measure,
+                    false => LightInfo::Unknown,
+                };
                 s.start_export(ExportRequest {
                     clip,
                     followed_by,
@@ -565,6 +573,7 @@ impl App {
                     output: None,
                     fit,
                     eyes: EYES[self.export_eyes].1,
+                    light,
                     overwrite: true,
                 })?;
                 self.left_tab = 3;
@@ -1181,6 +1190,10 @@ impl App {
                 &n,
             );
         }
+        if carries_light(s, all[self.export_format].1) {
+            let row = r.take_top(ROW);
+            ui.check(row, "Measure HDR10 light", &mut self.export_light);
+        }
         r.take_top(4.0);
         if ui.button_if(r.take_top(26.0), "Export clip…", self.clip.is_some()) {
             let file = match all[self.export_format].1 {
@@ -1221,7 +1234,10 @@ impl App {
                     );
                     String::new()
                 }
-                JobState::Done => format!("Done, {} frames", st.total),
+                JobState::Done => match st.light {
+                    Some(l) => format!("Done, MaxCLL {}, MaxFALL {}", l.max_cll, l.max_fall),
+                    None => format!("Done, {} frames", st.total),
+                },
                 JobState::Cancelled => "Stopped".into(),
                 JobState::Failed { message } => message.clone(),
             };
@@ -1641,6 +1657,13 @@ impl App {
             self.act(|a, s| a.save(s));
         }
     }
+}
+
+/// Whether a file of this kind says how bright its pictures are.
+fn carries_light(s: &Session, format: ExportFormat) -> bool {
+    let pq = s.project().color.output.space.transfer == Transfer::Pq;
+    let kinds = [VideoFormat::H265, VideoFormat::ProRes422Hq].map(ExportFormat::Video);
+    pq && kinds.contains(&format)
 }
 
 fn exporting(s: &Session) -> bool {

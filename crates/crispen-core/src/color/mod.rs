@@ -2,6 +2,7 @@
 
 pub mod aces2;
 pub mod gamut;
+pub mod hdr;
 pub mod perceptual;
 pub mod render;
 pub mod space;
