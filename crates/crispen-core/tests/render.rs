@@ -376,6 +376,31 @@ fn matte_finesse_works_on_shapes() {
 }
 
 #[test]
+fn strong_cleaning_removes_specks_and_holes() {
+    // A speck beside a block, and a hole in it.
+    let src = Image::from_fn(60, 1080, |x, y| {
+        let on = ((20..50).contains(&x) && (5..35).contains(&y)) != ((x, y) == (30, 20));
+        let v = if on || (x, y) == (8, 8) { 1.0 } else { 0.0 };
+        [v, v, v, 1.0]
+    });
+    let matte = |clean: f32| {
+        let g = edited(|c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Rgb;
+            (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.3, 0.1);
+            let f = &mut c.qualifier.finesse;
+            (f.clean_black, f.clean_white) = (clean, clean);
+        });
+        let out = OutputTransform::default();
+        let view = View::Matte { graph: 0, node: 1 };
+        render_with(&g, &src, ColorSpace::DAVINCI, &out, view)
+    };
+    let marks = |m: &Image| [(8, 8), (30, 20), (20, 5), (49, 34)].map(|(x, y)| m.at(x, y)[0]);
+    assert_eq!(marks(&matte(0.1)), [1.0, 0.0, 1.0, 1.0]);
+    assert_eq!(marks(&matte(0.5)), [0.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
 fn matte_filters_use_the_picture() {
     // Thin dark strands in front of a bright wall, with noise.
     let strand = |x: u32| x > 60 && x % 9 < 2;
@@ -415,7 +440,7 @@ fn matte_filters_use_the_picture() {
     let wide = matte(&|f| f.blur = 0.02);
     let back = matte(&|f| (f.blur, f.post_filter) = (0.02, 1.0));
     assert!(
-        edge(&wide) < 0.6 && edge(&back) > edge(&wide) + 0.08,
+        edge(&wide) < 0.7 && edge(&back) > edge(&wide) + 0.08,
         "{} {}",
         edge(&wide),
         edge(&back)

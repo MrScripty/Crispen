@@ -698,6 +698,9 @@ const GUIDE_REACH: f32 = 0.012;
 /// Differences of the picture that a post-filter takes for noise, squared.
 const GUIDE_NOISE: f32 = 2e-5;
 
+/// From this strength on, cleaning black or white also removes specks or holes.
+pub(crate) const SPECKS_FROM: f32 = 0.2;
+
 /// Differences in brightness that shadows and highlights take for the edge of an
 /// area, squared. Fitted to DaVinci Resolve, like the default reach.
 const TONE_EDGE: f32 = 0.01;
@@ -965,6 +968,24 @@ impl<'a> Builder<'a> {
     fn refine_matte(&mut self, k: TexId, shrink_grow: f32, blur: f32) -> TexId {
         let k = self.grow(k, shrink_grow);
         self.soften(k, blur)
+    }
+
+    /// Take away specks (`sign` −1) or holes (1) of a pixel or two at HD size.
+    fn without_specks(&mut self, k: TexId, strength: f32, sign: f32) -> TexId {
+        let share = crate::math::ramp(SPECKS_FROM, 0.5, strength);
+        let size = self.size();
+        // In a small preview such specks have disappeared already.
+        let reach = (size[1] as f32 / 1080.0).round() as u32;
+        if share == 0.0 || reach == 0 {
+            return k;
+        }
+        let mut clean = k;
+        for sign in [sign, -sign] {
+            for axis in 0..2 {
+                clean = self.pass(Op::Morph, &[clean], size, &[axis, reach], &[sign]);
+            }
+        }
+        self.pass(Op::Lerp, &[k, clean], size, &[], &[share])
     }
 
     /// Grow a matte by a radius, or shrink it by a negative one. Lines along
@@ -1532,6 +1553,8 @@ impl<'a> Builder<'a> {
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
+            k = self.without_specks(k, finesse.clean_black, -1.0);
+            k = self.without_specks(k, finesse.clean_white, 1.0);
             k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
             k = self.soften(k, finesse.blur);
             self.fit_to(clean, k, finesse.post_filter)
@@ -2128,15 +2151,10 @@ impl<'a> Builder<'a> {
             let f = &q.finesse;
             let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
             self.put(at + node::Q_TONE, &tone);
-            let clean = |v: f32| 0.6 * v.max(0.0).sqrt();
+            let [black, white] = f.cleaning();
             self.put(
                 at + node::Q_LEVELS,
-                &[
-                    f.black_clip,
-                    f.white_clip,
-                    clean(f.clean_black),
-                    clean(f.clean_white),
-                ],
+                &[f.black_clip, f.white_clip, black, white],
             );
             self.params[at + node::Q_IN_OUT] = f.in_out;
         }

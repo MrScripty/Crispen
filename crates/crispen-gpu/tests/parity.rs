@@ -339,7 +339,7 @@ fn every_tool_matches_the_reference() {
             let f = &mut c.qualifier.finesse;
             (f.denoise, f.open_close, f.shrink_grow) = (0.2, -0.03, -0.01);
             (f.shadow, f.midtone, f.highlight) = (1.3, 0.9, 1.2);
-            (f.clean_black, f.clean_white, f.in_out) = (0.02, 0.03, 0.2);
+            (f.clean_black, f.clean_white, f.in_out) = (0.02, 0.4, 0.2);
             c.primaries.saturation = 0.2;
         }),
         Case::new("matte filters", |c| {

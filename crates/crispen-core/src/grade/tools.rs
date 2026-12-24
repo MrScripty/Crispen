@@ -638,9 +638,10 @@ params! {
         highlight: f32 = 1.0,
         black_clip: f32 = 0.0,
         white_clip: f32 = 1.0,
-        /// 0..1 removes stray low values, quickly at first.
+        /// 0..1 removes stray low values, quickly at first. Above 0.2 the
+        /// smallest specks go too, however strong they are.
         clean_black: f32 = 0.0,
-        /// 0..1 fills holes.
+        /// 0..1 fills up high values, and above 0.2 the smallest holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
         /// 0..1 fits the finished matte to the edges in the picture, such as hair.
@@ -652,12 +653,35 @@ params! {
 }
 
 impl MatteFinesse {
+    /// The part of the range that cleaning black and white takes away.
+    pub(crate) fn cleaning(&self) -> [f32; 2] {
+        [self.clean_black, self.clean_white].map(|v| 0.6 * v.max(0.0).sqrt())
+    }
+
+    /// Leave out what needs neighbouring pixels.
+    pub fn strip_spatial(&mut self) {
+        // Clipping alone does the same to a single pixel.
+        let [black, white] = self.cleaning();
+        self.black_clip += (self.white_clip - self.black_clip) * black;
+        self.white_clip -= (self.white_clip - self.black_clip) * white;
+        *self = Self {
+            shadow: self.shadow,
+            midtone: self.midtone,
+            highlight: self.highlight,
+            black_clip: self.black_clip,
+            white_clip: self.white_clip,
+            in_out: self.in_out,
+            ..Self::default()
+        };
+    }
+
     /// Whether the matte needs neighbouring pixels.
     pub fn is_spatial(&self) -> bool {
         self.blur > 0.0
             || self.denoise > 0.0
             || self.pre_filter > 0.0
             || self.post_filter > 0.0
+            || self.clean_black.max(self.clean_white) > crate::engine::plan::SPECKS_FROM
             || self.shrink_grow != 0.0
             || self.open_close != 0.0
     }
