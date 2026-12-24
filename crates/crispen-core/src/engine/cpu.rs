@@ -108,6 +108,15 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Down => down(src[0], p.u[0], x, y),
             Op::Blur => blur(src[0], p, x, y),
             Op::Atrous => atrous(src[0], p, x, y),
+            Op::GuideMean => guide_mean(src[0], p, x, y),
+            Op::GuideSolve => guide_solve([at(0), at(1), at(2), at(3)], p.f[0]),
+            Op::GuideApply => {
+                let (fit, k) = (soft(1), at(2)[0]);
+                let fitted = dot(rgb(fit), rgb(at(0))) + fit[3];
+                // Faint traces are noise.
+                let fitted = ((fitted - 0.06) / 0.88).clamp(0.0, 1.0);
+                [mix(k, fitted, p.f[0]); 4]
+            }
             Op::Lerp => {
                 let (a, b) = (soft(0), soft(1));
                 std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
@@ -366,6 +375,56 @@ fn resample(src: &Image, f: &[f32; 8], s: Site) -> [f32; 4] {
         return sum.map(|v| v / (n * n) as f32);
     }
     sharp(src, x, y)
+}
+
+fn guide_mean(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let reach = p.u[1] as i32;
+    let rate = 1.0 / (2.0 * p.f[0] * p.f[0]);
+    let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+    for i in -reach..=reach {
+        let (dx, dy) = if p.u[0] == 0 { (i, 0) } else { (0, i) };
+        let [r, g, b, k] = src.clamped(x as i32 + dx, y as i32 + dy);
+        let v = match p.u[2] {
+            0 => [r, g, b, k],
+            1 => [r * k, g * k, b * k, 0.0],
+            2 => [r * r, g * g, b * b, 0.0],
+            _ => [r * g, r * b, g * b, 0.0],
+        };
+        let w = (-((i * i) as f32) * rate).exp();
+        sum = std::array::from_fn(|c| sum[c] + v[c] * w);
+        total += w;
+    }
+    sum.map(|v| v / total)
+}
+
+/// Least squares, the covariance of the guide, inverted, times its covariance with
+/// the matte, gives the direction in which colors turn from outside to inside.
+/// It is scaled up by as much as blurring took from the matte's contrast, which
+/// restores the edge. Where colors say little about the matte, its average stays.
+fn guide_solve([mean, with, squares, mixed]: [[f32; 4]; 4], noise: f32) -> [f32; 4] {
+    let m = rgb(mean);
+    let v: Rgb = std::array::from_fn(|c| with[c] - m[c] * mean[3]);
+    let own: Rgb = std::array::from_fn(|c| (squares[c] - m[c] * m[c]).max(0.0));
+    // A share of the variance keeps colors along one line solvable.
+    let noise = noise + 0.002 * (own[0] + own[1] + own[2]);
+    let [rr, gg, bb] = own.map(|v| v + noise);
+    let (rg, rb, gb) = (
+        mixed[0] - m[0] * m[1],
+        mixed[1] - m[0] * m[2],
+        mixed[2] - m[1] * m[2],
+    );
+    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
+    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
+    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
+    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    let k = mean[3];
+    let both = (k * (1.0 - k)).max(1e-4);
+    let explained = dot(share, v) / both;
+    // Far inside and outside there is nothing to find.
+    let trust = ramp(0.02, 0.1, explained) * ramp(0.0, 0.08, both);
+    let gain = trust / explained.max(0.02).sqrt();
+    let share = share.map(|s| s * gain);
+    with_alpha(share, k - dot(share, m))
 }
 
 /// Undo a lens: every point is fetched from where the lens put it.

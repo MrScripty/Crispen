@@ -1101,4 +1101,5 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     c.primaries.midtone_detail = 0.0;
     let f = &mut c.qualifier.finesse;
     (f.denoise, f.blur, f.shrink_grow, f.open_close) = (0.0, 0.0, 0.0, 0.0);
+    (f.pre_filter, f.post_filter) = (0.0, 0.0);
 }

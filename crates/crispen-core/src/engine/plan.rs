@@ -61,6 +61,18 @@ pub enum Op {
     Blur,
     /// Edge-aware wavelet step. `u = [spacing]`, `f = [luma, chroma]`.
     Atrous,
+    /// Gaussian averages for [`Op::GuideSolve`] of a guide in RGB with a matte in
+    /// alpha. `u = [axis, reach, what]`, `f = [sigma]`; averages the values (0),
+    /// guide times matte (1), or products of the guide with itself: rr, gg, bb
+    /// (2) and rg, rb, gb (3).
+    GuideMean,
+    /// How the matte follows from the guide around each pixel: the share of red,
+    /// green and blue, and a constant. Inputs: the four averages. `f = [variance
+    /// that counts as noise]`.
+    GuideSolve,
+    /// The matte as it follows from the guide. Inputs: guide, solution, matte.
+    /// `f = [amount]`.
+    GuideApply,
     /// `mix(in0, in1, f0)`.
     Lerp,
     /// Local contrast against a blurred image. `f = [amount]`.
@@ -672,6 +684,12 @@ const MAX_TEMPORAL: u32 = 5;
 /// Farthest that motion blur reaches to each side, as a fraction of image height.
 const MAX_STREAK: f32 = 0.05;
 
+/// How far a post-filter looks for edges at most, as a fraction of image height.
+const GUIDE_REACH: f32 = 0.012;
+
+/// Differences of the picture that a post-filter takes for noise, squared.
+const GUIDE_NOISE: f32 = 2e-5;
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -762,15 +780,20 @@ impl<'a> Builder<'a> {
         self.pass(Op::Resample, &[source], self.size(), &[], &f)
     }
 
+    /// The ungraded picture as framed.
+    fn framed(&mut self) -> TexId {
+        if self.frame == self.rq.frame {
+            return self.base;
+        }
+        let source = self.source(self.frame);
+        self.resample(source)
+    }
+
     /// The ungraded picture as framed and as small as an outline, and where a
     /// framed pixel lies in the small one. Outlines and depth are fitted to it.
     fn guides(&mut self) -> ([TexId; 2], [f32; 6]) {
         let source = self.source(self.frame);
-        let framed = if self.frame == self.rq.frame {
-            self.base
-        } else {
-            self.resample(source)
-        };
+        let framed = self.framed();
         let [w, h] = self.rq.source_size.map(|s| s as f32 / MASK_SIZE as f32);
         let f = [w, 0.0, 0.0, 0.0, h, 0.0, w.min(h).max(1.0)];
         let small = self.pass(Op::Resample, &[source], [MASK_SIZE as u32; 2], &[], &f);
@@ -790,6 +813,7 @@ impl<'a> Builder<'a> {
         let (guides, f) = self.guides();
         let k = self.pass(Op::Object, &guides, size, &[at as u32], &f);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
+        let k = self.fit_to_source(k, o.post_filter);
         self.key_of(k, o.invert, linked)
     }
 
@@ -829,6 +853,7 @@ impl<'a> Builder<'a> {
         let f = [d.low, d.high, d.low_soft.max(0.0), d.high_soft.max(0.0)];
         let k = self.pass(Op::DepthRange, &[depth], self.size(), &[], &f);
         let k = self.refine_matte(k, d.shrink_grow, d.blur);
+        let k = self.fit_to_source(k, d.post_filter);
         self.key_of(k, d.invert, linked)
     }
 
@@ -947,6 +972,44 @@ impl<'a> Builder<'a> {
             }
         }
         k
+    }
+
+    fn fit_to_source(&mut self, k: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return k;
+        }
+        let picture = self.framed();
+        self.fit_to(picture, k, strength)
+    }
+
+    /// Fit a matte to the edges of a picture, after the guided filter of He, Sun
+    /// and Tang (2010): around each pixel, find how colors inside and outside
+    /// differ, and take the matte from the picture that way.
+    fn fit_to(&mut self, picture: TexId, k: TexId, strength: f32) -> TexId {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength == 0.0 {
+            return k;
+        }
+        let sigma = self.pixels(GUIDE_REACH * strength).max(1.0);
+        let factor = (sigma / 2.0).floor().clamp(1.0, 16.0) as u32;
+        let size = self.size();
+        let small = size.map(|s| s.div_ceil(factor));
+        let mut both = self.pass(Op::ObjectKey, &[picture, k], size, &[], &[]);
+        if factor > 1 {
+            both = self.pass(Op::Down, &[both], small, &[factor], &[]);
+        }
+        let sigma = [sigma / factor as f32];
+        let reach = (sigma[0] * 2.5).ceil() as u32;
+        let mut mean = |from, what| {
+            let row = self.pass(Op::GuideMean, &[from], small, &[0, reach, what], &sigma);
+            self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &sigma)
+        };
+        let means = [0, 1, 2, 3].map(|what| mean(both, what));
+        let fit = self.pass(Op::GuideSolve, &means, small, &[], &[GUIDE_NOISE]);
+        let row = self.pass(Op::GuideMean, &[fit], small, &[0, reach, 0], &sigma);
+        let fit = self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &sigma);
+        let amount = [(strength * 10.0).min(1.0)];
+        self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
     }
 
     fn soften(&mut self, k: TexId, blur: f32) -> TexId {
@@ -1408,7 +1471,14 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let mut k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
+            let mut even = clean;
+            if finesse.pre_filter > 0.0 {
+                for i in 0..3 {
+                    let t = finesse.pre_filter * 0.7f32.powi(i);
+                    even = self.pass(Op::Atrous, &[even], size, &[1 << i], &[t * 0.1, t * 0.2]);
+                }
+            }
+            let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             if finesse.denoise > 0.0 {
                 for i in 0..4 {
                     let f = [finesse.denoise.sqrt() * 0.7f32.powi(i), 1.0];
@@ -1419,7 +1489,8 @@ impl<'a> Builder<'a> {
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
             k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
-            self.soften(k, finesse.blur)
+            k = self.soften(k, finesse.blur);
+            self.fit_to(clean, k, finesse.post_filter)
         });
 
         let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);

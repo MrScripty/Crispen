@@ -884,6 +884,10 @@ impl App {
                 ("Blur", "blur", &mut f.blur, &small),
                 ("In / out", "in_out", &mut f.in_out, &SIGNED),
             ],
+            [
+                ("Pre-filter", "pre_filter", &mut f.pre_filter, &UNIT),
+                ("Post-filter", "post_filter", &mut f.post_filter, &UNIT),
+            ],
         ];
         for row in rows {
             let r = side.take_top(25.0);
@@ -1384,6 +1388,13 @@ impl App {
             &mut o.blur,
             &number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
         );
+        ui.slider(
+            r.take_top(26.0),
+            "Post-filter",
+            "object.post_filter",
+            &mut o.post_filter,
+            &UNIT,
+        );
     }
 
     #[cfg(not(feature = "objects"))]
@@ -1481,6 +1492,7 @@ impl App {
                 &mut d.blur,
                 number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
             ),
+            ("Post-filter", "post_filter", &mut d.post_filter, part(0.0)),
         ] {
             ui.slider(left.take_top(26.0), name, &format!("depth.{path}"), v, &n);
         }

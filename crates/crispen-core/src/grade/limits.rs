@@ -97,6 +97,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("windows.track.scale", 0.0, 1000.0),
     ("object.shrink_grow", -0.25, 0.25),
     ("object.blur", 0.0, 0.25),
+    ("object.post_filter", 0.0, 1.0),
     ("depth.shrink_grow", -0.25, 0.25),
     ("depth.blur", 0.0, 0.25),
     ("depth.*", 0.0, 1.0),

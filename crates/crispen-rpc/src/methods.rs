@@ -146,7 +146,7 @@ methods! {
     #[cfg(feature = "objects")]
     const OBJECT_METHODS;
 
-    /// Limit a node to a person or thing in the picture. `points` are positions on it, `exclude` positions that must stay off it, both as `[x, y]` fractions of the picture. A point usually selects the whole object; exclude a part to narrow it down. With `add`, the points refine what the node already has, for example on a later frame where it went wrong. Only this frame gets an outline; use `track_object` for the others. Check the result with `view_frame` and view `highlight`. `object` in `adjust_node` holds `invert`, `shrink_grow` and `blur`.
+    /// Limit a node to a person or thing in the picture. `points` are positions on it, `exclude` positions that must stay off it, both as `[x, y]` fractions of the picture. A point usually selects the whole object; exclude a part to narrow it down. With `add`, the points refine what the node already has, for example on a later frame where it went wrong. Only this frame gets an outline; use `track_object` for the others. Check the result with `view_frame` and view `highlight`. `object` in `adjust_node` holds `invert`, `shrink_grow`, `blur` and `post_filter`, which finds hair and other fine edges.
     job select_object(SelectObject) = |s, p| {
         let points = |list: Vec<[f32; 2]>, exclude| list.into_iter().map(move |[x, y]| ObjectPoint { x, y, exclude });
         let all: Vec<_> = points(p.points, false).chain(points(p.exclude, true)).collect();

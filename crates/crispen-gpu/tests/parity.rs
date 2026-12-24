@@ -342,6 +342,14 @@ fn every_tool_matches_the_reference() {
             (f.clean_black, f.clean_white, f.in_out) = (0.02, 0.03, 0.2);
             c.primaries.saturation = 0.2;
         }),
+        Case::new("matte filters", |c| {
+            c.qualifier.enabled = true;
+            c.qualifier.saturation.low = 0.1;
+            c.qualifier.saturation.low_soft = 0.1;
+            let f = &mut c.qualifier.finesse;
+            (f.pre_filter, f.blur, f.post_filter) = (0.6, 0.02, 0.8);
+            c.primaries.saturation = 0.2;
+        }),
         Case::new("3d qualifier", |c| {
             c.qualifier.enabled = true;
             c.qualifier.mode = QualifierMode::ThreeD;
@@ -422,6 +430,7 @@ fn every_tool_matches_the_reference() {
     let mut cut = Case::new("object cleanup", |c| {
         object(c);
         (c.object.invert, c.object.blur, c.object.shrink_grow) = (true, 0.01, 0.02);
+        c.object.post_filter = 0.5;
         c.blur.sharpen = 0.3;
         c.windows.push(Window::default());
     });
@@ -479,7 +488,7 @@ fn every_tool_matches_the_reference() {
             c.primaries.offset.master = 0.1;
             c.depth.enabled = true;
             (c.depth.high, c.depth.invert) = ([1.0, 0.6][i], i == 1);
-            c.depth.shrink_grow = 0.01;
+            (c.depth.shrink_grow, c.depth.post_filter) = (0.01, 0.3);
         });
         c.sizing.zoom = [1.0, 1.3][i];
         c.tolerance = 2e-3;

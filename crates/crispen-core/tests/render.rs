@@ -376,6 +376,63 @@ fn matte_finesse_works_on_shapes() {
 }
 
 #[test]
+fn matte_filters_use_the_picture() {
+    // Thin dark strands in front of a bright wall, with noise.
+    let strand = |x: u32| x > 60 && x % 9 < 2;
+    let noise = |x: u32, y: u32| ((x * 7919 + y * 104_729) % 97) as f32 / 97.0 - 0.5;
+    let picture = Image::from_fn(120, 80, |x, y| {
+        let v = if x <= 40 || strand(x) { 0.2 } else { 0.7 };
+        let v = v + 0.12 * noise(x, y);
+        [v, v * 0.9, v * 0.8, 1.0]
+    });
+    let matte = |set: &dyn Fn(&mut MatteFinesse)| {
+        let g = edited(|c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Rgb;
+            (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.55, 0.5);
+            set(&mut c.qualifier.finesse);
+        });
+        let out = OutputTransform::default();
+        let view = View::Matte { graph: 0, node: 1 };
+        render_with(&g, &picture, ColorSpace::DAVINCI, &out, view)
+    };
+    // How far apart strands and wall are, and how uneven the wall.
+    let apart = |m: &Image| {
+        let row = |on: bool| (64..110).filter(move |x| strand(*x) == on);
+        let mean = |on: bool| row(on).map(|x| m.at(x, 40)[0]).sum::<f32>() / row(on).count() as f32;
+        mean(false) - mean(true)
+    };
+    let uneven = |m: &Image| {
+        let v = (10..70).map(|y| m.at(50, y)[0]);
+        v.clone().fold(0.0, f32::max) - v.fold(1.0, f32::min)
+    };
+    let soft = matte(&|f| f.blur = 0.015);
+    let fitted = matte(&|f| (f.blur, f.post_filter) = (0.015, 1.0));
+    assert!(apart(&soft) < 0.45, "{}", apart(&soft));
+    assert!(apart(&fitted) > 0.45, "{}", apart(&fitted));
+    // An edge that was blurred gets steeper again.
+    let edge = |m: &Image| m.at(42, 40)[0] - m.at(38, 40)[0];
+    let wide = matte(&|f| f.blur = 0.03);
+    let back = matte(&|f| (f.blur, f.post_filter) = (0.03, 1.0));
+    assert!(
+        edge(&wide) < 0.6 && edge(&back) > edge(&wide) + 0.15,
+        "{} {}",
+        edge(&wide),
+        edge(&back)
+    );
+
+    let plain = matte(&|_| {});
+    let calm = matte(&|f| f.pre_filter = 1.0);
+    assert!(
+        uneven(&calm) < uneven(&plain) * 0.5,
+        "{} {}",
+        uneven(&calm),
+        uneven(&plain)
+    );
+    assert!(apart(&calm) > apart(&plain) * 0.95);
+}
+
+#[test]
 fn parallel_mix_averages_and_layer_uses_the_top_key() {
     let src = Image::from_fn(8, 8, |_, _| [0.4, 0.4, 0.4, 1.0]);
     let mut g = edited(|c| c.primaries.offset.master = 0.1);

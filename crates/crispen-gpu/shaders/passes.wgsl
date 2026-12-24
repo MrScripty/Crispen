@@ -237,6 +237,64 @@ fn atrous(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn guide_mean(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.y);
+    let rate = 1.0 / (2.0 * A.f0.x * A.f0.x);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = -reach; i <= reach; i++) {
+        var v = load(t0, vec2<i32>(id.xy) + axis() * i);
+        switch A.u0.z {
+            case 0u: {}
+            case 1u: { v = vec4<f32>(v.rgb * v.a, 0.0); }
+            case 2u: { v = vec4<f32>(v.rgb * v.rgb, 0.0); }
+            default: { v = vec4<f32>(v.rrg * v.gbb, 0.0); }
+        }
+        let w = exp(-f32(i * i) * rate);
+        sum += v * w;
+        total += w;
+    }
+    put(id, sum / total);
+}
+
+// See guide_solve in cpu.rs.
+@compute @workgroup_size(8, 8)
+fn guide_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let mean = textureLoad(t0, p, 0);
+    let m = mean.rgb;
+    let v = textureLoad(t1, p, 0).rgb - m * mean.a;
+    var own = max(textureLoad(t2, p, 0).rgb - m * m, vec3<f32>(0.0));
+    let noise = A.f0.x + 0.002 * (own.r + own.g + own.b);
+    own += noise;
+    let mixed = textureLoad(t3, p, 0).rgb - m.rrg * m.gbb;
+    let rg = mixed.x;
+    let rb = mixed.y;
+    let gb = mixed.z;
+    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
+    let d = own.r * own.b - rb * rb;
+    let e = rg * rb - own.r * gb;
+    let f = own.r * own.g - rg * rg;
+    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
+    var share = vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
+    let both = max(mean.a * (1.0 - mean.a), 1e-4);
+    let explained = dot(share, v) / both;
+    share *= ramp(0.02, 0.1, explained) * ramp(0.0, 0.08, both) / sqrt(max(explained, 0.02));
+    put(id, vec4<f32>(share, mean.a - dot(share, m)));
+}
+
+@compute @workgroup_size(8, 8)
+fn guide_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let fit = soft(t1, id);
+    let k = textureLoad(t2, vec2<i32>(id.xy), 0).x;
+    let fitted = dot(fit.rgb, textureLoad(t0, vec2<i32>(id.xy), 0).rgb) + fit.a;
+    put(id, vec4<f32>(mix(k, clamp((fitted - 0.06) / 0.88, 0.0, 1.0), A.f0.x)));
+}
+
+@compute @workgroup_size(8, 8)
 fn lerp(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     put(id, mix(soft(t0, id), soft(t1, id), A.f0.x));

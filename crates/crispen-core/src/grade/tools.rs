@@ -618,6 +618,9 @@ params! {
     /// Cleanup of the qualifier's matte, in the order of the controls. Radii are
     /// fractions of image height.
     MatteFinesse {
+        /// 0..1 evens out the picture that the key is made from, for noise and
+        /// the blocks of strong compression. What the node shows stays sharp.
+        pre_filter: f32 = 0.0,
         /// 0..1 evens out noise and keeps edges.
         denoise: f32 = 0.0,
         /// Negative shrinks, positive grows.
@@ -636,6 +639,9 @@ params! {
         /// 0..1 fills holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
+        /// 0..1 fits the finished matte to the edges in the picture, such as hair.
+        /// Larger values look for edges farther away.
+        post_filter: f32 = 0.0,
         /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
@@ -644,7 +650,12 @@ params! {
 impl MatteFinesse {
     /// Whether the matte needs neighbouring pixels.
     pub fn is_spatial(&self) -> bool {
-        self.blur > 0.0 || self.denoise > 0.0 || self.shrink_grow != 0.0 || self.open_close != 0.0
+        self.blur > 0.0
+            || self.denoise > 0.0
+            || self.pre_filter > 0.0
+            || self.post_filter > 0.0
+            || self.shrink_grow != 0.0
+            || self.open_close != 0.0
     }
 }
 
@@ -782,6 +793,9 @@ params! {
         shrink_grow: f32 = 0.0,
         /// Edge softness as a fraction of image height.
         blur: f32 = 0.0,
+        /// 0..1 fits the edge to the picture, such as hair. Larger values look for
+        /// edges farther away.
+        post_filter: f32 = 0.0,
     }
 }
 
@@ -808,6 +822,9 @@ params! {
         shrink_grow: f32 = 0.0,
         /// Edge softness as a fraction of image height.
         blur: f32 = 0.0,
+        /// 0..1 fits the edge to the picture, such as hair. Larger values look for
+        /// edges farther away.
+        post_filter: f32 = 0.0,
     }
 }
 
