@@ -208,7 +208,9 @@ impl SceneSettings {
             .fold(empty, |b, p| (b.0.min(p), b.1.max(p)))
             .reduce(empty, |a, b| (a.0.min(b.0), a.1.max(b.1)));
         let (low, high) = (low.max(Vec2::ZERO), high.min(Vec2::ONE));
-        (low.cmplt(high).all()).then(|| [low.x, low.y, high.x, high.y])
+        low.cmplt(high)
+            .all()
+            .then_some([low.x, low.y, high.x, high.y])
     }
 
     /// Seconds into the animation at a frame.
