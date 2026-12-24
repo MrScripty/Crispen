@@ -32,15 +32,29 @@ pub enum GpuError {
 }
 
 impl Context {
-    /// Open the fastest GPU without a window.
-    pub fn headless() -> Result<Self, GpuError> {
-        Self::new(
-            wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default()),
-            None,
-        )
+    /// The way into the graphics drivers, set up by wgpu's environment variables.
+    ///
+    /// Unlike wgpu's own default, debug builds do not name objects in the driver
+    /// unless `WGPU_DEBUG=1` asks for it: several Vulkan loaders look the device
+    /// up for that without a lock, and crash when another thread opens or closes
+    /// a device at the same moment.
+    pub fn instance() -> wgpu::Instance {
+        let mut flags = wgpu::InstanceFlags::default();
+        flags.remove(wgpu::InstanceFlags::DEBUG);
+        let descriptor = wgpu::InstanceDescriptor {
+            flags,
+            ..Default::default()
+        };
+        wgpu::Instance::new(&descriptor.with_env())
     }
 
-    /// Open the fastest GPU that can present to `surface`.
+    /// Open the fastest GPU without a window.
+    pub fn headless() -> Result<Self, GpuError> {
+        Self::new(Self::instance(), None)
+    }
+
+    /// Open the fastest GPU that can present to `surface`, usually with an
+    /// [`instance`](Self::instance) from here.
     pub fn new(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,

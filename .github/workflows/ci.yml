@@ -58,10 +58,10 @@ jobs:
           cd crates/crispen
           for name in session objects; do
             test=$(find ../../target/debug -name "$name-*" -type f -perm -u+x | head -1)
-            for setting in "A=1" "LP_NATIVE_VECTOR_WIDTH=256" "RUST_TEST_THREADS=1"; do
+            for setting in "A=1"; do
               bad=0
-              for i in $(seq 15); do env "$setting" timeout 300 "$test" > /tmp/out 2>&1 || bad=$((bad + 1)); done
-              echo "COUNT $name $setting: $bad of 15 failed"
+              for i in $(seq 60); do env "$setting" timeout 300 "$test" > /tmp/out 2>&1 || bad=$((bad + 1)); done
+              echo "COUNT $name $setting: $bad of 60 failed"
             done
           done
 

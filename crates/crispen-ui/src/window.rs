@@ -79,7 +79,7 @@ impl Open {
             .with_inner_size(LogicalSize::new(1680.0, 980.0))
             .with_min_inner_size(LogicalSize::new(1180.0, 720.0));
         let window = Arc::new(el.create_window(attributes).map_err(|e| e.to_string())?);
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+        let instance = Context::instance();
         let surface = instance
             .create_surface(window.clone())
             .map_err(|e| e.to_string())?;
