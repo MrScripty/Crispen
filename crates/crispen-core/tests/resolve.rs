@@ -19,6 +19,9 @@ struct Reference {
     /// For the HDR wheels and soft clip.
     tone_colors: Vec<[f32; 3]>,
     tone_cases: Vec<Case>,
+    /// For curves, qualifier and color slice, in Rec.709.
+    tool_colors: Vec<[f32; 3]>,
+    tool_cases: Vec<Case>,
     codes: Vec<[f32; 3]>,
     spaces: Vec<Space>,
 }
@@ -83,13 +86,15 @@ fn render(
 #[test]
 fn controls_match_resolve() {
     let r = reference();
-    let space = ColorSpace::DAVINCI;
+    let wide = ColorSpace::DAVINCI;
+    let video = "rec709".parse().unwrap();
     let sets = [
-        (&r.colors, &r.cases),
-        (&r.greys, &r.grey_cases),
-        (&r.tone_colors, &r.tone_cases),
+        (wide, &r.colors, &r.cases),
+        (wide, &r.greys, &r.grey_cases),
+        (wide, &r.tone_colors, &r.tone_cases),
+        (video, &r.tool_colors, &r.tool_cases),
     ];
-    for (colors, cases) in sets {
+    for (space, colors, cases) in sets {
         for case in cases {
             let out = render(case.node.clone(), colors, space, space, None);
             for (a, b) in out.pixels.iter().zip(&case.out) {

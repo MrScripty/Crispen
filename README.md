@@ -213,7 +213,12 @@ shares of the 0 to 1 signal range, for colors inside it.
 | HDR wheels: balance of 0.05 | 0.0004 | 0.004 for 90 percent of moderate colors |
 | HDR wheels: balance of 0.1 | 0.001 | 0.022 for 90 percent of moderate colors |
 | Soft clip | 0.002 | 0.002 |
-| Blur and sharpening, away from the border, with the radius converted | 0.0002 | 0.003 |
+| Curves | 0.001 to 0.006 | 0.022 |
+| Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
+| Color slice: density, and hue for all colors | below 0.0001 | below 0.0001 |
+| Color slice: hue of one vector | 0.001 | 0.006 |
+| Color slice: saturation | 0.001 | 0.019 for 99 percent of colors |
+| Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
 Camera and display encodings agree to within 0.01 percent, apart from the choices
 below. The ACES 2.0 output matches OpenColorIO 2.6 with an average difference of 0.000003 or less;
@@ -246,13 +251,43 @@ Crispen differs from Resolve on purpose here:
 - The hue curves work on perceptual lightness, chroma and hue. Resolve's shift
   hue, saturation and lightness of the encoded signal, so the same curve gives
   different numbers.
-
+- Curves are evaluated exactly. Resolve reads them from a table that is stretched
+  by 3 percent, which is most of the difference above; a sharp curve through four
+  points differs by up to 0.095.
+- Color slice: density that pushes a channel below zero, with a change of
+  saturation in the same tool, differs by up to 0.32.
+- Qualifier: the symmetry of the hue range shifts its softness gradually, while in
+  Resolve any value but 50 makes one side hard. A key on luminance alone can
+  differ by 0.08. Clean black and clean white judge each pixel by itself; Resolve
+  looks at its surroundings. Resolve's denoise, tone ranges and filters of the
+  matte have no counterpart.
+- Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
+  called mist spreads light instead, like a filter in front of the lens.
+- Motion blur averages linear light along the path, as a camera does; Resolve
+  averages the encoded signal. Both follow the same path: a shutter of 1 is one
+  frame of movement, 2 is about Resolve's 100.
+- The warper's web lies on perceptual hue and chroma, Resolve's on HSP, HSV, HSL
+  or HSY. Judged with CIELAB on the chart of colors, pulling all saturation down
+  by 30 percent changes lightness by 0.4 on average here and by 1.5 in Resolve's
+  HSP; turning all hues by 10 degrees changes it by 0.15 and 0.6. Resolve's Chroma
+  Warp has no counterpart.
 - Near the border of the picture, blur and sharpening repeat the outermost pixel.
   Resolve treats borders differently, which can change them by 0.13.
 
-Custom curves, the warper, color slice, qualifiers, mist, motion blur, despill and
-noise reduction were not compared: Resolve offers scripts no way to set most of
-them. They do the same jobs but need not give the same numbers.
+Noise reduction uses methods of its own, so the comparison is how close each comes
+to the clean picture. On a drawn, moving picture with added noise (30.5 dB), with
+the best of the settings tried for each:
+
+| | Crispen | Resolve |
+|---|---|---|
+| Spatial | 40.7 dB | 39.6 dB |
+| Temporal | 37.8 dB | 37.2 dB |
+| Both | 42.9 dB | 42.0 dB |
+
+One picture with even noise says little about real footage, and Resolve's AI
+UltraNR was not tried.
+
+Despill, the 3D qualifier and the keys on objects and depth were not compared.
 
 ## Speed
 

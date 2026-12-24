@@ -23,8 +23,8 @@ Every frame takes the same path, in 32-bit float:
    on light (temperature, exposure, blur, glow) decode it themselves.
    Inside a node, the per-pixel tools run in a fixed order: white balance and HDR
    wheels, shadows and highlights, color boost, lift/gamma/gain/offset, contrast,
-   log wheels, saturation and hue, RGB mixer, curves, then the hue-based tools
-   and soft clip.
+   curves, log wheels, saturation and hue, RGB mixer, color slice, then the
+   other hue-based tools and soft clip.
 3. **Output** A tone mapping suited to the display, then its gamut and transfer
    function. This happens **once**. The window presents these code
    values unchanged on a surface without sRGB conversion, and exports write the
