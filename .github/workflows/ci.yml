@@ -45,13 +45,33 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build and test
-        run: make ci-build
+        run: |
+          sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
+          ulimit -c unlimited
+          make ci-build
 
       - name: Show where a test crashed
         if: failure()
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: gdb -q -batch -ex run -ex bt --args
+          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
         run: |
-          sudo apt-get install -y gdb
-          lscpu | grep -E "Model name|Flags"
-          make ci-build 2>&1 | grep -A40 "received signal" || echo "No crash this time."
+          sudo apt-get install -y gdb > /dev/null
+          for core in /tmp/core.*; do
+            [ -e "$core" ] || continue
+            program=$(file "$core" | sed -E "s/.*execfn: '([^']*)'.*/\1/")
+            gdb -q -batch -ex "set debuginfod enabled on" -ex bt -ex "x/3i \$pc" \
+              -ex "info registers" -ex "thread apply all bt 12" "$program" "$core"
+          done
+
+      - name: Count crashes (temporary)
+        if: failure()
+        run: |
+          cd crates/crispen
+          for name in session objects; do
+            test=$(find ../../target/debug -name "$name-*" -type f -perm -u+x | head -1)
+            for setting in "A=1" "LP_NATIVE_VECTOR_WIDTH=256" "RUST_TEST_THREADS=1"; do
+              bad=0
+              for i in 1 2 3 4 5 6 7 8; do env "$setting" timeout 300 "$test" > /tmp/out 2>&1 || bad=$((bad + 1)); done
+              echo "COUNT $name $setting: $bad of 8 failed"
+            done
+          done
