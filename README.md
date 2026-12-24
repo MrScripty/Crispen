@@ -242,9 +242,8 @@ Crispen differs from Resolve on purpose here:
   which leaves fewer of them outside the gamut. At 1.5, half of the moderate
   colors are within 0.007 of Resolve and nine in ten within 0.032. Below 1, very
   strong colors can differ by up to 0.07.
-- HDR balance was fitted to 64 renders of Resolve in 16 directions. Resolve's
-  color plane seems to be scaled for each hue by itself, so no short formula
-  follows it exactly. Greys are within 0.0015 up to a balance of 0.1. At the end of the
+- HDR balance was fitted to 64 renders of Resolve in 16 directions, because its
+  exact formula is not known. Greys are within 0.0015 up to a balance of 0.1. At the end of the
   wheel, 0.2, half of the moderate colors are within 0.006, but one in ten is off
   by more than 0.5. Those have a channel near or below zero, where the log
   encoding magnifies small differences; in linear light nine in ten are within 5
