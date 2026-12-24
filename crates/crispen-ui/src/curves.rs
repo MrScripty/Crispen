@@ -16,7 +16,7 @@ pub struct Axis {
 }
 
 pub const IDENTITY: Axis = Axis {
-    domain: Domain::Open,
+    domain: Domain::Straight,
     low: 0.0,
     high: 1.0,
     neutral: |x| x,
@@ -69,7 +69,7 @@ pub fn curve(ui: &mut Ui, r: Rect, key: &str, c: &mut Curve, axis: &Axis, color:
             if c.is_empty() {
                 // Anchors keep the rest of the curve where it is.
                 let anchors: &[f32] = match domain {
-                    Domain::Open => &[0.0, 1.0],
+                    Domain::Open | Domain::Straight => &[0.0, 1.0],
                     Domain::Periodic => &[0.0, 1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0],
                 };
                 c.points = anchors.iter().map(|x| [*x, neutral(*x)]).collect();

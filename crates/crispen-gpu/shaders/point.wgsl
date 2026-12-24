@@ -147,6 +147,12 @@ fn primaries(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
             vec4<f32>(p3(b + N_INV_GAMMA), P[b + N_Y_INV_GAMMA]));
     }
     if (flags & F_CONTRAST) != 0u { v = contrast(b, flags, v); }
+    if (flags & F_CURVES) != 0u {
+        for (var c = 0u; c < 4u; c++) {
+            let at = P[b + N_CURVES + c];
+            if at >= 0.0 { v[c] = curve(u32(at), v[c]); }
+        }
+    }
     return v.xyz + (v.w - dot(LUMA, v.xyz)) * P[b + N_LUM_MIX];
 }
 
@@ -198,25 +204,6 @@ fn curve(at: u32, x: f32) -> f32 {
     let i = u32(clamp(p, 0.0, last - 1.0));
     let a = P[at + i];
     return a + (P[at + i + 1u] - a) * (p - f32(i));
-}
-
-fn custom_curves(b: u32, x: vec3<f32>) -> vec3<f32> {
-    var o = x;
-    let master = P[b + N_CURVES];
-    if master >= 0.0 {
-        let at = u32(master);
-        o = vec3<f32>(curve(at, o.x), curve(at, o.y), curve(at, o.z));
-    }
-    for (var c = 0u; c < 3u; c++) {
-        let at = P[b + N_CURVES + 2u + c];
-        if at >= 0.0 { o[c] = curve(u32(at), o[c]); }
-    }
-    let luma = P[b + N_CURVES + 1u];
-    if luma >= 0.0 {
-        let y = dot(LUMA, o);
-        o += curve(u32(luma), y) - y;
-    }
-    return mix(x, o, P[b + N_CURVE_MIX]);
 }
 
 fn soft_clip(b: u32, x: vec3<f32>) -> vec3<f32> {
@@ -353,7 +340,7 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
     }
     if (flags & F_TONE) != 0u { o = shadows_highlights(b, o); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
-    if (flags & (F_PRIMARY | F_CONTRAST)) != 0u { o = primaries(b, flags, o); }
+    if (flags & (F_PRIMARY | F_CONTRAST | F_CURVES)) != 0u { o = primaries(b, flags, o); }
     if (flags & F_LOG_WHEELS) != 0u { o = log_wheels(b, o); }
     if (flags & F_SATURATION) != 0u { o = apply(b + N_SATURATION, o); }
     if (flags & F_MIXER) != 0u {
@@ -361,7 +348,6 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
         if (flags & F_PRESERVE_LUM) != 0u { m += dot(LUMA, o) - dot(LUMA, m); }
         o = m;
     }
-    if (flags & F_CURVES) != 0u { o = custom_curves(b, o); }
     if (flags & F_PERCEPTUAL) != 0u { o = perceptual_tools(b, o); }
     if (flags & F_SOFT_CLIP) != 0u { o = soft_clip(b, o); }
     return o;

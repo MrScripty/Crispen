@@ -288,6 +288,14 @@ fn primaries(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
         o = o.map(|v| contrast(q, b, flags, v));
         y = contrast(q, b, flags, y);
     }
+    if flags & flag::CURVES != 0 {
+        let shape = |c: usize, x: f32| match q.f(b + node::CURVES + c) {
+            at if at >= 0.0 => curve(q, at as usize, x),
+            _ => x,
+        };
+        o = std::array::from_fn(|c| shape(c, o[c]));
+        y = shape(3, y);
+    }
     add(o, (y - dot(LUMA, o)) * q.f(b + node::LUM_MIX))
 }
 
@@ -351,24 +359,6 @@ fn curve(q: Params, at: usize, x: f32) -> f32 {
     let i = p.clamp(0.0, last - 1.0) as usize;
     let (a, b) = (q.f(at + i), q.f(at + i + 1));
     a + (b - a) * (p - i as f32)
-}
-
-fn custom_curves(q: Params, b: usize, x: Rgb) -> Rgb {
-    let at = |i: usize| q.f(b + node::CURVES + i);
-    let mut o = x;
-    if at(0) >= 0.0 {
-        o = o.map(|c| curve(q, at(0) as usize, c));
-    }
-    for c in 0..3 {
-        if at(2 + c) >= 0.0 {
-            o[c] = curve(q, at(2 + c) as usize, o[c]);
-        }
-    }
-    if at(1) >= 0.0 {
-        let y = dot(LUMA, o);
-        o = add(o, curve(q, at(1) as usize, y) - y);
-    }
-    mix3(x, o, q.f(b + node::CURVE_MIX))
 }
 
 fn soft_clip(q: Params, b: usize, x: Rgb) -> Rgb {
@@ -551,7 +541,7 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
     if flags & flag::BOOST != 0 {
         o = color_boost(q, b, o);
     }
-    if flags & (flag::PRIMARY | flag::CONTRAST) != 0 {
+    if flags & (flag::PRIMARY | flag::CONTRAST | flag::CURVES) != 0 {
         o = primaries(q, b, flags, o);
     }
     if flags & flag::LOG_WHEELS != 0 {
@@ -567,9 +557,6 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
         } else {
             m
         };
-    }
-    if flags & flag::CURVES != 0 {
-        o = custom_curves(q, b, o);
     }
     if flags & flag::PERCEPTUAL != 0 {
         o = perceptual_tools(q, b, o);

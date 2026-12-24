@@ -1775,20 +1775,28 @@ impl<'a> Builder<'a> {
 
     fn pack_curves(&mut self, at: usize, c: &Curves) -> u32 {
         let mut flags = 0;
-        for (i, curve) in [&c.master, &c.y, &c.r, &c.g, &c.b].into_iter().enumerate() {
+        let last = (CURVE_SIZE - 1) as f32;
+        for (i, (curve, mirror)) in [&c.r, &c.g, &c.b, &c.y]
+            .into_iter()
+            .zip([1, 2, 3, 0].map(|k| c.mirror[k]))
+            .enumerate()
+        {
+            let strength = mirror * c.intensity;
+            let neutral = |c: &Curve| c.is_neutral(|x| x);
             let mut slot = -1.0;
-            let mirror = i.checked_sub(1).map_or(1.0, |i| c.mirror[i]);
-            let idle = curve.is_neutral(|x| x) && mirror == 1.0;
-            if !idle && c.intensity > 0.0 {
+            if strength != 0.0 && !(neutral(&c.master) && neutral(curve)) {
                 flags |= flag::CURVES;
                 slot = self.params.len() as f32;
-                let values = curve.sample(CURVE_SIZE, Domain::Open);
-                let values = values.into_iter().map(|v| 0.5 + (v - 0.5) * mirror);
+                let values = c.master.sample(CURVE_SIZE, Domain::Straight);
+                let values = curve.eval_all(&values, Domain::Straight);
+                let values = values.iter().enumerate().map(|(i, v)| {
+                    let x = i as f32 / last;
+                    x + (v - x) * strength
+                });
                 self.params.extend(values);
             }
             self.params[at + node::CURVES + i] = slot;
         }
-        self.params[at + node::CURVE_MIX] = c.intensity;
         if let Some(s) = c.soft_clip {
             flags |= flag::SOFT_CLIP;
             let soft = |v: f32| v.clamp(1e-5, 1.0) * 0.25;

@@ -465,7 +465,7 @@ impl App {
             if i == self.channel {
                 curve(ui, r, names[i], curve_i, &IDENTITY, colors[i]);
             } else if !curve_i.is_empty() {
-                let y = curve_i.sample(96, Domain::Open);
+                let y = curve_i.sample(96, Domain::Straight);
                 let line: Vec<_> = y
                     .iter()
                     .enumerate()
@@ -494,7 +494,7 @@ impl App {
         if let Some(i) = self.channel.checked_sub(1) {
             ui.field(
                 side.take_top(26.0),
-                "Mirror",
+                "Strength",
                 &format!("curves.mirror.{i}"),
                 &mut c.mirror[i],
                 &number(-1.0, 1.0, 1.0).speed(0.004),

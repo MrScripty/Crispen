@@ -68,7 +68,7 @@ block! {
         SHADOWS: 1, HIGHLIGHTS: 1, HIGHLIGHT_KNEE: 1, BOOST: 1,
         SATURATION: 9,
         MIXER: 9,
-        CURVES: 5, CURVE_MIX: 1,
+        CURVES: 4,
         CLIP: 4,
         TO_LMS: 9, FROM_LMS: 9,
         HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, DENSITY: 1,

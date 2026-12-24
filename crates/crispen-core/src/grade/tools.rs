@@ -289,17 +289,19 @@ impl Default for SoftClip {
 }
 
 params! {
-    /// Custom curves. `master` shapes all three channels; `y` luminance alone.
+    /// Custom curves. `master` shapes red, green, blue and luminance, before the
+    /// curve of each. They run together with the primaries, so at a `lum_mix` of 1
+    /// luminance follows only `master` and `y`.
     Curves {
         master: Curve = Curve::default(),
         y: Curve = Curve::default(),
         r: Curve = Curve::default(),
         g: Curve = Curve::default(),
         b: Curve = Curve::default(),
-        /// 0..1 strength of the custom curves.
-        /// Scales the curves for luminance, red, green and blue around the
-        /// middle: 1 as drawn, 0 flat grey, −1 upside down.
+        /// How far luminance, red, green and blue follow their curves: 1 as drawn,
+        /// 0 not at all, −1 the opposite way.
         mirror: [f32; 4] = [1.0; 4],
+        /// 0..1 strength of the custom curves.
         intensity: f32 = 1.0,
         soft_clip: Option<SoftClip> = None,
     }
