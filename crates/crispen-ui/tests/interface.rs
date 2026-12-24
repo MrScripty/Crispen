@@ -1131,3 +1131,52 @@ fn a_scene_is_explored_and_its_objects_graded() {
         .unwrap();
     d.shot("08-scene-textures");
 }
+
+#[test]
+fn objects_of_a_render_are_picked_in_the_viewer() {
+    use crispen::core::Image;
+    use crispen::{LiveColor, LiveObjects, LivePicture};
+    let Some(mut d) = Desk::new("render") else {
+        return;
+    };
+    let path = std::env::var_os("CRISPEN_RENDER").map_or_else(
+        || {
+            let (width, height, pixels) = scene(0.0);
+            let half = |i: u32| if i % width < width / 2 { 1 } else { 2 };
+            let numbers = (0..width * height).map(half).collect();
+            let color = Image {
+                width,
+                height,
+                pixels,
+            };
+            let picture = LivePicture {
+                color: LiveColor::Image(Arc::new(color)),
+                space: ColorSpace::LINEAR_SRGB,
+                objects: Some(LiveObjects {
+                    numbers,
+                    samples: 1,
+                    names: vec![(1, "West".into()), (2, "East".into())],
+                }),
+            };
+            lock(&d.session).set_live("render", picture).unwrap()
+        },
+        PathBuf::from,
+    );
+    d.import(&[path]);
+    d.click(1101.0, 635.0);
+    d.click(784.0, 833.0);
+    d.shot("09-render-picking");
+    d.click(830.0, 250.0);
+    d.settle();
+    let matte = d.grade().matte;
+    assert!(matte.is_active());
+    if std::env::var_os("CRISPEN_RENDER").is_none() {
+        assert_eq!(matte.layer, "East");
+    }
+    let t = Target::clip(1);
+    let node = d.shell.app.node;
+    lock(&d.session)
+        .edit_node(t, node, None, |c| c.primaries.hue = 150.0)
+        .unwrap();
+    d.shot("09-render-graded");
+}

@@ -1487,7 +1487,8 @@ impl App {
             c.blend = BlendMode::ALL[i];
         }
         r.take_top(10.0);
-        self.matte(ui, r.take_top(52.0), &mut c.matte);
+        let rows = if c.matte.path.is_empty() { 52.0 } else { 80.0 };
+        self.matte(ui, r.take_top(rows), &mut c.matte);
         r.take_top(10.0);
         ui.note(
             r.take_top(20.0),
