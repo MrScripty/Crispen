@@ -15,6 +15,7 @@ use crispen::core::grade::{
 };
 use crispen::core::{ColorSpace, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
+use crispen::scene3d::{Object, SceneCamera};
 use crispen::{
     ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, NodePlacement, Rendered,
     Scope, ScopeKind, Session, Target, plot,
@@ -265,6 +266,22 @@ methods! {
     edit import_media(ImportMedia) = |s, p| {
         let clip = s.import(&p.path, space(p.color_space.as_deref())?)?;
         clip_info(s, clip).and_then(data)
+    };
+    /// What a 3D scene holds: its objects with their ids, cameras and animations, and how it is seen and lit now. Import scenes (glTF or GLB) with `import_media`. The clip's grade works on the whole picture; `grade_object` grades one object in it, and the scope `{"textures": object}` in the other methods grades the object's color textures before the scene is lit.
+    read get_scene(ClipOnly) = |s, p| scene_json(s, p.clip).and_then(data);
+    /// Change how a 3D scene is seen and lit. Only what is given changes.
+    edit set_scene(SetScene) = set_scene;
+    /// The object seen at a place in a 3D scene's picture, or null. Counted before the clip's own sizing.
+    read pick_object(PickObject) = |s, p| data(json!({"object": s.pick_object(p.clip, p.frame, [p.x, p.y])?}));
+    /// Add a node that grades one object in the finished picture of a 3D scene. Its matte is exactly what can be seen of the object, in every frame. Change the grade with `adjust_node`.
+    edit grade_object(ObjectOnly) = |s, p| {
+        let node = s.grade_object(p.clip, p.object)?;
+        node_result(s, p.clip, GradeScope::Clip, node)
+    };
+    /// Write an object's color textures with their grade as 16-bit PNG files into a folder, and return their paths. The scene's own files are not changed.
+    edit export_textures(ExportTextures) = |s, p| {
+        let files = s.export_textures(p.clip, p.object, &p.folder, p.overwrite)?;
+        data(json!({"files": files}))
     };
     /// Bring in an edit: a CMX 3600 EDL, an AAF (Avid Media Composer), or XML from Final Cut Pro 7 (`xmeml`, also written by Premiere Pro) or Final Cut Pro (`fcpxml`, also written by DaVinci Resolve). Adds each shot as a clip limited to the frames the edit uses, with its speed, gaps and dissolves in `placement`. `folders` are searched for the media, by file name or reel and by timecode. Shots that were not found are listed in `missing` with the reason, and what is not reproduced in `notes`.
     edit import_edit(ImportEdit) = |s, p| {
@@ -596,7 +613,8 @@ macro_rules! params {
 }
 
 /// Which grade: the clip's own (default), its group's before or after the clip
-/// grade, or the one applied to the whole timeline.
+/// grade, or the one applied to the whole timeline. In 3D scenes also the color
+/// textures of an object, before the scene is lit, as `{"textures": object}`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum GradeScope {
@@ -605,6 +623,7 @@ enum GradeScope {
     Clip,
     GroupPost,
     Timeline,
+    Textures(u32),
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
@@ -691,6 +710,77 @@ params! {
 
 fn first_node() -> NodeId {
     1
+}
+
+/// A free camera. What is left out stays as it is.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OrbitChange {
+    /// The point it circles, in the scene's units.
+    target: Option<[f32; 3]>,
+    distance: Option<f32>,
+    /// Degrees around the target; 0 sees the front.
+    yaw: Option<f32>,
+    /// Degrees above the horizon, -89 to 89.
+    pitch: Option<f32>,
+    /// Vertical angle of view in degrees.
+    fov: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+enum LookAt {
+    All,
+    Object(u32),
+}
+
+params! {
+    SetScene {
+        clip: u32,
+        /// Look through one of the file's cameras, by its place in `cameras` from 0.
+        camera: Option<usize>,
+        orbit: Option<OrbitChange>,
+        /// Move the free camera so that it shows `"all"` or `{"object": id}` fully.
+        look_at: Option<LookAt>,
+        /// The moment that `look_at` refers to.
+        #[serde(default)] frame: u32,
+        /// Width and height in pixels.
+        size: Option<[u32; 2]>,
+        fps: Option<f64>,
+        /// Length of the clip; 0 for the length of the animation.
+        seconds: Option<f64>,
+        /// Which animation plays, by its place in `animations` from 0; -1 for none.
+        animation: Option<i32>,
+        /// In stops, before any grade.
+        exposure: Option<f32>,
+        /// Light the scene with an equirectangular picture, for example an HDR or EXR file; an empty string for a neutral studio.
+        environment: Option<PathBuf>,
+        environment_intensity: Option<f32>,
+        /// Degrees around the vertical.
+        environment_rotation: Option<f32>,
+        /// Show the environment behind the scene instead of `background`.
+        environment_visible: Option<bool>,
+        /// Strength of a sun from the upper left; 0 for none.
+        key_light: Option<f32>,
+        /// Red, green and blue in linear light.
+        background: Option<[f32; 3]>,
+    }
+    PickObject {
+        clip: u32,
+        #[serde(default)] frame: u32,
+        /// 0 at the left edge, 1 at the right one.
+        x: f32,
+        /// 0 at the upper edge, 1 at the lower one.
+        y: f32,
+    }
+    ObjectOnly { clip: u32, object: u32, }
+    ExportTextures {
+        clip: u32,
+        object: u32,
+        /// An existing folder.
+        folder: PathBuf,
+        #[serde(default)] overwrite: bool,
+    }
 }
 
 params! {
@@ -977,6 +1067,7 @@ fn target(clip: u32, scope: GradeScope) -> Target {
             GradeScope::Clip => Scope::Clip,
             GradeScope::GroupPost => Scope::GroupPost,
             GradeScope::Timeline => Scope::Timeline,
+            GradeScope::Textures(object) => Scope::Textures(object),
         },
     }
 }
@@ -1128,6 +1219,81 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
         Ok(())
     })?;
     clip_info(s, p.clip).and_then(data)
+}
+
+fn scene_json(s: &mut Session, clip: u32) -> Result<Value, RpcError> {
+    let scene = s.scene(clip)?;
+    let c = s.project().clip(clip)?;
+    let graded = &c.versions[c.active_version].textures;
+    let object = |o: &Object| {
+        let maps = scene.color_maps(o).into_iter();
+        let maps: Vec<_> = maps.map(|(m, k)| scene.color_map_name(m, k)).collect();
+        let mut v = serde_json::to_value(o).expect("plain data");
+        v["color_maps"] = maps.into();
+        v["textures_graded"] = graded.contains_key(&o.id).into();
+        v
+    };
+    Ok(json!({
+        "objects": scene.objects.iter().map(object).collect::<Vec<_>>(),
+        "cameras": scene.cameras,
+        "animations": scene.animations,
+        "settings": c.scene,
+    }))
+}
+
+fn set_scene(s: &mut Session, p: SetScene) -> Outcome {
+    let scene = s.scene(p.clip)?;
+    let now = s.project().clip(p.clip)?.scene.clone();
+    let mut n = now.expect("checked by the line above");
+    n.size = p.size.unwrap_or(n.size);
+    n.fps = p.fps.unwrap_or(n.fps);
+    n.exposure = p.exposure.unwrap_or(n.exposure);
+    n.key_light = p.key_light.unwrap_or(n.key_light);
+    n.background = p.background.unwrap_or(n.background);
+    if let Some(v) = p.seconds {
+        n.seconds = Some(v).filter(|v| *v != 0.0);
+    }
+    if let Some(i) = p.animation {
+        n.animation = usize::try_from(i).ok();
+    }
+    let e = &mut n.environment;
+    if let Some(path) = p.environment {
+        e.path = Some(path).filter(|p| !p.as_os_str().is_empty());
+    }
+    e.intensity = p.environment_intensity.unwrap_or(e.intensity);
+    e.rotation = p.environment_rotation.unwrap_or(e.rotation);
+    e.visible = p.environment_visible.unwrap_or(e.visible);
+    if let Some(i) = p.camera {
+        if p.orbit.is_some() || p.look_at.is_some() {
+            return Err(invalid("give either `camera`, or `orbit` and `look_at`"));
+        }
+        n.camera = SceneCamera::File(i);
+    }
+    let mut orbit = match n.camera {
+        SceneCamera::Orbit(o) => o,
+        SceneCamera::File(_) => n.framing(&scene),
+    };
+    if let Some(o) = &p.orbit {
+        orbit.target = o.target.unwrap_or(orbit.target);
+        orbit.distance = o.distance.unwrap_or(orbit.distance);
+        orbit.yaw = o.yaw.unwrap_or(orbit.yaw);
+        orbit.pitch = o.pitch.unwrap_or(orbit.pitch);
+        orbit.fov = o.fov.unwrap_or(orbit.fov);
+        n.camera = SceneCamera::Orbit(orbit);
+    }
+    if let Some(at) = p.look_at {
+        let object = match at {
+            LookAt::All => None,
+            LookAt::Object(id) => {
+                let found = scene.object(id);
+                Some(found.ok_or_else(|| invalid(format!("there is no object `{id}`")))?)
+            }
+        };
+        n.camera = SceneCamera::Orbit(orbit);
+        n.camera = SceneCamera::Orbit(n.looking_at(&scene, object, p.frame));
+    }
+    s.set_scene(p.clip, n, None)?;
+    scene_json(s, p.clip).and_then(data)
 }
 
 fn set_color_management(s: &mut Session, p: ColorManagement) -> Outcome {

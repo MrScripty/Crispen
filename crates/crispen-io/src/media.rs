@@ -16,6 +16,8 @@ pub enum MediaKind {
     Still,
     Sequence,
     Video,
+    /// A 3D scene, drawn rather than decoded.
+    Scene,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

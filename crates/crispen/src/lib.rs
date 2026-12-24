@@ -29,6 +29,7 @@ mod ocio;
 mod ofx;
 mod plots;
 mod project;
+mod scene;
 mod session;
 mod shared;
 mod stabilize;
@@ -43,6 +44,7 @@ pub use crispen_gpu as gpu;
 pub use crispen_io as io;
 #[cfg(feature = "ofx")]
 pub use crispen_ofx as openfx;
+pub use crispen_scene as scene3d;
 #[cfg(feature = "objects")]
 pub use crispen_segment as segment;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
@@ -98,6 +100,8 @@ pub enum Error {
     Segment(#[from] crispen_segment::SegmentError),
     #[error("{path}: {message}")]
     Project { path: String, message: String },
+    #[error(transparent)]
+    Scene(#[from] crispen_scene::SceneError),
     #[cfg(feature = "gpu")]
     #[error(transparent)]
     Gpu(#[from] crispen_gpu::GpuError),

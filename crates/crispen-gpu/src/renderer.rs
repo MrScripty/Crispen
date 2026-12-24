@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -204,9 +205,30 @@ pub enum Pixels<'a> {
 pub struct Source {
     view: wgpu::TextureView,
     /// Keeps memory that is reused from being so too early.
-    _target: Option<Arc<Target>>,
+    _target: Option<Arc<dyn Any + Send + Sync>>,
     pub width: u32,
     pub height: u32,
+}
+
+impl Source {
+    /// A picture drawn by someone else on the same device. `keep` is held as long
+    /// as the picture is in use.
+    pub fn external(
+        view: wgpu::TextureView,
+        [width, height]: [u32; 2],
+        keep: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> Self {
+        Self {
+            view,
+            _target: keep,
+            width,
+            height,
+        }
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
 }
 
 struct Target {

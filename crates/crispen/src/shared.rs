@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use crispen_core::grade::{Corrector, NodeId};
 
-use crate::project::{ClipId, Grade, Project};
+use crate::project::{ClipId, Grade, Project, Version};
 
 /// Where a grade is kept. Stills are left out: they record a moment.
 #[derive(Clone, Copy, PartialEq)]
 enum Place<'a> {
     Clip(ClipId, usize),
+    Textures(ClipId, usize, u32),
     Pre(&'a str),
     Post(&'a str),
     Timeline,
@@ -19,7 +20,11 @@ enum Place<'a> {
 fn grades(p: &Project) -> impl Iterator<Item = (Place<'_>, &Grade)> {
     let clips = p.clips.iter().flat_map(|c| {
         let versions = c.versions.iter().enumerate();
-        versions.map(|(i, v)| (Place::Clip(c.id, i), &v.grade))
+        versions.flat_map(move |(i, v)| {
+            let textures = v.textures.iter();
+            let textures = textures.map(move |(o, g)| (Place::Textures(c.id, i, *o), g));
+            std::iter::once((Place::Clip(c.id, i), &v.grade)).chain(textures)
+        })
     });
     let groups = p.groups.iter();
     let groups = groups.flat_map(|(n, g)| [(Place::Pre(n), &g.pre), (Place::Post(n), &g.post)]);
@@ -27,8 +32,10 @@ fn grades(p: &Project) -> impl Iterator<Item = (Place<'_>, &Grade)> {
 }
 
 fn at<'a>(p: &'a Project, place: Place) -> Option<&'a Grade> {
+    let version = |id, i: usize| p.clips.iter().find(|c| c.id == id)?.versions.get(i);
     match place {
-        Place::Clip(id, i) => Some(&p.clips.iter().find(|c| c.id == id)?.versions.get(i)?.grade),
+        Place::Clip(id, i) => Some(&version(id, i)?.grade),
+        Place::Textures(id, i, object) => version(id, i)?.textures.get(&object),
         Place::Pre(g) => Some(&p.groups.get(g)?.pre),
         Place::Post(g) => Some(&p.groups.get(g)?.post),
         Place::Timeline => Some(&p.timeline),
@@ -97,9 +104,10 @@ pub(crate) fn spread(p: &mut Project, before: Option<&Project>) {
     };
     for c in &mut p.clips {
         // Undo steps share clips that did not change.
-        if c.versions.iter().any(|v| differs(&v.grade)) {
+        if c.versions.iter().flat_map(Version::grades).any(differs) {
             let c = Arc::make_mut(c);
-            c.versions.iter_mut().for_each(|v| align(&mut v.grade));
+            let grades = c.versions.iter_mut().flat_map(Version::grades_mut);
+            grades.for_each(align);
         }
     }
     p.groups.values_mut().for_each(|g| {

@@ -9,7 +9,7 @@ description = "Embeddable color grading: projects, media, tools, rendering and e
 [features]
 default = ["gpu"]
 # Render on the GPU when one is present. Without it everything runs on the CPU.
-gpu = ["dep:crispen-gpu"]
+gpu = ["dep:crispen-gpu", "crispen-scene/gpu"]
 # Display/view transforms from an OpenColorIO config (needs the C++ library).
 ocio = ["dep:crispen-ocio"]
 # Camera raw and further formats through OpenImageIO (needs the C++ library).
@@ -27,6 +27,7 @@ crispen-gpu = { workspace = true, optional = true }
 crispen-io.workspace = true
 crispen-ocio = { workspace = true, optional = true }
 crispen-ofx = { workspace = true, optional = true }
+crispen-scene.workspace = true
 crispen-segment = { workspace = true, optional = true }
 rayon.workspace = true
 serde = { workspace = true, features = ["rc"] }
