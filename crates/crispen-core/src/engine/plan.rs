@@ -900,30 +900,43 @@ impl<'a> Builder<'a> {
         self.pass(Op::ObjectKey, &inputs, self.size(), &u, &[])
     }
 
+    /// Distance of the samples in step `i` of a filter for noise, which has the size
+    /// of the source's pixels. Smaller pictures have averaged away what the first
+    /// steps are for.
+    fn spacing(&self, i: u32) -> Option<u32> {
+        let pixels = (1 << i) as f64 * self.scale();
+        (pixels > 0.7).then(|| pixels.round().max(1.0) as u32)
+    }
+
     /// Take away what lies between fine texture and large shapes in size.
     fn smooth_skin(&mut self, s: &SkinSmoothing, picture: TexId) -> TexId {
         // A smoothing step reaches as far as all before it together, so the result
         // after some is as soft as a blur by that many powers of two.
-        let steps = |size: f32| (self.pixels(size) * 1.7).max(1.0).log2().round() as i32;
-        let (fine, all) = (steps(s.size * 0.15).max(1), steps(s.size));
+        let steps = |size: f32| (self.pixels(size) * 1.7).max(1.0).log2();
+        let (fine, all) = (steps(s.size * 0.15).max(1.0), steps(s.size));
         if all <= fine {
             return picture;
         }
-        let (mut now, mut even) = (picture, picture);
-        for i in 0..all {
+        let mut stages = vec![picture];
+        for i in 0..all.ceil() as i32 {
             // Coarser steps see less of a blemish, but as much of an edge.
-            let t = BLEMISH.map(|t| t * 0.85f32.powi(i));
-            now = self.pass(
-                Op::Atrous,
-                &[now],
-                self.size(),
-                &[1 << i],
-                &[t[0], t[1], 1.0],
-            );
-            if i + 1 == fine {
-                even = now;
-            }
+            let coarse = i as f32 + (1080.0 / self.size()[1] as f32).log2();
+            let t = BLEMISH.map(|t| t * 0.85f32.powf(coarse));
+            let f = [t[0], t[1], 1.0];
+            let last = stages[i as usize];
+            stages.push(self.pass(Op::Atrous, &[last], self.size(), &[1 << i], &f));
         }
+        // Between two steps lies a mix of them, so that every size of the picture
+        // gives the same look.
+        let mut at = |step: f32| {
+            let (below, part) = (stages[step as usize], step.fract());
+            if part < 0.01 {
+                return below;
+            }
+            let above = stages[step as usize + 1];
+            self.pass(Op::Lerp, &[below, above], self.size(), &[], &[part])
+        };
+        let (even, now) = (at(fine), at(all));
         let f = [s.amount.min(1.0), s.texture.clamp(0.0, 1.0)];
         self.pass(Op::Retouch, &[picture, even, now], self.size(), &[], &f)
     }
@@ -935,26 +948,35 @@ impl<'a> Builder<'a> {
         let u = [block as u32];
         let size = self.size();
         let linear = self.pass(Op::GlowExtract, &[picture], size, &u, &[0.0]);
-        let factor = size[1].div_ceil(360).clamp(1, 32);
-        let small = size.map(|s| s.div_ceil(factor));
-        let linear = match factor {
+        // Always about the same number of rows, since the darkest value nearby
+        // depends on how fine a picture is.
+        const ROWS: u32 = 360;
+        let factor = (size[1] / ROWS).clamp(1, 32);
+        let mut small = size.map(|s| s.div_ceil(factor));
+        let mut linear = match factor {
             1 => linear,
             _ => self.pass(Op::Down, &[linear], small, &[factor], &[]),
         };
+        if small[1] > ROWS {
+            let f = Sizing::default().placement(small, [small[0] * ROWS / small[1], ROWS]);
+            small = [(small[0] * ROWS / small[1]).max(1), ROWS];
+            linear = self.pass(Op::Resample, &[linear], small, &[], &f);
+        }
         let most = small[0].max(small[1]).div_ceil(48).clamp(1, 32);
         let tiny = small.map(|s| s.div_ceil(most));
         let tiny = self.pass(Op::Down, &[linear], tiny, &[most], &[]);
         let haze = self.pass(Op::HazeLight, &[tiny], [1, 1], &[], &[]);
         let dark = self.pass(Op::HazeDark, &[linear, haze], small, &[], &[]);
-        let reach = (small[1] as f32 * 0.015).round().max(1.0);
+        let sigma = small[1] as f32 * 0.03;
+        let reach = (sigma * 0.5).round().max(1.0);
         let mut low = dark;
         for turn in 0..2 {
             low = self.pass(Op::Morph, &[low], small, &[turn, reach as u32], &[-1.0]);
         }
         let both = self.pass(Op::HazePack, &[dark, low], small, &[], &[]);
-        let mean = self.average(both, reach * 2.0);
+        let mean = self.average(both, sigma);
         let fit = self.pass(Op::HazeSolve, &[mean], small, &[], &[1e-4]);
-        let fit = self.average(fit, reach * 2.0);
+        let fit = self.average(fit, sigma);
         self.pass(Op::Dehaze, &[picture, fit, haze], size, &u, &[amount])
     }
 
@@ -1726,7 +1748,9 @@ impl<'a> Builder<'a> {
                 // Later, coarser scales see less noise, so the threshold drops.
                 let k = 0.5f32.powi(i as i32);
                 let f = [nr.luma * 0.12 * k, nr.chroma * 0.24 * k];
-                clean = self.pass(Op::Atrous, &[clean], size, &[1 << i], &f);
+                if let Some(spacing) = self.spacing(i) {
+                    clean = self.pass(Op::Atrous, &[clean], size, &[spacing], &f);
+                }
             }
         }
         if nr.blend < 1.0 && clean != source {
@@ -1745,15 +1769,20 @@ impl<'a> Builder<'a> {
             let mut even = clean;
             if finesse.pre_filter > 0.0 {
                 for i in 0..3 {
-                    let t = finesse.pre_filter * 0.7f32.powi(i);
-                    even = self.pass(Op::Atrous, &[even], size, &[1 << i], &[t * 0.1, t * 0.2]);
+                    let t = finesse.pre_filter * 0.7f32.powi(i as i32);
+                    if let Some(spacing) = self.spacing(i) {
+                        even =
+                            self.pass(Op::Atrous, &[even], size, &[spacing], &[t * 0.1, t * 0.2]);
+                    }
                 }
             }
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             if finesse.denoise > 0.0 {
                 for i in 0..4 {
-                    let f = [finesse.denoise.sqrt() * 0.7f32.powi(i), 1.0];
-                    k = self.pass(Op::Atrous, &[k], size, &[1 << i], &f);
+                    let f = [finesse.denoise.sqrt() * 0.7f32.powi(i as i32), 1.0];
+                    if let Some(spacing) = self.spacing(i) {
+                        k = self.pass(Op::Atrous, &[k], size, &[spacing], &f);
+                    }
                 }
             }
             k = self.grow(k, finesse.shrink_grow);
