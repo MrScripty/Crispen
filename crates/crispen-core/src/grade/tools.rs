@@ -818,7 +818,8 @@ params! {
         rotation: f32 = 0.0,
         opacity: f32 = 1.0,
         invert: bool = false,
-        /// `add`, `subtract` or `intersect`, applied in list order.
+        /// `add`, `subtract` or `intersect`, applied in list order. Where soft
+        /// edges meet, the change from one window to the next is rounded off.
         mode: WindowMode = WindowMode::Add,
         track: Vec<TrackSample> = Vec::new(),
     }

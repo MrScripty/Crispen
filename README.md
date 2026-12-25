@@ -264,6 +264,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
+| Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
@@ -301,6 +302,13 @@ Crispen differs from Resolve on purpose here:
 - Curves are evaluated exactly. Resolve reads them from a table that is stretched
   by 3 percent, which is most of the difference above; a sharp curve through four
   points differs by up to 0.095.
+- Linear windows: a soft edge is centered on the drawn line and even on all sides.
+  Resolve's reaches further out than in, by a different share on each side, though
+  its guide lines are drawn evenly. The same softness therefore differs by up to
+  0.38 inside the soft edge.
+- Several windows: soft edges that meet are rounded off with Resolve's formula.
+  Resolve applies it once more when the windows have different shapes, so changing
+  one window's shape alters the edge of another; Crispen does not.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in

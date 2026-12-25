@@ -914,10 +914,11 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
                 * edge(sy - v, soft(3))
         }
         1 => {
+            // Distance from the center in units of the radius. The center is always
+            // fully selected, however soft the edge.
             let r = (u / sx).hypot(v / sy);
-            // Convert the normalized distance to approximate image distance.
-            let d = (r - 1.0) * sx.min(sy);
-            1.0 - ramp(-soft(0) * 0.5, soft(0) * 0.5, d)
+            let half = soft(0) * 0.5 / sx.min(sy);
+            1.0 - ramp((1.0 - half).max(0.0), 1.0 + half, r)
         }
         2 => {
             let d = polygon_distance(
@@ -938,24 +939,31 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
     m * q.f(w + window::OPACITY)
 }
 
+/// Two selections as one. The larger value wins, and where the values are close
+/// the change between them is rounded off, so soft edges meet without a crease.
+/// Nothing with nothing stays 0; everything with anything stays 1.
+fn join_masks(a: f32, b: f32) -> f32 {
+    let near = (0.5 - (a - b).abs()).max(0.0);
+    ((a.max(b) + 0.5 * near * near - 0.125) * (8.0 / 7.0)).clamp(0.0, 1.0)
+}
+
 pub fn windows(q: Params, b: usize, s: Site) -> f32 {
     let n = q.u(b + node::WINDOW_COUNT) as usize;
     if n == 0 {
         return 1.0;
     }
     let first = q.u(b + node::WINDOWS) as usize;
-    let mut m: f32 = if q.u(first + window::MODE) == 0 {
-        0.0
-    } else {
-        1.0
-    };
-    for i in 0..n {
+    let mut m = window_mask(q, first, s);
+    if q.u(first + window::MODE) == 1 {
+        m = 1.0 - m;
+    }
+    for i in 1..n {
         let w = first + i * window::LEN;
         let k = window_mask(q, w, s);
         m = match q.u(w + window::MODE) {
-            0 => m.max(k),
-            1 => m * (1.0 - k),
-            _ => m * k,
+            0 => join_masks(m, k),
+            1 => 1.0 - join_masks(1.0 - m, k),
+            _ => 1.0 - join_masks(1.0 - m, 1.0 - k),
         };
     }
     m
