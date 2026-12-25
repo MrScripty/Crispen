@@ -2,6 +2,7 @@
 //! convolutions, so it needs no library to run.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -66,11 +67,82 @@ struct Layer {
 #[derive(Clone, Copy)]
 enum Kind {
     Same,
-    SameByFour,
+    SameInBlocks,
     Last,
     Shrink,
     Enlarge,
     Join,
+}
+
+impl Kind {
+    /// Columns and rows that one workgroup of its shader works out.
+    fn pixels(self) -> [usize; 2] {
+        match self {
+            Self::SameInBlocks => [8 * BLOCK[0], 8 * BLOCK[1]],
+            _ => [8, 8],
+        }
+    }
+}
+
+/// Columns, rows and groups of results that `same_in_blocks` works out at once.
+/// Of the sizes tried, this one was the fastest.
+const BLOCK: [usize; 3] = [4, 2, 2];
+
+/// The shader for 3×3 weights that reads each weight once for a block of pixels.
+/// It is written out, because loops and matrices of pixels were slower.
+fn blocks() -> String {
+    let [width, height, groups] = BLOCK;
+    let pixels = || (0..height).flat_map(move |y| (0..width).map(move |x| (x, y)));
+    let mut code = format!(
+        "@compute @workgroup_size(8, 8)
+fn same_in_blocks(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let corner = id.xy * vec2<u32>({width}u, {height}u);
+    if any(corner >= L.size) {{ return; }}
+    let next = L.groups_in * 9u;
+    var w = L.first_weight + id.z * {groups}u * next;
+"
+    );
+    // Writing into a string cannot fail.
+    let mut line = |text: std::fmt::Arguments| {
+        code.push_str("    ");
+        let _ = writeln!(code, "{text}");
+    };
+    for o in 0..groups {
+        for (x, y) in pixels() {
+            line(format_args!("var sum{o}_{x}{y} = vec4<F>(0.0);"));
+        }
+    }
+    line(format_args!("for (var g = 0u; g < L.groups_in; g++) {{"));
+    for y in 0..height + 2 {
+        for x in 0..width + 2 {
+            line(format_args!(
+                "let v{x}{y} = input(vec2<i32>(corner) + vec2<i32>({x}, {y}) - 1, g);"
+            ));
+        }
+    }
+    for o in 0..groups {
+        for tap in 0..9 {
+            line(format_args!(
+                "let m{o}_{tap} = W[w + {o}u * next + {tap}u];"
+            ));
+            for (x, y) in pixels() {
+                let (from_x, from_y) = (x + tap % 3, y + tap / 3);
+                line(format_args!(
+                    "sum{o}_{x}{y} += m{o}_{tap} * v{from_x}{from_y};"
+                ));
+            }
+        }
+    }
+    line(format_args!("w += 9u; }}"));
+    for o in 0..groups {
+        for (x, y) in pixels() {
+            line(format_args!(
+                "finish_inside(vec3<u32>(corner + vec2<u32>({x}u, {y}u), id.z * {groups}u + {o}u), sum{o}_{x}{y});"
+            ));
+        }
+    }
+    code.push_str("}\n");
+    code
 }
 
 struct Step {
@@ -177,7 +249,7 @@ impl Denoiser {
             label: Some("denoise"),
             source: wgpu::ShaderSource::Wgsl(
                 numbers
-                    .shader(include_str!("../shaders/denoise.wgsl"))
+                    .shader(&(include_str!("../shaders/denoise.wgsl").to_owned() + &blocks()))
                     .into(),
             ),
         });
@@ -205,7 +277,15 @@ impl Denoiser {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipelines = ["same", "same_by_four", "last", "shrink", "enlarge", "join"].map(|name| {
+        let pipelines = [
+            "same",
+            "same_in_blocks",
+            "last",
+            "shrink",
+            "enlarge",
+            "join",
+        ]
+        .map(|name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
@@ -341,7 +421,9 @@ impl Denoiser {
             for (i, s) in steps.iter().enumerate() {
                 pass.set_pipeline(&self.pipelines[s.kind as usize]);
                 pass.set_bind_group(0, &group, &[((n * LAYERS_AT_ONCE + i) * stride) as u32]);
-                let [w, h] = tile.map(|n| ((n >> s.level) as u32).div_ceil(8));
+                let [w, h] = s.kind.pixels();
+                let [w, h] = [(tile[0], w), (tile[1], h)]
+                    .map(|(n, pixels)| (n >> s.level).div_ceil(pixels) as u32);
                 pass.dispatch_workgroups(w, h, s.layers as u32);
             }
             drop(pass);
@@ -486,7 +568,7 @@ impl Network<'_> {
         };
         let (groups_in, groups_out) = (from.div_ceil(4), to.div_ceil(4));
         let (kind, layers) = match kind {
-            Kind::Same if groups_out % 4 == 0 => (Kind::SameByFour, groups_out / 4),
+            Kind::Same if groups_out % BLOCK[2] == 0 => (Kind::SameInBlocks, groups_out / BLOCK[2]),
             _ => (kind, groups_out),
         };
         for block in 0..groups_out * groups_in * taps {

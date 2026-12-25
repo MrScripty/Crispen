@@ -156,8 +156,8 @@ and a half and is less fine.
 a neural network that keeps more fine structure than the other methods. It is
 optional: `make denoise-model` downloads its
 [130 MB file](https://huggingface.co/synthscript/drunet-color-onnx) (MIT) and checks
-it. It runs on the graphics card, takes about ten seconds for a UHD frame, and needs up to
-1.2 GB of graphics memory. The result is kept, so the other tools stay quick while
+it. It runs on the graphics card, takes about four seconds for a UHD frame on an RTX 5090
+Laptop with nothing else to do, and needs up to 1.2 GB of graphics memory. The result is kept, so the other tools stay quick while
 you grade a still frame.
 
 The authors trained it on public photo collections. One of them, DIV2K, is offered
@@ -382,8 +382,9 @@ and the graphics card busy, which slows both down and varies the results:
 
 The pictures with primaries or blur differ by less than 0.001 on average, so the work
 is the same. The noise reducers are different methods. DRUNet is a far larger
-network than Resolve's: it takes about 2 seconds for an HD frame and 10 for a UHD
-frame, so use it for the final export. Crispen aims at a fixed high quality in H.264
+network than Resolve's: it takes about 0.9 seconds for an HD frame and 4 for a UHD
+frame, so use it for the final export. (The two rows with AI were measured before
+it became 1.7 times as fast.) Crispen aims at a fixed high quality in H.264
 and H.265, which made its H.265 file nearly five times as large here.
 
 Changing a grade and getting the picture back takes an agent about 40 ms with
