@@ -52,6 +52,7 @@ pub(crate) struct Probe {
     pub height: u32,
     pub frames: u32,
     pub fps: f64,
+    times: Times,
     pub timecode: Option<String>,
     pub codec: String,
     pub bits: u32,
@@ -65,17 +66,25 @@ pub(crate) struct Probe {
     prores: Option<YuvFormat>,
 }
 
-pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
+/// When the frames of a file are shown.
+#[derive(Debug, Clone, Copy)]
+struct Times {
+    /// The time in the file that belongs to its first frame.
+    start: f64,
+    /// Every frame lasts equally long. If not, frames are repeated or left out so
+    /// that they do.
+    even: bool,
+    /// Seconds to go back from a place to be sure of a complete frame, for files that
+    /// do not tell where those are.
+    back: f64,
+}
+
+/// Ask `ffprobe` about a file.
+pub(crate) fn describe(path: &Path, arguments: &[&str]) -> Result<serde_json::Value, IoError> {
     let out = tool("ffprobe", "CRISPEN_FFPROBE")
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-select_streams",
-            "v:0",
-        ])
-        .args(["-show_streams", "-show_format", "-of", "json", "-i"])
+        .args(["-v", "error", "-protocol_whitelist", "file"])
+        .args(arguments)
+        .args(["-of", "json", "-i"])
         .arg(local(path))
         .output()
         .map_err(|_| IoError::MissingTool("ffprobe", "CRISPEN_FFPROBE"))?;
@@ -85,8 +94,39 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
             String::from_utf8_lossy(&out.stderr).trim(),
         ));
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| decode_error(path, e))?;
+    serde_json::from_slice(&out.stdout).map_err(|e| decode_error(path, e))
+}
+
+/// Times of the frames in a part of a file that can be shown, and whether each needs
+/// no others. `part` is in the words of `ffprobe`.
+fn frame_times(path: &Path, part: &str) -> Result<Vec<(f64, bool)>, IoError> {
+    let wanted = "packet=pts_time,flags";
+    let arguments = ["-select_streams", "v:0", "-read_intervals", part];
+    let json = describe(path, &[&arguments[..], &["-show_entries", wanted]].concat())?;
+    let packets = json["packets"].as_array().map_or(&[][..], |p| p);
+    let frame = |p: &serde_json::Value| {
+        let flags = p["flags"].as_str()?;
+        let time = p["pts_time"].as_str()?.parse().ok()?;
+        (!flags.contains('D')).then_some((time, flags.contains('K')))
+    };
+    Ok(packets.iter().filter_map(frame).collect())
+}
+
+/// The longest time between two frames that need no others, in seconds, near the
+/// beginning of a file.
+fn longest_group(path: &Path) -> Result<f64, IoError> {
+    const LOOK: f64 = 15.0;
+    let frames = frame_times(path, &format!("%+{LOOK}"))?;
+    let keys: Vec<f64> = frames.iter().filter(|f| f.1).map(|f| f.0).collect();
+    let longest = keys.windows(2).map(|k| k[1] - k[0]).fold(0.0, f64::max);
+    Ok(if longest > 0.0 { longest } else { LOOK })
+}
+
+pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
+    let json = describe(
+        path,
+        &["-select_streams", "v:0", "-show_streams", "-show_format"],
+    )?;
     let s = &json["streams"][0];
     let text = |k: &str| s[k].as_str().unwrap_or("");
     let ratio = |k: &str| {
@@ -112,19 +152,40 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     if turned {
         (width, height) = (height, width);
     }
-    let fps = ratio("avg_frame_rate")
-        .or_else(|| ratio("r_frame_rate"))
-        .unwrap_or(24.0);
+    let (mean, finest) = (ratio("avg_frame_rate"), ratio("r_frame_rate"));
+    let (fps, even) = steady_rate(mean, finest);
     let seconds = text("duration")
         .parse::<f64>()
         .ok()
+        .or_else(|| clock(s["tags"]["DURATION"].as_str()?))
         .or_else(|| json["format"]["duration"].as_str()?.parse().ok());
-    let frames = text("nb_frames")
-        .parse::<u32>()
-        .ok()
-        .or_else(|| seconds.map(|d| (d * fps).round() as u32))
-        .unwrap_or(1)
-        .max(1);
+    let start = text("start_time").parse().unwrap_or(0.0);
+    let length = seconds.map(|d| d * fps);
+    let slots = length.map(|d| d.round() as u32);
+    let listed = text("nb_frames").parse::<u32>().ok();
+    let frames = match (even, listed, slots) {
+        // Either the file leaves out some of its frames, or the length is wrong.
+        (true, Some(n), _) if length.is_some_and(|l| (l - n as f64).abs() > 0.1) => {
+            let end = start + seconds.unwrap_or(0.0);
+            let last = frame_times(path, &format!("{:.3}%", (end - 1.0).max(0.0)))?;
+            let last = last.iter().map(|f| f.0).reduce(f64::max);
+            last.map_or(n, |t| ((t - start) * fps).round() as u32 + 1)
+        }
+        (true, Some(n), _) => n,
+        // The last frame of some files has hardly any length.
+        (false, Some(n), Some(m)) if mean > Some(fps) => n.max(m),
+        (_, n, m) => m.or(n).unwrap_or(1),
+    }
+    .max(1);
+    let container = json["format"]["format_name"].as_str().unwrap_or("");
+    let times = Times {
+        start,
+        even,
+        back: match container {
+            "mpegts" | "mpeg" => longest_group(path)? * 1.5 + 1.0,
+            _ => 0.0,
+        },
+    };
     let timecode = [&s["tags"], &json["format"]["tags"]]
         .into_iter()
         .find_map(|t| Some(t["timecode"].as_str()?.to_owned()));
@@ -183,11 +244,43 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         height,
         frames,
         fps,
+        times,
         timecode,
         bits,
         codec: text("codec_name").to_owned(),
         space: ColorSpace { gamut, transfer },
     })
+}
+
+/// Seconds from hours, minutes and seconds with colons between them.
+fn clock(text: &str) -> Option<f64> {
+    text.split(':').try_fold(0.0, |sum, part| {
+        Some(sum * 60.0 + part.trim().parse::<f64>().ok()?)
+    })
+}
+
+/// The frame rate to show a file at, and whether all of its frames follow it, from
+/// their mean rate and the coarsest one that would meet the time of every frame.
+fn steady_rate(mean: Option<f64>, finest: Option<f64>) -> (f64, bool) {
+    let near = |a: f64, b: f64, by: f64| (a / b - 1.0).abs() < by;
+    match (mean, finest) {
+        (Some(mean), Some(finest)) if !near(mean, finest, 1e-3) => {
+            const USUAL: [f64; 9] = [24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 100.0, 120.0, 240.0];
+            // Frames that are missing here and there lower the mean.
+            let rate = if near(mean, finest, 0.2) {
+                finest
+            } else {
+                let usual = USUAL.iter().flat_map(|r| [*r, r / 1.001]);
+                let close = |r: &f64| (mean - r).abs();
+                usual
+                    .filter(|r| near(mean, *r, 0.05))
+                    .min_by(|a, b| close(a).total_cmp(&close(b)))
+                    .unwrap_or(mean)
+            };
+            (rate, false)
+        }
+        (mean, finest) => (mean.or(finest).unwrap_or(24.0), true),
+    }
 }
 
 /// FFmpeg's names for the primaries and matrix of a video in this gamut.
@@ -349,6 +442,7 @@ impl VideoReader {
     pub fn new(path: &Path, probe: Probe) -> Self {
         let coded = probe
             .prores
+            .filter(|_| probe.times.even)
             .and_then(|_| Frames::open(path))
             .filter(|f| f.len() == probe.frames as usize);
         Self {
@@ -366,10 +460,27 @@ impl VideoReader {
 
     fn start(&self, frame: u32) -> Result<Stream, IoError> {
         let mut c = ffmpeg();
+        let (fps, times) = (self.probe.fps, self.probe.times);
+        // Between frames, so that rounding cannot select a neighbor.
+        let from = (frame as f64 - 0.5) / fps;
+        let place = times.start + from - times.back;
+        if frame > 0 && place > 0.0 {
+            // To a complete frame ahead of it. The filters below drop those between.
+            c.args(["-seek_timestamp", "1", "-noaccurate_seek"]);
+            c.args(["-ss", &format!("{place:.6}")]);
+        }
+        c.arg("-copyts");
+        let mut filters = Vec::new();
+        if frame > 0 || !times.even {
+            filters.push(format!("setpts=PTS-({:.6})/TB", times.start));
+        }
+        if !times.even {
+            let [second, long] = rate(fps);
+            filters.push(format!("fps={second}/{long}"));
+            filters.push("tpad=stop=-1:stop_mode=clone".to_owned());
+        }
         if frame > 0 {
-            // Aim between frames so rounding cannot select a neighbor.
-            let t = (frame as f64 - 0.5) / self.probe.fps;
-            c.args(["-ss", &format!("{t:.6}")]);
+            filters.push(format!("select='gte(t,{from:.6})'"));
         }
         c.args(["-protocol_whitelist", "file,pipe", "-i"])
             .arg(local(&self.path));
@@ -380,16 +491,19 @@ impl VideoReader {
             // FFmpeg's own conversion to RGB is off by two steps of 10 bits.
             (None, Some(l)) => {
                 let range = if l.full_range { "pc" } else { "tv" };
-                let filter = format!("{SCALE}:in_range={range}:out_range={range}");
-                c.args(["-vf", &filter, "-pix_fmt", "yuva444p16le"]);
+                filters.push(format!("{SCALE}:in_range={range}:out_range={range}"));
+                c.args(["-pix_fmt", "yuva444p16le"]);
                 w * h * 8
             }
             (None, None) => {
-                let filter = format!("{SCALE}:out_range=full");
-                c.args(["-vf", &filter, "-pix_fmt", "rgba64le"]);
+                filters.push(format!("{SCALE}:out_range=full"));
+                c.args(["-pix_fmt", "rgba64le"]);
                 w * h * 8
             }
         };
+        if !filters.is_empty() {
+            c.args(["-vf", &filters.join(",")]);
+        }
         c.args(["-f", "rawvideo", "pipe:1"]);
         Stream::start(c, size, frame)
     }
@@ -626,7 +740,7 @@ pub struct VideoOptions<'a> {
 
 /// The sound of a video.
 pub enum Audio<'a> {
-    /// All tracks of a file, from a second on and for as many seconds.
+    /// All tracks of a file, from a second of its picture on and for as many seconds.
     File(&'a Path, f64, f64),
     /// Parts of several files, mixed into one track of this many seconds.
     Mix(&'a [SoundPart], f64),
@@ -764,6 +878,7 @@ impl VideoWriter {
         let mut sound = None;
         match &o.audio {
             Some(Audio::File(source, start, seconds)) => {
+                let start = start + sound::ahead(source)?.unwrap_or(0.0);
                 c.args(["-ss", &format!("{start:.6}")])
                     .args(["-t", &format!("{seconds:.6}")])
                     .args(["-protocol_whitelist", "file", "-i"])

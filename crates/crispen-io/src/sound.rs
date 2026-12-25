@@ -5,7 +5,7 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use crate::video::{Process, ffmpeg, local, tool};
+use crate::video::{Process, describe, ffmpeg, local};
 use crate::{IoError, decode_error, file_error};
 
 pub(crate) const RATE: u32 = 48_000;
@@ -16,7 +16,7 @@ const FRAME: usize = 8;
 #[derive(Debug, Clone)]
 pub struct SoundPart {
     pub path: PathBuf,
-    /// Where it starts in the file and in the mix.
+    /// Where it starts, counted from the file's first picture, and in the mix.
     pub from: f64,
     pub at: f64,
     pub length: f64,
@@ -24,19 +24,20 @@ pub struct SoundPart {
     pub fades: [f64; 2],
 }
 
-fn has_sound(path: &Path) -> Result<bool, IoError> {
-    let out = tool("ffprobe", "CRISPEN_FFPROBE")
-        .args(["-v", "error", "-protocol_whitelist", "file"])
-        .args(["-select_streams", "a", "-show_entries", "stream=index"])
-        .args(["-of", "csv=p=0", "-i"])
-        .arg(local(path))
-        .output()
-        .map_err(|_| IoError::MissingTool("ffprobe", "CRISPEN_FFPROBE"))?;
-    if !out.status.success() {
-        let e = String::from_utf8_lossy(&out.stderr);
-        return Err(decode_error(path, e.trim()));
+/// How much earlier than its picture the file starts, in seconds. `None` if it has no
+/// sound.
+pub(crate) fn ahead(path: &Path) -> Result<Option<f64>, IoError> {
+    let wanted = "stream=codec_type,start_time:stream_disposition=attached_pic:format=start_time";
+    let json = describe(path, &["-show_entries", wanted])?;
+    let time = |v: &serde_json::Value| v["start_time"].as_str()?.parse::<f64>().ok();
+    let streams = json["streams"].as_array().map_or(&[][..], |s| s);
+    let of = |kind: &str| streams.iter().find(|s| s["codec_type"] == kind);
+    if of("audio").is_none() {
+        return Ok(None);
     }
-    Ok(!out.stdout.trim_ascii().is_empty())
+    let picture = of("video").filter(|s| s["disposition"]["attached_pic"] != 1);
+    let start = picture.and_then(time).zip(time(&json["format"]));
+    Ok(Some(start.map_or(0.0, |(v, all)| (v - all).max(0.0))))
 }
 
 /// Write the parts into `path`, 48 kHz stereo floats, `seconds` long. Returns
@@ -45,13 +46,11 @@ pub(crate) fn mix(parts: &[SoundPart], seconds: f64, path: &Path) -> Result<bool
     let mut known = std::collections::HashMap::new();
     let mut file = None;
     for p in parts {
-        let sounds = match known.get(&p.path) {
-            Some(s) => *s,
-            None => *known.entry(&p.path).or_insert(has_sound(&p.path)?),
+        let ahead = match known.get(&p.path) {
+            Some(a) => *a,
+            None => *known.entry(&p.path).or_insert(ahead(&p.path)?),
         };
-        if !sounds {
-            continue;
-        }
+        let Some(ahead) = ahead else { continue };
         if file.is_none() {
             let create = File::options()
                 .read(true)
@@ -61,7 +60,7 @@ pub(crate) fn mix(parts: &[SoundPart], seconds: f64, path: &Path) -> Result<bool
                 .open(path);
             file = Some(create.map_err(|e| file_error(path, e))?);
         }
-        add(p, file.as_mut().expect("just opened"), path)?;
+        add(p, ahead, file.as_mut().expect("just opened"), path)?;
     }
     if let Some(f) = &file {
         let samples = (seconds * RATE as f64).round() as u64;
@@ -71,13 +70,15 @@ pub(crate) fn mix(parts: &[SoundPart], seconds: f64, path: &Path) -> Result<bool
     Ok(file.is_some())
 }
 
-fn add(p: &SoundPart, mix: &mut File, path: &Path) -> Result<(), IoError> {
+fn add(p: &SoundPart, ahead: f64, mix: &mut File, path: &Path) -> Result<(), IoError> {
     let mut c = ffmpeg();
     c.stdout(Stdio::piped());
     c.args(["-protocol_whitelist", "file,pipe"]);
-    c.args(["-ss", &format!("{:.6}", p.from.max(0.0)), "-i"]);
+    c.args(["-ss", &format!("{:.6}", p.from.max(0.0) + ahead), "-i"]);
     c.arg(local(&p.path));
     c.args(["-map", "0:a:0", "-t", &format!("{:.6}", p.length)]);
+    // Sound that starts late, or has gaps, stays in its place.
+    c.args(["-af", "aresample=async=1:first_pts=0"]);
     c.args([
         "-ac",
         "2",

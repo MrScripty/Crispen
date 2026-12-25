@@ -151,6 +151,11 @@ seconds to start three encoders. Groups of frames go to three sessions in turn
 encoding again. FFmpeg puts the stream into the file, and does the encoding on the
 CPU where there is no such card.
 
+Frames are found by their times in the file, so that a jump shows the same frame as
+playing up to it, also when the sound starts before the picture. Files with an uneven
+rate, as phones record them, are shown at a steady one: the frame before stands in for
+one that is missing. Sound is placed relative to the first picture.
+
 An export starts each frame on the GPU before it waits for the one before
 (`Renderer::start_yuv`, `Pending`), and copies results on the encoder's thread, so
 the GPU always has work. Frame memory is reused (`spare.rs` and the texture pool of

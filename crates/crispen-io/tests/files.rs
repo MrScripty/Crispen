@@ -232,6 +232,152 @@ fn transparent_and_turned_video_keeps_its_exact_colors() {
 }
 
 #[test]
+fn jumps_show_the_same_frames_as_playing() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let d = Dir::new("jumps");
+    // Two bars tell the number of a frame: tens on the left, ones on the right.
+    let numbered = d.0.join("numbered.mp4");
+    let bars = "geq=lum='if(lt(X,32),40+16*floor(N/10),40+16*mod(N,10))':cb=128:cr=128";
+    let from = format!(
+        "-f lavfi -i color=black:s=64x64:r=24000/1001:d=4,format=yuv420p,{bars} \
+         -c:v libx264 -qp 4 -g 30 -bf 2"
+    );
+    ffmpeg(&from, &numbered);
+    let number = |i: &crispen_core::image::Image| {
+        let digit = |x| ((i.at(x, 30)[1] * 219.0 + 16.0 - 40.0) / 16.0).round() as u32;
+        digit(16) * 10 + digit(48)
+    };
+    let file = numbered.display();
+    let tone = "-f lavfi -i sine=duration=4";
+    let again = "-c:v libx264 -qp 4 -bf 2";
+    // The sound comes first, a camcorder's file, one with a single complete frame, a
+    // clock as coarse as the frames, and frames missing where a phone was busy.
+    let files = [
+        // Cut without encoding again: frames ahead of the cut are stored, but not shown.
+        ("cut.mp4", format!("-ss 2.1 -i {file} -c copy")),
+        (
+            "late.mp4",
+            format!("-itsoffset 0.25 -i {file} {tone} -map 0:v -map 1:a -c:v copy -c:a aac"),
+        ),
+        (
+            "camera.mts",
+            format!("-i {file} {tone} -map 0:v -map 1:a {again} -g 12 -c:a ac3"),
+        ),
+        ("long.ts", format!("-i {file} {again} -g 500")),
+        (
+            "coarse.avi",
+            format!("-i {file} -c:v mjpeg -q:v 2 -pix_fmt yuvj420p"),
+        ),
+        (
+            "uneven.mp4",
+            format!("-i {file} -vf select='mod(n+3,7)' -fps_mode vfr {again}"),
+        ),
+    ];
+    for (name, arguments) in files {
+        let path = d.0.join(name);
+        ffmpeg(&arguments, &path);
+        let mut played = Media::open(&path).unwrap();
+        let count = played.info().frames;
+        let first = number(&played.read(0).unwrap().to_image());
+        assert_eq!(first > 45, name == "cut.mp4", "{name} starts with {first}");
+        assert!(
+            (95..=96).contains(&(count + first)),
+            "{name}: {count} frames"
+        );
+        assert!(
+            (played.info().fps - 24000.0 / 1001.0).abs() < 1e-3,
+            "{name}"
+        );
+        for n in 0..count {
+            let got = number(&played.read(n).unwrap().to_image());
+            // The one before stands in for a missing frame.
+            let missing = name == "uneven.mp4" && (n + 3).is_multiple_of(7);
+            assert_eq!(got, first + n - missing as u32, "{name} while playing");
+            if [1, 11, 29, 31, 45, 67, 90, 94].contains(&n) {
+                let alone = Media::open(&path).unwrap().read(n).unwrap().to_image();
+                assert_eq!(number(&alone), got, "{name} after a jump to {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sound_stays_with_its_picture() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let d = Dir::new("sync");
+    // A beep half a second after the first picture, which comes a quarter of a second
+    // after the first sound; and sound that starts with the beep.
+    let video = "-f lavfi -i color=black:s=256x144:r=25:d=2";
+    let beep = |at: f32| {
+        format!("-f lavfi -i sine=frequency=1000:duration=3,volume='gte(t,{at})':eval=frame")
+    };
+    let copy = "-map 0:v -map 1:a -fps_mode passthrough -c:v prores_ks -c:a pcm_s16le";
+    let [early, late] = ["early.mov", "late.mov"].map(|n| d.0.join(n));
+    ffmpeg(
+        &format!("-itsoffset 0.25 {video} {} {copy}", beep(0.75)),
+        &early,
+    );
+    ffmpeg(
+        &format!("{video} -itsoffset 0.5 {} {copy}", beep(0.0)),
+        &late,
+    );
+    let space = "rec709".parse().unwrap();
+    for source in [&early, &late] {
+        let part = SoundPart {
+            path: source.clone(),
+            from: 0.2,
+            at: 0.4,
+            length: 1.0,
+            fades: [0.0; 2],
+        };
+        // The beep belongs 0.3 seconds after the start of the part.
+        for (audio, want) in [
+            (Audio::File(source, 0.2, 1.6), 0.3),
+            (Audio::Mix(std::slice::from_ref(&part), 1.6), 0.7),
+        ] {
+            let path = d.0.join("out.mov");
+            let o = VideoOptions {
+                format: VideoFormat::ProRes422Hq,
+                width: 256,
+                height: 144,
+                fps: 25.0,
+                space,
+                audio: Some(audio),
+                mastering: None,
+                coded: false,
+            };
+            let mut v = VideoWriter::create(&path, &o).unwrap();
+            for _ in 0..40 {
+                v.write(&vec![30000; 256 * 144 * 4]).unwrap();
+            }
+            v.finish().unwrap();
+            let raw = d.0.join("out.raw");
+            let from = format!(
+                "-i {} -af aresample=async=1:first_pts=0 -ac 1 -ar 8000 -f s16le",
+                path.display()
+            );
+            ffmpeg(&from, &raw);
+            let bytes = std::fs::read(&raw).unwrap();
+            let loud = bytes.as_chunks::<2>().0.iter();
+            let first = loud
+                .map(|b| i16::from_le_bytes(*b))
+                .position(|v| v.abs() > 500);
+            let got = first.unwrap() as f32 / 8000.0;
+            assert!(
+                (got - want).abs() < 0.03,
+                "{source:?}: {got} instead of {want}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sound_that_ends_early_does_not_end_the_picture() {
     if !ffmpeg_available() {
         eprintln!("skipped: FFmpeg is not installed");
