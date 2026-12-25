@@ -842,7 +842,9 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     }
     let near = b + node::Q_NEAR;
     let [middle, reach, soft] = q.v3(near + 2);
-    falloff(d, q.f(near), q.f(near + 1)) * falloff((p[0] - middle).abs(), reach, soft)
+    let lum = falloff((p[0] - middle).abs(), reach, soft);
+    let round = q.f(near + 5) * lum * lum * (1.0 - lum);
+    falloff(d, q.f(near), q.f(near + 1)) * (lum + round)
 }
 
 /// Tones, clipping and cleaning of a matte, before it is blurred. The curves of

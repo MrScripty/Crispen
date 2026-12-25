@@ -538,8 +538,9 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
         d = min(d, segment_distance(p.yz, p3(at + i * 3u).yz, p3(at + min(i + 1u, n - 1u) * 3u).yz));
     }
     let near = b + N_Q_NEAR;
-    let lum_near = p3(near + 2u);
-    return falloff(d, P[near], P[near + 1u]) * falloff(abs(p.x - lum_near.x), lum_near.y, lum_near.z);
+    let e = p4(near + 2u);
+    let k = falloff(abs(p.x - e.x), e.y, e.z);
+    return falloff(d, P[near], P[near + 1u]) * (k + e.w * k * k * (1.0 - k));
 }
 
 fn clip_matte(k: f32, lo: f32, hi: f32) -> f32 {

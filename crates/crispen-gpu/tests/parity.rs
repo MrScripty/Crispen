@@ -360,6 +360,7 @@ fn every_tool_matches_the_reference() {
             c.qualifier.enabled = true;
             c.qualifier.mode = QualifierMode::ThreeD;
             c.qualifier.samples = vec![[0.4, 0.2, 0.1], [0.5, 0.3, 0.0]];
+            c.qualifier.luma_round = 0.7;
             c.primaries.saturation = 0.2;
         }),
         Case::new("blur", |c| c.blur.blur = [0.03, 0.01, 0.1]),

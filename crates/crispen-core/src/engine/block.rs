@@ -82,8 +82,8 @@ block! {
         DESPILL: 3,
         Q_MODE: 1, Q_INVERT: 1, Q_HUE: 5, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
         // Q_NEAR: tolerance and softness in chroma, then the samples' middle
-        // luminance with its tolerance and softness.
-        Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 5,
+        // luminance with its tolerance, softness and roundness.
+        Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 6,
         // Black, white, then what cleaning takes off below and above.
         Q_TONE: 3, Q_LEVELS: 4, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,

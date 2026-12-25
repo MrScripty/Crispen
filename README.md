@@ -261,7 +261,8 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
-| Qualifier, the key itself: 3D, its Flat, Soft, Tight and Luma shapes | 0.001 to 0.008 | 0.08 for 99 percent of colors |
+| Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
+| Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: black and white clip, in/out, blur up to 30 | 0.0001 | 0.05 |
 | Matte: shadow, midtone, highlight, one at a time | 0.0001 to 0.008 | 0.033 |
 | Matte: clean black and white | 0.001 to 0.009 | 0.15 for 99 percent of pixels |
@@ -328,7 +329,7 @@ Crispen differs from Resolve on purpose here:
   Resolve lowers green to the average of red and blue, which removes all of it but
   darkens strong greens by 23 CIELAB units on average, where Crispen changes them
   by 1 and leaves about a quarter of the green.
-- The shapes of the 3D qualifier are starting points for its four numbers, which
+- The shapes of the 3D qualifier are starting points for its five numbers, which
   stay free to change; Resolve chooses the softness of a shape by itself.
 - Near the border of the picture, blur and sharpening repeat the outermost pixel.
   Resolve treats borders differently, which can change them by 0.13.

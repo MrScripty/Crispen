@@ -2373,7 +2373,7 @@ impl<'a> Builder<'a> {
                 let reach = (high - low) * 0.5 + q.luma_tolerance;
                 self.put(
                     at + node::Q_NEAR + 2,
-                    &[(low + high) * 0.5, reach, q.luma_softness],
+                    &[(low + high) * 0.5, reach, q.luma_softness, q.luma_round],
                 );
             }
             let f = &q.finesse;

@@ -567,7 +567,7 @@ params! {
         blue: Band = Band::default(),
         /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
         samples: Vec<[f32; 3]> = Vec::new(),
-        /// [`KeyShape`] has useful values for the next four.
+        /// [`KeyShape`] has useful values for the next five.
         ///
         /// How far from the samples' hue and saturation a color is still fully
         /// selected in 3D mode, and over what distance the key then fades out.
@@ -576,6 +576,9 @@ params! {
         /// The same for luminance outside the range of the samples.
         luma_tolerance: f32 = 0.0,
         luma_softness: f32 = 0.22,
+        /// 0 fades straight with luminance, 1 keeps more of the colors near the
+        /// samples.
+        luma_round: f32 = 0.0,
         finesse: MatteFinesse = MatteFinesse::default(),
     }
 }
@@ -612,16 +615,29 @@ impl Qualifier {
     pub fn set_shape(&mut self, shape: KeyShape) {
         let d = Self::default();
         let v = match shape {
-            KeyShape::Flat => [d.tolerance, d.softness, d.luma_tolerance, d.luma_softness],
-            KeyShape::Soft => [0.007, d.softness * 1.25, 0.037, 0.196],
-            KeyShape::Tight => [0.0125, 0.001, 0.0046, 0.0016],
-            KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043],
+            KeyShape::Flat => [
+                d.tolerance,
+                d.softness,
+                d.luma_tolerance,
+                d.luma_softness,
+                0.0,
+            ],
+            KeyShape::Soft => [
+                d.tolerance,
+                d.softness * 1.225,
+                d.luma_tolerance,
+                d.luma_softness,
+                1.0,
+            ],
+            KeyShape::Tight => [0.0125, 0.001, 0.0046, 0.0016, 0.0],
+            KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043, 0.0],
         };
         [
             self.tolerance,
             self.softness,
             self.luma_tolerance,
             self.luma_softness,
+            self.luma_round,
         ] = v;
     }
 }

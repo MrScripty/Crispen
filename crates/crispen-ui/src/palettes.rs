@@ -823,13 +823,14 @@ impl App {
                     }
                 });
                 let rows = [
-                    [
+                    vec![
                         ("Color", "tolerance", &mut q.tolerance, 0.015),
                         ("Soft", "softness", &mut q.softness, 0.2),
                     ],
-                    [
-                        ("Luminance", "luma_tolerance", &mut q.luma_tolerance, 0.0),
+                    vec![
+                        ("Luma", "luma_tolerance", &mut q.luma_tolerance, 0.0),
                         ("Soft", "luma_softness", &mut q.luma_softness, 0.22),
+                        ("Round", "luma_round", &mut q.luma_round, 0.0),
                     ],
                 ];
                 for mut row in rows {
@@ -838,7 +839,7 @@ impl App {
                         let r = r.take_top(ROW);
                         for (i, (label, name, v, normal)) in row.iter_mut().enumerate() {
                             ui.field(
-                                r.column(i, 2, 12.0),
+                                r.column(i, 3, 12.0),
                                 label,
                                 &format!("qualifier.{name}"),
                                 v,

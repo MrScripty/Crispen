@@ -90,6 +90,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("qualifier.softness", 0.0, 4.0),
     ("qualifier.luma_tolerance", 0.0, 4.0),
     ("qualifier.luma_softness", 0.0, 4.0),
+    ("qualifier.luma_round", 0.0, 1.0),
     ("qualifier.*", -4.0, 4.0),
     ("windows.opacity", 0.0, 1.0),
     ("windows.size", 0.0, 16.0),
