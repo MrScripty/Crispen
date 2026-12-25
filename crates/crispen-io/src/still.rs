@@ -1,9 +1,10 @@
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crispen_core::color::ColorSpace;
-use image::codecs::{jpeg, tiff};
+use image::codecs::jpeg;
+use image::metadata::Orientation;
 use image::{ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::raster::{self, Pixels};
 use crate::{
     IoError, Picture, PixelBuffer, decode_error, dpx, encode_error, exr_file, file_error, icc,
+    tiff_file,
 };
 
 /// File formats for finished frames.
@@ -114,24 +116,28 @@ fn load_common(path: &Path) -> Result<Picture, IoError> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(8 << 30);
     reader.limits(limits);
-    let tiff = reader.format() == Some(image::ImageFormat::Tiff);
+    if reader.format() == Some(image::ImageFormat::Tiff) {
+        return tiff_file::load(path, reader);
+    }
     let hdr = reader.format() == Some(image::ImageFormat::Hdr);
     let mut decoder = reader.into_decoder().map_err(|e| decode_error(path, e))?;
-    // The generic reader sizes TIFF tag limits by the pixel data, which drops
-    // the profile of small pictures.
-    let profile = if tiff {
-        let file = File::open(path).map_err(|e| file_error(path, e))?;
-        let mut d =
-            tiff::TiffDecoder::new(BufReader::new(file)).map_err(|e| decode_error(path, e))?;
-        d.icc_profile().ok().flatten()
-    } else {
-        decoder.icc_profile().ok().flatten()
-    };
+    let profile = decoder.icc_profile().ok().flatten();
     let orientation = decoder.orientation().map_err(|e| decode_error(path, e))?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|e| decode_error(path, e))?;
+    let image = DynamicImage::from_decoder(decoder).map_err(|e| decode_error(path, e))?;
+    let other = hdr.then_some(ColorSpace::LINEAR_SRGB);
+    Ok(finish(image, orientation, profile, other))
+}
+
+/// A decoded file as a picture. `other` is its color space if it has no profile.
+pub(crate) fn finish(
+    mut image: DynamicImage,
+    orientation: Orientation,
+    profile: Option<Vec<u8>>,
+    other: Option<ColorSpace>,
+) -> Picture {
     image.apply_orientation(orientation);
     let (width, height) = (image.width(), image.height());
-    let pixels = match image.color() {
+    let mut pixels = match image.color() {
         ColorType::L8 | ColorType::La8 | ColorType::Rgb8 | ColorType::Rgba8 => {
             PixelBuffer::U8(group(image.into_rgba8().into_raw()))
         }
@@ -141,16 +147,19 @@ fn load_common(path: &Path) -> Result<Picture, IoError> {
         _ => PixelBuffer::F32(group(image.into_rgba32f().into_raw())),
     };
     let space = match profile {
-        Some(p) => icc::identify(&p),
-        None if hdr => Some(ColorSpace::LINEAR_SRGB),
-        None => None,
+        Some(p) => icc::identify(&p).or_else(|| {
+            let (converted, space) = icc::convert(&p, &pixels)?;
+            pixels = PixelBuffer::F32(converted);
+            Some(space)
+        }),
+        None => other,
     };
-    Ok(Picture {
+    Picture {
         width,
         height,
         pixels,
         space,
-    })
+    }
 }
 
 fn group<T: Copy>(flat: Vec<T>) -> Vec<[T; 4]> {

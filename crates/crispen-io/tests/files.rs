@@ -425,6 +425,53 @@ fn sound_that_ends_early_does_not_end_the_picture() {
 }
 
 #[test]
+fn primaries_of_an_openexr_file_are_followed() {
+    use crispen_core::math::{apply, to_f32};
+    use exr::prelude::*;
+    let dir = Dir::new("primaries");
+    let light = [0.8f32, 0.3, 0.1];
+    let read = |name: &str, primaries: [[f32; 2]; 4]| {
+        let path = dir.0.join(name);
+        let mut image = Image::from_channels(
+            (4, 2),
+            SpecificChannels::rgb(|_: Vec2<usize>| (light[0], light[1], light[2])),
+        );
+        let [red, green, blue, white] = primaries.map(|p| Vec2(p[0], p[1]));
+        let named = attribute::Chromaticities {
+            red,
+            green,
+            blue,
+            white,
+        };
+        image.attributes.chromaticities = Some(named);
+        image.write().to_file(&path).unwrap();
+        let picture = load(&path).unwrap();
+        let space = picture.space.unwrap();
+        // As Rec.709 light.
+        let m = space.gamut.convert_to(crispen_core::color::Gamut::Rec709);
+        let p = picture.to_image().at(1, 1);
+        assert_eq!(space.transfer, crispen_core::color::Transfer::Linear);
+        apply(&to_f32(&m), [p[0], p[1], p[2]])
+    };
+    let white = [0.3127, 0.3290];
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+    // Those of Rec.709 in another order, which no color space has.
+    let turned = read(
+        "turned.exr",
+        [[0.30, 0.60], [0.15, 0.06], [0.64, 0.33], white],
+    );
+    assert!(near(turned, [light[2], light[0], light[1]]), "{turned:?}");
+    let usual = read(
+        "usual.exr",
+        [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], white],
+    );
+    assert!(near(usual, light), "{usual:?}");
+    // Nonsense is ignored.
+    let none = read("none.exr", [[0.0; 2]; 4]);
+    assert!(near(none, light), "{none:?}");
+}
+
+#[test]
 fn layers_of_an_openexr_file_can_be_read_alone() {
     use exr::prelude::*;
     let dir = Dir::new("layers");

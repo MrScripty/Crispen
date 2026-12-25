@@ -18,6 +18,7 @@ mod raster;
 mod sound;
 mod split;
 mod still;
+mod tiff_file;
 mod video;
 
 pub use crispen_braw::{RawInfo, RawSettings};
