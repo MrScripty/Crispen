@@ -119,9 +119,9 @@ mod tests {
     fn read(name: &str, pixels: Pixels, alpha: bool, tags: &[(u16, u16)]) -> crate::Image {
         let [mut head, rows] = raster::tiff([3, 1], pixels, alpha, None).unwrap();
         for (tag, value) in tags {
-            let entries = head[10..].chunks_exact_mut(12);
+            let entries = head[10..].as_chunks_mut::<12>().0;
             let entry = entries
-                .into_iter()
+                .iter_mut()
                 .find(|e| e[..2] == tag.to_le_bytes())
                 .unwrap();
             let count = u32::from_le_bytes(*entry[4..].first_chunk().unwrap()) as usize;
