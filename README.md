@@ -257,6 +257,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | HDR wheels: exposure and black offset | 0.0004 | 0.003 |
 | HDR wheels: contrast | 0.0001 | 0.006 for 99 percent of colors |
 | HDR wheels: balance of any strength, saturation up to 1, for colors without a channel near black | below 0.0001 | 0.0013 for 99 percent of colors |
+| HDR wheels: saturation from 1.1 to 3, for such colors below 7,000 nits | below 0.0001 | 0.006 for 99 percent of colors |
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
@@ -288,9 +289,6 @@ Crispen differs from Resolve on purpose here:
 - Shadows and highlights go by the brightness of the area around a pixel, as
   Resolve's do, so texture keeps its contrast. `tone_reach` sets how far they look;
   0 judges each pixel by itself, which is also what an exported LUT has to do.
-- HDR saturation above 1 fades out toward strong colors on a fitted curve, because
-  Resolve's own is not known. At 1.5, half of the colors without a channel near
-  black are within 0.007 of Resolve and nine in ten within 0.044.
 - HDR balance and saturation work in the JzAzBz color space, like Resolve's. In
   linear light every balance tested was within 0.15 percent for every color, in
   Rec.2020, DaVinci Wide Gamut and eleven camera and ACES color spaces. Resolve
