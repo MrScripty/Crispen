@@ -7,8 +7,8 @@ use crate::media::VIDEO;
 use crate::still::extension;
 use crate::{IoError, file_error};
 
-const STILLS: [&str; 9] = [
-    "exr", "dpx", "tif", "tiff", "png", "jpg", "jpeg", "dng", "hdr",
+const STILLS: [&str; 13] = [
+    "exr", "dpx", "tif", "tiff", "png", "jpg", "jpeg", "dng", "hdr", "heic", "heif", "hif", "avif",
 ];
 const MAX_ENTRIES: usize = 200_000;
 const MAX_DEPTH: usize = 12;

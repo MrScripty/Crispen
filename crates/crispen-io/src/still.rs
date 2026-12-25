@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crispen_core::color::ColorSpace;
@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::raster::{self, Pixels};
 use crate::{
-    IoError, Picture, PixelBuffer, decode_error, dpx, encode_error, exr_file, file_error, icc,
-    tiff_file,
+    IoError, Picture, PixelBuffer, decode_error, dpx, encode_error, exr_file, file_error, heif,
+    icc, tiff_file,
 };
 
 /// File formats for finished frames.
@@ -90,6 +90,18 @@ pub fn load(path: &Path) -> Result<Picture, IoError> {
         }
         "png" | "jpg" | "jpeg" | "jpe" | "tif" | "tiff" | "webp" | "bmp" | "tga" | "hdr"
         | "ppm" | "pgm" | "pnm" | "pam" => load_common(path),
+        "heic" | "heif" | "hif" | "avif" => {
+            let mut start = [0; 8];
+            File::open(path)
+                .and_then(|mut f| f.read_exact(&mut start))
+                .map_err(|e| file_error(path, e))?;
+            // Phones and programs sometimes give a JPEG this name.
+            if heif::is_heif(&start) {
+                heif::load(path)
+            } else {
+                load_common(path)
+            }
+        }
         #[cfg(feature = "oiio")]
         _ => load_oiio(path),
         #[cfg(not(feature = "oiio"))]
@@ -160,6 +172,19 @@ pub(crate) fn finish(
         pixels,
         space,
     }
+}
+
+/// Colors that are no longer multiplied by alpha.
+pub(crate) fn divided(image: DynamicImage) -> DynamicImage {
+    let mut image = image.into_rgba32f();
+    let pixels = image.as_flat_samples_mut().samples;
+    pixels.par_chunks_mut(4).for_each(|p| {
+        if p[3] > 0.0 {
+            let a = p[3];
+            p[..3].iter_mut().for_each(|v| *v /= a);
+        }
+    });
+    DynamicImage::ImageRgba32F(image)
 }
 
 fn group<T: Copy>(flat: Vec<T>) -> Vec<[T; 4]> {

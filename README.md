@@ -14,7 +14,7 @@ Serves as the color module for Studio Whip.
 | `crispen-braw` | Blackmagic RAW, through Blackmagic's own library if it is installed. |
 | `crispen-scene` | Reads 3D scenes and draws them in scene-linear light, knowing which object covers which pixel. |
 | `crispen-segment` | Finds the outline of a clicked object, and the depth of a picture, with small neural networks. |
-| `crispen-io` | OpenEXR, DPX, TIFF, PNG, JPEG, sequences, and video through FFmpeg. |
+| `crispen-io` | OpenEXR, DPX, TIFF, PNG, JPEG, sequences, and through FFmpeg video, HEIC and AVIF. |
 | `crispen-rpc` | Library and program: JSON-RPC, MCP and a command line. |
 | `crispen-ui` | The desktop application `crispen`. Nothing else depends on it. |
 | `crispen-ocio`, `crispen-oiio` | Optional bridges to OpenColorIO and OpenImageIO (camera raw). |
@@ -228,6 +228,8 @@ Linux; `CRISPEN_BRAW` names another one.
   which takes many times longer.
 - Transparent pictures are written with straight alpha: colors are not multiplied
   by it. Choose that when a program asks.
+- Of HEIC photos the ordinary picture is read. The extra brightness for HDR screens
+  that phones store beside it is ignored.
 
 ## Accuracy
 
