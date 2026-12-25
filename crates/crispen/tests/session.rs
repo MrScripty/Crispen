@@ -1252,3 +1252,63 @@ fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
             .any(|e| e.path().to_string_lossy().contains(".sound"))
     );
 }
+
+#[test]
+fn objects_of_a_finished_render_are_graded_alone() {
+    use exr::prelude::{
+        AnyChannel, AnyChannels, AttributeValue, Encoding, FlatSamples, Layer, LayerAttributes,
+        Text, WritableImage,
+    };
+    let d = Dir::new("render");
+    let (w, h) = (32, 16);
+    let half = |a: f32, b: f32| {
+        let v = (0..w * h).map(|i| if i % w < w / 2 { a } else { b });
+        FlatSamples::F32(v.collect())
+    };
+    let mut attributes = LayerAttributes::default();
+    for (key, value) in [
+        ("name", "Objects"),
+        ("manifest", r#"{"Car":"40000001","Road":"40000002"}"#),
+    ] {
+        let key = Text::from(format!("cryptomatte/0000001/{key}").as_str());
+        attributes
+            .other
+            .insert(key, AttributeValue::Text(value.into()));
+    }
+    let list = vec![
+        AnyChannel::new("R", half(0.2, 0.2)),
+        AnyChannel::new("G", half(0.2, 0.2)),
+        AnyChannel::new("B", half(0.2, 0.2)),
+        AnyChannel::new(
+            "Objects00.R",
+            half(f32::from_bits(0x4000_0001), f32::from_bits(0x4000_0002)),
+        ),
+        AnyChannel::new("Objects00.G", half(1.0, 1.0)),
+    ];
+    let part = Layer::new(
+        (w, h),
+        attributes,
+        Encoding::UNCOMPRESSED,
+        AnyChannels::sort(list.into()),
+    );
+    let path = d.0.join("render.exr");
+    exr::prelude::Image::from_layer(part)
+        .write()
+        .to_file(&path)
+        .unwrap();
+
+    let mut s = Session::new();
+    let clip = s.import(&path, None).unwrap();
+    let before = render(&mut s, clip, 0);
+    let seen = s.rendered_objects(clip, 0, [0.25, 0.5]).unwrap();
+    assert_eq!(seen, ["Objects/Car"]);
+    let node = s.grade_layer(clip, &seen[0]).unwrap();
+    s.edit_node(Target::clip(clip), node, None, |c| {
+        c.hdr.global.exposure = 1.0
+    })
+    .unwrap();
+    let after = render(&mut s, clip, 0);
+    assert!(after.at(8, 8)[0] > before.at(8, 8)[0] + 0.1);
+    assert_eq!(after.at(24, 8), before.at(24, 8));
+    assert!(s.grade_layer(clip, "Objects/Train").is_err());
+}

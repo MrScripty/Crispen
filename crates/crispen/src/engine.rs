@@ -12,10 +12,12 @@ use crispen_core::scopes::{self, Scopes};
 use crispen_core::yuv::YuvFormat;
 use crispen_core::{Image, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizing, View};
 use crispen_io::{Media, MediaInfo, Picture, PixelBuffer, RawSettings};
+use crispen_scene::Scene;
 
+use crate::live::{Live, LiveColor, is_live};
 use crate::masks::ClipMasks;
 use crate::project::{Clip, ColorSettings, Grade, Group, Scope};
-use crate::{Error, Result};
+use crate::{Error, Result, not_found};
 
 /// Which picture of a clip to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,6 +101,8 @@ struct Cached {
     layer: String,
     frame: u32,
     raw: RawSettings,
+    /// What a 3D scene looked like, 0 for files.
+    look: u64,
     size: [u32; 2],
     bytes: usize,
     data: Loaded,
@@ -114,6 +118,11 @@ pub struct Engine {
     media: HashMap<(PathBuf, String), Media>,
     /// Most recently used last.
     cache: Vec<Cached>,
+    pub(crate) scenes: HashMap<PathBuf, Arc<Scene>>,
+    /// Pictures from the host program.
+    live: HashMap<PathBuf, Live>,
+    #[cfg(feature = "gpu")]
+    pub(crate) stages: HashMap<PathBuf, crate::scene::Stage>,
     #[cfg(feature = "ofx")]
     effects: crispen_ofx::Effects,
 }
@@ -172,6 +181,10 @@ impl Engine {
             backend,
             media: HashMap::new(),
             cache: Vec::new(),
+            scenes: HashMap::new(),
+            live: HashMap::new(),
+            #[cfg(feature = "gpu")]
+            stages: HashMap::new(),
             #[cfg(feature = "ofx")]
             effects: crispen_ofx::Effects::default(),
         }
@@ -184,11 +197,17 @@ impl Engine {
 
     /// Another engine on the same device, for work on another thread.
     pub fn sibling(&self) -> Self {
-        let new = match &self.backend {
+        let mut new = match &self.backend {
             #[cfg(feature = "gpu")]
             Backend::Gpu(r) => Self::on_gpu(r.context()),
             Backend::Cpu => Self::on_cpu(),
         };
+        new.scenes = self.scenes.clone();
+        new.live = self.live.clone();
+        #[cfg(feature = "gpu")]
+        for (path, s) in &self.stages {
+            new.stages.insert(path.clone(), s.sibling());
+        }
         #[cfg(feature = "ofx")]
         let new = new.with_plugins(self.plugins().clone());
         new
@@ -215,13 +234,31 @@ impl Engine {
         }
     }
 
+    pub(crate) fn set_live(&mut self, picture: Live) {
+        let path = picture.info.path.clone();
+        self.forget(&path);
+        self.live.insert(path, picture);
+    }
+
+    pub(crate) fn live(&self, path: &Path) -> Result<&Live> {
+        let missing = || not_found("live picture from the host program", path.display());
+        self.live.get(path).ok_or_else(missing)
+    }
+
     pub fn info(&mut self, path: &Path) -> Result<&MediaInfo> {
+        if is_live(path) {
+            return Ok(&self.live(path)?.info);
+        }
         Ok(self.media(path, "")?.info())
     }
 
     /// About a file used as a matte.
     pub fn matte_info(&mut self, file: &MatteFile) -> Result<&MediaInfo> {
-        Ok(self.media(Path::new(&file.path), &file.layer)?.info())
+        let path = Path::new(&file.path);
+        if is_live(path) {
+            return self.info(path);
+        }
+        Ok(self.media(path, &file.layer)?.info())
     }
 
     fn media(&mut self, path: &Path, layer: &str) -> Result<&mut Media> {
@@ -240,6 +277,9 @@ impl Engine {
     /// Forget a file, for example because it changed on disk.
     pub fn forget(&mut self, path: &Path) {
         self.media.retain(|(p, _), _| p != path);
+        self.scenes.remove(path);
+        #[cfg(feature = "gpu")]
+        self.stages.remove(path);
         self.cache.retain(|c| c.path != path);
     }
 
@@ -250,33 +290,89 @@ impl Engine {
         frame: u32,
         raw: &RawSettings,
     ) -> Result<(Loaded, [u32; 2])> {
-        if let Some(i) = self
-            .cache
-            .iter()
-            .position(|c| c.frame == frame && c.raw == *raw && c.path == path && c.layer == layer)
-        {
-            let hit = self.cache.remove(i);
-            let found = (hit.data.clone(), hit.size);
-            self.cache.push(hit);
+        if let Some(found) = self.recall(path, layer, frame, raw, 0) {
             return Ok(found);
         }
         let (data, size, bits) = self.decode(path, layer, frame, raw)?;
         let bytes = size[0] as usize * size[1] as usize * bits / 2;
-        self.cache.push(Cached {
+        self.keep(Cached {
             path: path.to_owned(),
             layer: layer.to_owned(),
             frame,
             raw: *raw,
+            look: 0,
             size,
             bytes,
             data: data.clone(),
         });
+        Ok((data, size))
+    }
+
+    fn recall(
+        &mut self,
+        path: &Path,
+        layer: &str,
+        frame: u32,
+        raw: &RawSettings,
+        look: u64,
+    ) -> Option<(Loaded, [u32; 2])> {
+        let i = self.cache.iter().position(|c| {
+            (c.frame, c.look) == (frame, look)
+                && c.raw == *raw
+                && c.path == path
+                && c.layer == layer
+        })?;
+        let hit = self.cache.remove(i);
+        let found = (hit.data.clone(), hit.size);
+        self.cache.push(hit);
+        Some(found)
+    }
+
+    fn keep(&mut self, c: Cached) {
+        self.cache.push(c);
         while self.cache.len() > 1
             && self.cache.iter().map(|c| c.bytes).sum::<usize>() > CACHE_BYTES
         {
             self.cache.remove(0);
         }
-        Ok((data, size))
+    }
+
+    /// A 3D scene or, as a layer, how much of each pixel an object covers.
+    #[cfg(feature = "gpu")]
+    fn load_scene(&mut self, shot: &Shot, layer: &str, graded: bool) -> Result<Loaded> {
+        let look = self.look(shot, graded)?;
+        let (path, raw) = (&shot.clip.path, RawSettings::default());
+        // Frames that look the same are kept once.
+        if let Some((data, _)) = self.recall(path, layer, 0, &raw, look.key) {
+            return Ok(data);
+        }
+        let source = self.draw_scene(shot, &look, layer)?;
+        let size = [source.width, source.height];
+        let data = Loaded::Gpu(source);
+        self.keep(Cached {
+            path: path.clone(),
+            layer: layer.to_owned(),
+            frame: 0,
+            raw,
+            look: look.key,
+            size,
+            bytes: size[0] as usize * size[1] as usize * 8,
+            data: data.clone(),
+        });
+        Ok(data)
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    fn load_scene(&mut self, _: &Shot, _: &str, _: bool) -> Result<Loaded> {
+        Err(crate::scene::needs_gpu())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu(&self) -> Result<&crispen_gpu::Context> {
+        match &self.backend {
+            Backend::Gpu(r) => Ok(r.context()),
+            Backend::Cpu => Err(crate::scene::needs_gpu()),
+        }
     }
 
     /// A frame with its size, and the bits of a channel it takes once placed.
@@ -287,6 +383,9 @@ impl Engine {
         frame: u32,
         raw: &RawSettings,
     ) -> Result<(Loaded, [u32; 2], usize)> {
+        if is_live(path) {
+            return self.place_live(self.live(path)?, layer);
+        }
         #[cfg(feature = "gpu")]
         if matches!(self.backend, Backend::Gpu(_))
             && let Some((layout, code)) = self.media(path, layer)?.coded(frame)
@@ -303,6 +402,34 @@ impl Engine {
             p => p.bits() as usize,
         };
         Ok((self.place(picture)?, size, bits))
+    }
+
+    fn place_live(&self, live: &Live, layer: &str) -> Result<(Loaded, [u32; 2], usize)> {
+        let [width, height] = [live.info.width, live.info.height];
+        if !layer.is_empty() {
+            let matte = Picture {
+                width,
+                height,
+                pixels: PixelBuffer::U16(live.matte(layer)),
+                space: None,
+            };
+            return Ok((self.place(matte)?, [width, height], 16));
+        }
+        let data = match (&live.color, &self.backend) {
+            (LiveColor::Image(i), Backend::Cpu) => Loaded::Cpu(i.clone()),
+            #[cfg(feature = "gpu")]
+            (LiveColor::Image(i), Backend::Gpu(r)) => {
+                Loaded::Gpu(r.upload(width, height, crispen_gpu::Pixels::F32(&i.pixels))?)
+            }
+            #[cfg(feature = "gpu")]
+            (LiveColor::Texture(s), Backend::Gpu(_)) => Loaded::Gpu(s.clone()),
+            #[cfg(feature = "gpu")]
+            (LiveColor::Texture(_), Backend::Cpu) => {
+                let e = "a texture needs an engine on the same GPU device";
+                return Err(Error::Invalid(e.into()));
+            }
+        };
+        Ok((data, [width, height], 32))
     }
 
     fn place(&self, p: Picture) -> Result<Loaded> {
@@ -375,11 +502,22 @@ impl Engine {
 
     fn render_eye(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
         let (path, raw) = (&shot.clip.path, &shot.clip.raw);
-        let (data, size) = self.load(path, "", shot.frame, raw)?;
-        let info = self.info(path)?;
+        let info = self.clip_info(shot.clip)?;
         let (frames, fps) = (info.frames, info.fps);
+        let is_scene = shot.clip.scene.is_some();
+        let graded = o.view != FrameView::Ungraded;
+        let (data, size) = if is_scene {
+            let data = self.load_scene(shot, "", graded)?;
+            (data, [info.width, info.height])
+        } else {
+            self.load(path, "", shot.frame, raw)?
+        };
         let graphs = shot.graphs();
         let find = |scope: Scope| {
+            if let Scope::Textures(_) = scope {
+                let e = "graded textures are seen on the finished picture";
+                return Err(Error::Invalid(e.into()));
+            }
             let i = graphs.iter().position(|(s, _)| *s == scope);
             i.ok_or_else(|| Error::Invalid("the clip is not in a group".into()))
         };
@@ -415,7 +553,11 @@ impl Engine {
             {
                 let file = m.file();
                 if m.is_active() && !mattes.contains_key(&file) {
-                    let info = self.matte_info(&file)?;
+                    let info = if is_scene && Path::new(&file.path) == path {
+                        info.clone()
+                    } else {
+                        self.matte_info(&file)?.clone()
+                    };
                     let (size, frames) = ([info.width, info.height], info.frames);
                     mattes.insert(file, MatteInfo { size, frames });
                 }
@@ -455,7 +597,15 @@ impl Engine {
         wanted.sort_by_key(|(_, s)| s.frame);
         let mut sources = vec![data; plan.sources.len()];
         for (i, s) in wanted {
+            let at = Shot {
+                frame: s.frame,
+                ..*shot
+            };
             sources[i] = match &s.matte {
+                None if is_scene => self.load_scene(&at, "", graded)?,
+                Some(m) if is_scene && Path::new(&m.path) == path => {
+                    self.load_scene(&at, &m.layer, graded)?
+                }
                 None => self.load(path, "", s.frame, raw)?.0,
                 Some(m) => {
                     let raw = RawSettings::default();

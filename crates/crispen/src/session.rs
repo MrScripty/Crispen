@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, FrameOptions, Rendered, Shot};
 use crate::export::{ExportJob, ExportRequest};
+use crate::live::is_live;
 use crate::masks::{ClipMasks, MaskLibrary, SavedDepth, SavedObject};
 use crate::project::*;
 use crate::{Error, Result, not_found, shared};
@@ -139,6 +140,10 @@ impl Session {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.revision += 1;
     }
 
     /// Changes whenever a render could look different.
@@ -282,12 +287,22 @@ impl Session {
     /// Add a still, numbered sequence (`shot.####.exr`) or video. Without a
     /// `space`, the file's own tag or the convention for its type is used.
     pub fn import(&mut self, path: &Path, space: Option<ColorSpace>) -> Result<ClipId> {
-        let path = std::path::absolute(path)
-            .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+        let path = if is_live(path) {
+            path.to_owned()
+        } else {
+            std::path::absolute(path)
+                .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?
+        };
         self.engine.forget(&path);
-        let info = self.engine.info(&path)?.clone();
+        let (scene, info) = if !is_live(&path) && crispen_scene::is_scene(&path) {
+            let (settings, info) = self.engine.open_scene(&path)?;
+            (Some(settings), info)
+        } else {
+            (None, self.engine.info(&path)?.clone())
+        };
         self.edit(None, |p| {
-            let clip = new_clip(p, &info, space);
+            let mut clip = new_clip(p, &info, space);
+            clip.scene = scene;
             let id = clip.id;
             p.clips.push(Arc::new(clip));
             Ok(id)
@@ -303,8 +318,7 @@ impl Session {
     }
 
     pub fn media_info(&mut self, id: ClipId) -> Result<MediaInfo> {
-        let path = self.project.clip(id)?.path.clone();
-        Ok(self.engine.info(&path)?.clone())
+        self.engine.clip_info(self.project.clip(id)?)
     }
 
     /// Whether a clip can be developed with these settings.
@@ -362,7 +376,16 @@ impl Session {
                 || format!("Version {}", c.versions.len() + 1),
                 str::to_owned,
             );
-            c.versions.push(Version { name, grade });
+            let textures = if fresh {
+                Default::default()
+            } else {
+                c.versions[c.active_version].textures.clone()
+            };
+            c.versions.push(Version {
+                name,
+                grade,
+                textures,
+            });
             c.active_version = c.versions.len() - 1;
             Ok(c.active_version)
         })
@@ -470,7 +493,7 @@ impl Session {
         merge_params(&mut next, patch)?;
         let file = next.matte.file();
         if file != before && !file.path.is_empty() {
-            self.engine.matte_info(&file)?;
+            self.engine.check_matte(&file)?;
         }
         self.edit(merge, |p| {
             p.grade_mut(t)?.change_node(node, frame, |kind| {
@@ -484,6 +507,13 @@ impl Session {
 
     /// Layers of an OpenEXR file that a node's matte can be read from.
     pub fn matte_layers(&self, file: &Path) -> Result<Vec<String>> {
+        if is_live(file) {
+            return Ok(self.engine.live(file)?.names());
+        }
+        if crispen_scene::is_scene(file) {
+            let scene = crispen_scene::Scene::open(file)?;
+            return Ok(scene.objects.iter().map(|o| o.name.clone()).collect());
+        }
         Ok(crispen_io::Media::layers(file)?)
     }
 
@@ -706,9 +736,11 @@ impl Session {
             || p.groups.values().any(group)
             || p.clips
                 .iter()
-                .any(|c| c.versions.iter().any(|v| uses(&v.grade)))
+                .any(|c| c.versions.iter().flat_map(Version::grades).any(uses))
             || p.stills.iter().any(|s| {
-                uses(s.clip.grade()) || uses(&s.timeline) || s.group.as_ref().is_some_and(group)
+                s.clip.versions.iter().flat_map(Version::grades).any(uses)
+                    || uses(&s.timeline)
+                    || s.group.as_ref().is_some_and(group)
             });
         if used {
             return Err(Error::Invalid(format!(
@@ -992,6 +1024,7 @@ pub(crate) fn new_clip(p: &Project, info: &MediaInfo, space: Option<ColorSpace>)
         versions: vec![Version {
             name: "Version 1".into(),
             grade: Grade::default(),
+            textures: Default::default(),
         }],
         active_version: 0,
         group: None,
@@ -1002,6 +1035,7 @@ pub(crate) fn new_clip(p: &Project, info: &MediaInfo, space: Option<ColorSpace>)
         stabilizer: Default::default(),
         stereo: None,
         raw: Default::default(),
+        scene: None,
     }
 }
 

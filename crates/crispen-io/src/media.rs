@@ -16,6 +16,8 @@ pub enum MediaKind {
     Still,
     Sequence,
     Video,
+    /// A 3D scene, drawn rather than decoded.
+    Scene,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -83,6 +85,23 @@ impl Media {
             Some(p) => crate::exr_file::layers(&expand(path, p)?.1[0]),
             None => crate::exr_file::layers(path),
         }
+    }
+
+    /// The layers with the objects seen at a point of a frame, in fractions of
+    /// width and height. Only renders with Cryptomattes know them.
+    pub fn objects_at(path: &Path, frame: u32, at: [f32; 2]) -> Result<Vec<String>, IoError> {
+        if extension(path) != "exr" {
+            return Ok(Vec::new());
+        }
+        let file = match pattern(path) {
+            Some(p) => {
+                let files = expand(path, p)?.1;
+                let frame = (frame as usize).min(files.len() - 1);
+                files[frame].clone()
+            }
+            None => path.to_owned(),
+        };
+        crate::exr_file::objects_at(&file, at)
     }
 
     /// Open one of the [`Self::layers`] of a file as a picture.

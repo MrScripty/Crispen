@@ -9,7 +9,7 @@ use crispen_core::edl;
 use crispen_core::grade::Corrector;
 use crispen_io::{MediaInfo, find_media, is_media};
 
-use crate::project::{Clip, ClipId, Grade};
+use crate::project::{Clip, ClipId, Grade, Version};
 use crate::session::{Session, new_clip, read_project};
 use crate::timeline::Placement;
 use crate::{Error, Result};
@@ -301,7 +301,7 @@ impl Session {
             .collect();
         let grades = found
             .iter()
-            .flat_map(|(_, c)| c.versions.iter().map(|v| &v.grade))
+            .flat_map(|(_, c)| c.versions.iter().flat_map(Version::grades))
             .chain(groups.iter().flat_map(|(_, g)| [&g.pre, &g.post]));
         for name in grades.flat_map(tables) {
             let Some(lut) = luts.get(&name).filter(|_| !names.contains_key(&name)) else {
@@ -333,7 +333,7 @@ impl Session {
             let old = c.id;
             let mut moved: HashMap<String, String> = HashMap::new();
             for v in &mut c.versions {
-                correctors(&mut v.grade).for_each(|c| {
+                v.grades_mut().flat_map(correctors).for_each(|c| {
                     rename(c);
                     if !c.object.mask.is_empty() {
                         let mask = moved.entry(c.object.mask.clone());

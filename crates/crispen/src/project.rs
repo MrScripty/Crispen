@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crispen_core::color::{ColorSpace, OutputTransform};
 use crispen_core::grade::animate::{at_frame, key_changes};
 use crispen_core::grade::{Animation, NodeGraph, NodeId, NodeKind};
 use crispen_core::{Framing, Lens, Pose, Sizing, Stabilizer};
 use crispen_io::RawSettings;
+use crispen_scene::SceneSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::timeline::Placement;
@@ -83,6 +84,18 @@ impl Grade {
 pub struct Version {
     pub name: String,
     pub grade: Grade,
+    /// Grades of the color textures of single objects in a 3D scene.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub textures: BTreeMap<u32, Grade>,
+}
+
+impl Version {
+    pub(crate) fn grades(&self) -> impl Iterator<Item = &Grade> {
+        std::iter::once(&self.grade).chain(self.textures.values())
+    }
+    pub(crate) fn grades_mut(&mut self) -> impl Iterator<Item = &mut Grade> {
+        std::iter::once(&mut self.grade).chain(self.textures.values_mut())
+    }
 }
 
 /// The right eye of a stereoscopic shot and how it lines up with the left one.
@@ -165,6 +178,9 @@ pub struct Clip {
     /// How camera raw is developed. Other media ignores it.
     #[serde(default, skip_serializing_if = "is_as_shot")]
     pub raw: RawSettings,
+    /// How a 3D scene is seen and lit. Only scenes have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneSettings>,
 }
 
 fn is_as_shot(raw: &RawSettings) -> bool {
@@ -216,6 +232,15 @@ impl Clip {
     }
     pub fn grade(&self) -> &Grade {
         &self.versions[self.active_version].grade
+    }
+    /// The grade of an object's textures; a neutral one until it is changed.
+    pub fn textures(&self, object: u32) -> Result<&Grade> {
+        static NEUTRAL: LazyLock<Grade> = LazyLock::new(Grade::default);
+        if self.scene.is_none() {
+            return Err(Error::Invalid("only 3D scenes have textures".into()));
+        }
+        let own = self.versions[self.active_version].textures.get(&object);
+        Ok(own.unwrap_or(&NEUTRAL))
     }
     pub fn grade_mut(&mut self) -> &mut Grade {
         &mut self.versions[self.active_version].grade
@@ -282,11 +307,8 @@ pub enum Scope {
     Clip,
     GroupPost,
     Timeline,
-}
-
-impl Scope {
-    /// In processing order.
-    pub const ALL: [Self; 4] = [Self::GroupPre, Self::Clip, Self::GroupPost, Self::Timeline];
+    /// The color textures of one object in a 3D scene, before it is lit.
+    Textures(u32),
 }
 
 /// A grade, reached through a clip it applies to.
@@ -387,6 +409,7 @@ impl Project {
             Scope::GroupPre => &group()?.pre,
             Scope::GroupPost => &group()?.post,
             Scope::Timeline => &self.timeline,
+            Scope::Textures(object) => clip.textures(object)?,
         })
     }
 
@@ -398,6 +421,11 @@ impl Project {
             Scope::GroupPre => &mut self.groups.get_mut(&group).expect("checked above").pre,
             Scope::GroupPost => &mut self.groups.get_mut(&group).expect("checked above").post,
             Scope::Timeline => &mut self.timeline,
+            Scope::Textures(object) => {
+                let clip = self.clip_mut(t.clip)?;
+                let version = &mut clip.versions[clip.active_version];
+                version.textures.entry(object).or_default()
+            }
         })
     }
 
@@ -468,5 +496,6 @@ fn check_clip(c: &mut Clip) -> Result<()> {
     c.placement.check()?;
     c.stereo.as_ref().map_or(Ok(()), Stereo::check)?;
     c.raw.check().map_err(|e| Error::Invalid(e.to_string()))?;
-    c.versions.iter_mut().try_for_each(|v| v.grade.check())
+    let mut grades = c.versions.iter_mut().flat_map(Version::grades_mut);
+    grades.try_for_each(Grade::check)
 }

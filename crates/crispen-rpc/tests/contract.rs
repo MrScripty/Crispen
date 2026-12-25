@@ -583,3 +583,110 @@ fn objects_need_the_model_and_are_then_selected() {
     r.ok("stop_depth", json!({"clip": 1, "forget": true}));
     assert_eq!(r.ok("get_depth", json!({"clip": 1}))["frames"], json!([]));
 }
+
+/// Two plain unlit squares beside each other.
+fn write_scene(dir: &std::path::Path) -> PathBuf {
+    let corners = [[-0.9f32, -0.9], [0.9, -0.9], [0.9, 0.9], [-0.9, 0.9]];
+    let corners = corners.iter().flat_map(|[x, y]| [*x, *y, 0.0]);
+    let mut bytes: Vec<u8> = corners.flat_map(f32::to_le_bytes).collect();
+    bytes.extend([0u16, 1, 2, 0, 2, 3].into_iter().flat_map(u16::to_le_bytes));
+    std::fs::write(dir.join("mesh.bin"), &bytes).unwrap();
+    let paint = |rgb: [f32; 3]| {
+        json!({"extensions": {"KHR_materials_unlit": {}},
+               "pbrMetallicRoughness": {"baseColorFactor": [rgb[0], rgb[1], rgb[2], 1.0]}})
+    };
+    let mesh = |m: u32| json!({"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": m}]});
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_unlit"],
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "one", "mesh": 0, "translation": [-1.0, 0.0, 0.0]},
+            {"name": "two", "mesh": 1, "translation": [1.0, 0.0, 0.0]},
+            {"name": "view", "camera": 0, "translation": [0.0, 0.0, 5.0]},
+        ],
+        "cameras": [{"type": "orthographic", "orthographic": {
+            "xmag": 2.0, "ymag": 1.0, "znear": 0.1, "zfar": 10.0}}],
+        "meshes": [mesh(0), mesh(1)],
+        "materials": [paint([0.4, 0.1, 0.1]), paint([0.2, 0.2, 0.2])],
+        "buffers": [{"uri": "mesh.bin", "byteLength": bytes.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": bytes.len()}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+             "min": [-0.9, -0.9, 0.0], "max": [0.9, 0.9, 0.0]},
+            {"bufferView": 0, "byteOffset": 48, "componentType": 5123, "count": 6, "type": "SCALAR"},
+        ],
+    });
+    let path = dir.join("two.gltf");
+    std::fs::write(&path, file.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn an_agent_can_grade_a_scene_and_its_objects() {
+    let r = Running::start("scene");
+    let path = write_scene(&r.dir);
+    let clip = match call(r.port, "import_media", &json!({"path": path})) {
+        Ok(v) => v["clip"].clone(),
+        Err(e) if std::env::var_os("CRISPEN_REQUIRE_GPU").is_none() => {
+            assert!(e.message.contains("GPU"), "{e:?}");
+            return;
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    let set = json!({"clip": clip, "size": [200, 100], "background": [0.0, 0.0, 0.0]});
+    let scene = r.ok("set_scene", set);
+    assert_eq!(scene["settings"]["size"], json!([200, 100]));
+    assert_eq!(scene["objects"][1]["name"], "two");
+    let view = || decode(&r.dir, &r.ok("view_frame", json!({"clip": clip})));
+    let plain = view();
+    let found = r.ok("pick_object", json!({"clip": clip, "x": 0.25, "y": 0.5}));
+    let one = found["object"]["id"].clone();
+    assert_eq!(found["object"]["name"], "one");
+    let nothing = r.ok("pick_object", json!({"clip": clip, "x": 0.5, "y": 0.01}));
+    assert_eq!(nothing["object"], Value::Null);
+
+    // One object in the finished picture.
+    let node = r.ok("grade_object", json!({"clip": clip, "object": one}));
+    let brighter = json!({"hdr": {"global": {"exposure": 1.0}}});
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "node": node["node"], "params": brighter}),
+    );
+    let picture = view();
+    assert!(picture.at(50, 50)[0] > plain.at(50, 50)[0] + 0.1);
+    assert_eq!(picture.at(150, 50), plain.at(150, 50));
+
+    // The other one in its textures.
+    let scope = json!({"textures": scene["objects"][1]["id"]});
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "scope": scope, "params": brighter}),
+    );
+    let both = view();
+    assert_eq!(both.at(50, 50), picture.at(50, 50));
+    assert!(both.at(150, 50)[0] > plain.at(150, 50)[0] + 0.1);
+    let after = r.ok("get_scene", json!({"clip": clip}));
+    assert_eq!(after["objects"][1]["textures_graded"], true);
+    let files = r.ok(
+        "export_textures",
+        json!({"clip": clip, "object": scope["textures"], "folder": r.dir}),
+    );
+    assert_eq!(files["files"].as_array().unwrap().len(), 1);
+
+    let near = json!({"clip": clip, "look_at": {"object": one}, "orbit": {"yaw": 0, "pitch": 0}});
+    let near = r.ok("set_scene", near);
+    let x = near["settings"]["camera"]["orbit"]["target"][0]
+        .as_f64()
+        .unwrap();
+    assert!((x + 1.0).abs() < 1e-3, "{near}");
+    for wrong in [
+        json!({"clip": clip, "camera": 4}),
+        json!({"clip": clip, "camera": 0, "look_at": "all"}),
+        json!({"clip": clip, "look_at": {"object": 77}}),
+        json!({"clip": clip, "size": [1, 1]}),
+    ] {
+        r.err("set_scene", wrong);
+    }
+}

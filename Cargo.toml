@@ -9,6 +9,7 @@ default-members = [
     "crates/crispen-gpu",
     "crates/crispen-io",
     "crates/crispen-ofx",
+    "crates/crispen-scene",
     "crates/crispen-segment",
     "crates/crispen",
     "crates/crispen-rpc",
@@ -31,6 +32,7 @@ crispen-rpc = { path = "crates/crispen-rpc" }
 crispen-ocio = { path = "crates/crispen-ocio" }
 crispen-ofx = { path = "crates/crispen-ofx" }
 crispen-oiio = { path = "crates/crispen-oiio" }
+crispen-scene = { path = "crates/crispen-scene", default-features = false }
 crispen-segment = { path = "crates/crispen-segment" }
 
 wgpu = "27"

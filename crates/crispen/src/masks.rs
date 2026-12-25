@@ -10,7 +10,7 @@ use crispen_core::grade::Corrector;
 use crispen_core::{Depth, Mask, MaskSource};
 use serde::{Deserialize, Serialize};
 
-use crate::project::{ClipId, Grade, Project};
+use crate::project::{ClipId, Grade, Project, Version};
 
 type Outlines = BTreeMap<u32, Mask>;
 
@@ -219,7 +219,7 @@ fn used(p: &Project) -> HashSet<String> {
     let groups = p.groups.values();
     let groups = groups.chain(p.stills.iter().filter_map(|s| s.group.as_ref()));
     let grades = clips
-        .flat_map(|c| c.versions.iter().map(|v| &v.grade))
+        .flat_map(|c| c.versions.iter().flat_map(Version::grades))
         .chain(groups.flat_map(|g| [&g.pre, &g.post]))
         .chain([&p.timeline])
         .chain(p.stills.iter().map(|s| &s.timeline));

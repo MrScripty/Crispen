@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crispen_core::color::{ColorSpace, Gamut, Transfer};
@@ -57,12 +58,154 @@ pub fn layers(path: &Path) -> std::result::Result<Vec<String>, IoError> {
             }
         }
     }
+    let attributes = meta.headers.iter();
+    let attributes = attributes.flat_map(|h| {
+        h.own_attributes
+            .other
+            .iter()
+            .chain(&h.shared_attributes.other)
+    });
+    for c in cryptomattes(path, attributes) {
+        found.extend(
+            c.objects
+                .iter()
+                .map(|(name, _)| format!("{}/{name}", c.name)),
+        );
+    }
+    Ok(found)
+}
+
+/// Which objects a renderer wrote mattes for, all in a few shared channels
+/// (Cryptomatte, by Psyop).
+struct Cryptomatte {
+    name: String,
+    /// Names with the bits of the number that stands for them.
+    objects: Vec<(String, u32)>,
+}
+
+fn cryptomattes<'a>(
+    path: &Path,
+    attributes: impl Iterator<Item = (&'a Text, &'a AttributeValue)>,
+) -> Vec<Cryptomatte> {
+    let texts: BTreeMap<String, String> = attributes
+        .filter_map(|(k, v)| match v {
+            AttributeValue::Text(t) => Some((k.to_string(), t.to_string())),
+            _ => None,
+        })
+        .filter(|(k, _)| k.starts_with("cryptomatte/"))
+        .collect();
+    let names = texts
+        .iter()
+        .filter_map(|(k, v)| Some((k.strip_suffix("/name")?, v)));
+    names
+        .filter_map(|(key, name)| {
+            let beside = || {
+                // Only a plain name: a picture must not make us open anything else.
+                let file = Path::new(texts.get(&format!("{key}/manif_file"))?);
+                (file.file_name()? == file.as_os_str())
+                    .then(|| std::fs::read_to_string(path.with_file_name(file)).ok())?
+            };
+            let list = texts.get(&format!("{key}/manifest")).cloned();
+            let list = list.or_else(beside)?;
+            let list: BTreeMap<String, String> = serde_json::from_str(&list).ok()?;
+            let object =
+                |(name, id): (String, String)| Some((name, u32::from_str_radix(&id, 16).ok()?));
+            Some(Cryptomatte {
+                name: name.clone(),
+                objects: list.into_iter().filter_map(object).collect(),
+            })
+        })
+        .collect()
+}
+
+type Part = Layer<AnyChannels<FlatSamples>>;
+
+type Parts = Image<Layers<AnyChannels<FlatSamples>>>;
+
+fn of_image(path: &Path, image: &Parts) -> Vec<Cryptomatte> {
+    // Often only the first part says what the others hold.
+    let parts = image.layer_data.iter().flat_map(|p| &p.attributes.other);
+    cryptomattes(path, parts.chain(&image.attributes.other))
+}
+
+/// A part that is laid out like all of them, and pairs of channels that say
+/// which objects a pixel shows and how much of each.
+type Ranks<'a> = (&'a Part, Vec<[&'a AnyChannel<FlatSamples>; 2]>);
+
+fn ranks<'a>(image: &'a Parts, name: &str) -> Option<Ranks<'a>> {
+    let mut found: BTreeMap<String, [Option<&AnyChannel<FlatSamples>>; 4]> = BTreeMap::new();
+    let mut first: Option<&Part> = None;
+    for part in &image.layer_data {
+        let layout = |p: &Part| (p.size, p.attributes.layer_position);
+        for c in &part.channel_data.list {
+            let (layer, slot) = place(part.attributes.layer_name.as_ref(), &c.name, false);
+            let digits = layer.len().checked_sub(2);
+            let digits = digits.and_then(|n| layer.split_at_checked(n));
+            let (Some((head, rank)), Some(slot)) = (digits, slot) else {
+                continue;
+            };
+            let own = head == name || head.ends_with(&format!(".{name}"));
+            if own
+                && rank.bytes().all(|b| b.is_ascii_digit())
+                && layout(first.get_or_insert(part)) == layout(part)
+            {
+                found.entry(rank.to_owned()).or_default()[slot] = Some(c);
+            }
+        }
+    }
+    let pairs = found
+        .into_values()
+        .flat_map(|c| [[c[0], c[1]], [c[2], c[3]]]);
+    let pairs = pairs.filter_map(|[id, share]| Some([id?, share?]));
+    Some((first?, pairs.collect()))
+}
+
+/// The layers of [`layers`] that hold the objects seen at a point, in fractions
+/// of width and height: the one that covers most of it from each set.
+pub fn objects_at(path: &Path, at: [f32; 2]) -> std::result::Result<Vec<String>, IoError> {
+    let image = read_all_flat_layers_from_file(path).map_err(|e| decode_error(path, e))?;
+    let window = image.attributes.display_window;
+    let mut found = Vec::new();
+    for c in of_image(path, &image) {
+        let Some((part, ranks)) = ranks(&image, &c.name) else {
+            continue;
+        };
+        let shift = part.attributes.layer_position - window.position;
+        let place = |v: f32, size: usize, shift: i32, stored: usize| {
+            let v = (v * size as f32).floor() as i64 - i64::from(shift);
+            usize::try_from(v).ok().filter(|v| *v < stored)
+        };
+        let x = place(at[0], window.size.width(), shift.x(), part.size.width());
+        let y = place(at[1], window.size.height(), shift.y(), part.size.height());
+        let (Some(x), Some(y)) = (x, y) else { continue };
+        let i = y * part.size.width() + x;
+        let seen = ranks.into_iter();
+        let seen = seen.map(|[id, share]| (sample(id, i).to_bits(), sample(share, i)));
+        let most = seen
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|m| m.1 > 0.0);
+        let object = most.and_then(|(id, _)| c.objects.iter().find(|o| o.1 == id));
+        found.extend(object.map(|(name, _)| format!("{}/{name}", c.name)));
+    }
     Ok(found)
 }
 
 /// Read one of [`layers`]. A single channel becomes a grey picture.
 pub fn load_layer(path: &Path, wanted: &str) -> std::result::Result<Picture, IoError> {
     let image = read_all_flat_layers_from_file(path).map_err(|e| decode_error(path, e))?;
+    for c in of_image(path, &image) {
+        let own = wanted.strip_prefix(&c.name);
+        let own = own.and_then(|w| w.strip_prefix('/'));
+        let id = own.and_then(|w| c.objects.iter().find(|o| o.0 == w));
+        let (Some((_, id)), Some((part, ranks))) = (id, ranks(&image, &c.name)) else {
+            continue;
+        };
+        return assemble(path, &image.attributes, part, |i| {
+            let shares = ranks.iter().filter(|r| sample(r[0], i).to_bits() == *id);
+            let share = shares.fold(0.0, |s, r| s + sample(r[1], i));
+            [share, share, share, 1.0]
+        });
+    }
     for part in &image.layer_data {
         let list = &part.channel_data.list;
         let vectors = has_vectors(list.iter().map(|c| &c.name));
@@ -75,7 +218,7 @@ pub fn load_layer(path: &Path, wanted: &str) -> std::result::Result<Picture, IoE
             }
         }
         if slots.iter().any(Option::is_some) {
-            return assemble(path, &image.attributes, part, slots);
+            return assemble(path, &image.attributes, part, colors(slots));
         }
     }
     let known = layers(path)?.join(", ");
@@ -106,27 +249,41 @@ pub fn load(path: &Path) -> std::result::Result<Picture, IoError> {
         ));
     };
     let slots = [Some(r), Some(g), Some(b), find("A")];
-    assemble(path, &image.attributes, layer, slots)
+    assemble(path, &image.attributes, layer, colors(slots))
 }
 
-/// Place channels in the picture. Missing colors are black, missing alpha opaque.
+fn sample(c: &AnyChannel<FlatSamples>, i: usize) -> f32 {
+    match &c.sample_data {
+        FlatSamples::F16(v) => v[i].to_f32(),
+        FlatSamples::F32(v) => v[i],
+        FlatSamples::U32(v) => v[i] as f32,
+    }
+}
+
+/// Reads colors. Missing ones are black, missing alpha opaque.
+fn colors<'a>(
+    slots: [Option<&'a AnyChannel<FlatSamples>>; 4],
+) -> impl Fn(usize) -> [f32; 4] + Sync + 'a {
+    move |i| {
+        let or = [0.0, 0.0, 0.0, 1.0];
+        std::array::from_fn(|k| slots[k].map_or(or[k], |c| sample(c, i)))
+    }
+}
+
+/// Place the stored pixels in the picture.
 fn assemble(
     path: &Path,
     attributes: &ImageAttributes,
-    layer: &Layer<AnyChannels<FlatSamples>>,
-    slots: [Option<&AnyChannel<FlatSamples>>; 4],
+    layer: &Part,
+    color: impl Fn(usize) -> [f32; 4] + Sync,
 ) -> std::result::Result<Picture, IoError> {
-    if slots.iter().flatten().any(|c| c.sampling != Vec2(1, 1)) {
+    let mut channels = layer.channel_data.list.iter();
+    if channels.any(|c| c.sampling != Vec2(1, 1)) {
         return Err(decode_error(
             path,
             "subsampled color channels are not supported",
         ));
     }
-    let value = |c: &AnyChannel<FlatSamples>, i: usize| match &c.sample_data {
-        FlatSamples::F16(v) => v[i].to_f32(),
-        FlatSamples::F32(v) => v[i],
-        FlatSamples::U32(v) => v[i] as f32,
-    };
 
     // The stored region may be smaller or larger than the picture.
     let window = attributes.display_window;
@@ -146,9 +303,7 @@ fn assemble(
             let sx = x as i64 - shift.x() as i64;
             if sx >= 0 && sx < sw as i64 {
                 let i = sy as usize * sw + sx as usize;
-                let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-                let or = [0.0, 0.0, 0.0, 1.0];
-                *out = std::array::from_fn(|k| finite(slots[k].map_or(or[k], |c| value(c, i))));
+                *out = color(i).map(|v| if v.is_finite() { v } else { 0.0 });
             }
         }
     });
