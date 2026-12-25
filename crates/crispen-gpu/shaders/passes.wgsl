@@ -276,6 +276,18 @@ fn morph(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn grow(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy) + i32(A.u0.w) - i32(A.u0.z);
+    var most = -1e30;
+    for (var i = 0u; i < A.u0.y; i++) {
+        let place = vec2<i32>(p2(A.u0.x + i * 2u));
+        most = max(most, load(t0, p + place).x * A.f0.x);
+    }
+    put(id, vec4<f32>(most * A.f0.x));
+}
+
+@compute @workgroup_size(8, 8)
 fn down(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let n = i32(A.u0.x);

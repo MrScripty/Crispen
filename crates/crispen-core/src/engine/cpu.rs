@@ -171,6 +171,16 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 [own, y * (1.0 - own), 0.0, 1.0]
             }
             Op::Morph => morph(src[0], p, x, y),
+            Op::Grow => {
+                let shift = p.u[3] as i32 - p.u[2] as i32;
+                let (x, y) = (x as i32 + shift, y as i32 + shift);
+                let at = |i: u32| {
+                    let i = (p.u[0] + i * 2) as usize;
+                    let (dx, dy) = (q.f(i) as i32, q.f(i + 1) as i32);
+                    src[0].clamped(x + dx, y + dy)[0] * p.f[0]
+                };
+                [(0..p.u[1]).map(at).fold(f32::MIN, f32::max) * p.f[0]; 4]
+            }
             Op::Down => down(src[0], p.u[0], x, y),
             Op::Blur => blur(src[0], p, x, y),
             Op::Atrous => atrous(src[0], p, x, y),
