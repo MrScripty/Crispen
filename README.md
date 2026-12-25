@@ -6,6 +6,10 @@ over JSON-RPC or MCP, and the desktop application is optional.
 
 Serves as the color module for Studio Whip.
 
+![The Crispen window with a graded desert sunset: viewer, node graph, clips, color wheels, curves and scopes](docs/images/crispen.jpg)
+
+*The desktop application. Pictures cut from CC0 panoramas by [Poly Haven](https://polyhaven.com).*
+
 | Crate | What it is |
 |---|---|
 | `crispen` | **The library to embed.** Projects, undo, media, analysis, tracking, rendering, export. |
