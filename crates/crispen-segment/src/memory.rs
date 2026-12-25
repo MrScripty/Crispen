@@ -355,7 +355,7 @@ impl Memory {
                     && best(&matches, &looks.covered(outline)) >= usual * MAYBE
             }
         };
-        let least = now.map_or(f32::MIN, &gain);
+        let least = now.map_or(f32::MIN, gain);
         let whole = found
             .into_iter()
             .filter(|o| good(o))
