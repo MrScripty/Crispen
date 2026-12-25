@@ -6,8 +6,8 @@ use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
     ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
     LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction,
-    Primaries, Qualifier, QualifierMode, RgbMixer, SoftClip, WarpPin, Wheel, Window, WindowMode,
-    WindowShape,
+    Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing, SoftClip, WarpPin, Wheel, Window,
+    WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -1372,6 +1372,17 @@ impl App {
                 self.act(move |_, s| s.select_face(t, node, part, from, None, range).map(drop));
             }
         }
+        r.take_top(6.0);
+        let row = r.take_top(24.0);
+        if ui.button(row.column(0, 2, 6.0), "Retouch face in new nodes") {
+            self.playing = None;
+            let range = [first.min(from), last.max(from)];
+            self.act(move |a, s| {
+                let (_, nodes) = s.retouch_face(t, from, None, range)?;
+                a.node = nodes[0];
+                Ok(())
+            });
+        }
         r.take_top(12.0);
         r.w = r.w.min(460.0);
         ui.slider(
@@ -2487,6 +2498,32 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         "repair.dirt",
         &mut c.repair.dirt,
         &number(0.0, 1.0, 0.0),
+    );
+    left.take_top(8.0);
+    if heading(ui, left.take_top(22.0), "Skin smoothing", "skin") {
+        c.skin = SkinSmoothing::default();
+    }
+    ui.slider(
+        left.take_top(28.0),
+        "Amount",
+        "skin.amount",
+        &mut c.skin.amount,
+        &number(0.0, 1.0, 0.0),
+    );
+    let row = left.take_top(28.0);
+    ui.field(
+        row.column(0, 2, 8.0),
+        "Size",
+        "skin.size",
+        &mut c.skin.size,
+        &number(0.0, 0.05, 0.012).decimals(3).speed(0.0001),
+    );
+    ui.field(
+        row.column(1, 2, 8.0),
+        "Texture",
+        "skin.texture",
+        &mut c.skin.texture,
+        &number(0.0, 1.0, 1.0),
     );
     if heading(ui, right.take_top(22.0), "Blur and sharpen", "blur") {
         c.blur = BlurSharpen::default();

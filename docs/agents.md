@@ -46,7 +46,8 @@ crispen-rpc call get_exports
 - A key, object or depth range with a rough edge: raise `post_filter`, which fits the
   edge to the picture. A noisy key: raise `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
-  shot. Smooth skin with `midtone_detail` below 0; keep it subtle.
+  shot. `retouch_face` adds a node for each of the three with a light retouch;
+  change its strength with `skin.amount` in the first. Keep it subtle.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
   `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.
   `get_scene` lists its objects, `pick_object` tells what is at a place, and

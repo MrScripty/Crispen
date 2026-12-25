@@ -69,6 +69,7 @@ pub enum Op {
     /// Gaussian. `u = [axis, reach]`, `f = sigma per channel`.
     Blur,
     /// Edge-aware wavelet step. `u = [spacing]`, `f = [luma, chroma]`.
+    /// With `f[2] = 1`, color also stops at edges in brightness.
     Atrous,
     /// Gaussian averages for [`Op::GuideSolve`] of a guide in RGB with a matte in
     /// alpha. `u = [axis, reach, what]`, `f = [sigma]`; averages the values (0),
@@ -86,6 +87,9 @@ pub enum Op {
     Lerp,
     /// Local contrast against a blurred image. `f = [amount]`.
     Detail,
+    /// Smooth color with fine texture. Inputs: picture, without fine texture,
+    /// smooth. `f = [amount, texture]`.
+    Retouch,
     /// Unsharp mask. `f = [amount, coring]`.
     Sharpen,
     /// Highlights above a threshold in linear light. `u = [node]`, `f = [threshold]`.
@@ -706,6 +710,10 @@ pub(crate) const SPECKS_FROM: f32 = 0.2;
 /// area, squared. Fitted to DaVinci Resolve, like the default reach.
 const TONE_EDGE: f32 = 0.01;
 
+/// Differences in brightness and color that skin smoothing takes for a blemish
+/// and not for an edge.
+const BLEMISH: [f32; 2] = [0.06, 0.03];
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -850,6 +858,34 @@ impl<'a> Builder<'a> {
         let u = [invert as u32, linked.is_some() as u32];
         let inputs = [linked.unwrap_or(self.base), k];
         self.pass(Op::ObjectKey, &inputs, self.size(), &u, &[])
+    }
+
+    /// Take away what lies between fine texture and large shapes in size.
+    fn smooth_skin(&mut self, s: &SkinSmoothing, picture: TexId) -> TexId {
+        // A smoothing step reaches as far as all before it together, so the result
+        // after some is as soft as a blur by that many powers of two.
+        let steps = |size: f32| (self.pixels(size) * 1.7).max(1.0).log2().round() as i32;
+        let (fine, all) = (steps(s.size * 0.15).max(1), steps(s.size));
+        if all <= fine {
+            return picture;
+        }
+        let (mut now, mut even) = (picture, picture);
+        for i in 0..all {
+            // Coarser steps see less of a blemish, but as much of an edge.
+            let t = BLEMISH.map(|t| t * 0.85f32.powi(i));
+            now = self.pass(
+                Op::Atrous,
+                &[now],
+                self.size(),
+                &[1 << i],
+                &[t[0], t[1], 1.0],
+            );
+            if i + 1 == fine {
+                even = now;
+            }
+        }
+        let f = [s.amount.min(1.0), s.texture.clamp(0.0, 1.0)];
+        self.pass(Op::Retouch, &[picture, even, now], self.size(), &[], &f)
     }
 
     /// How near everything in the framed picture is, if that is known.
@@ -1575,6 +1611,9 @@ impl<'a> Builder<'a> {
                 &[c.primaries.midtone_detail],
             );
         }
+        if c.skin.amount > 0.0 {
+            g = self.smooth_skin(&c.skin, g);
+        }
         if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
             g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
@@ -2264,6 +2303,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.repair.dirt > 0.0
         || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
+        || c.skin.amount > 0.0
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0
         || c.motion_blur.shutter > 0.0

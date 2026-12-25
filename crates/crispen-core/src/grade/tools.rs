@@ -1053,6 +1053,19 @@ params! {
 }
 
 params! {
+    /// Evens out blemishes and blotches and keeps the fine texture of skin. Meant
+    /// for a node that is limited to a face; edges and strong features stay.
+    SkinSmoothing {
+        /// 0..1.
+        amount: f32 = 0.0,
+        /// The largest blemish that goes, as a fraction of the picture's height.
+        size: f32 = 0.012,
+        /// 0..1 share of pores and fine lines that is kept.
+        texture: f32 = 1.0,
+    }
+}
+
+params! {
     /// A diffusion filter in front of the lens: part of the light spreads around
     /// where it belongs, which softens contrast and gives highlights a halo.
     Mist {
@@ -1135,6 +1148,7 @@ params! {
         relight: Relight = Relight::default(),
         key: KeyOutput = KeyOutput::default(),
         blur: BlurSharpen = BlurSharpen::default(),
+        skin: SkinSmoothing = SkinSmoothing::default(),
         glow: Glow = Glow::default(),
         mist: Mist = Mist::default(),
         grain: Grain = Grain::default(),
@@ -1277,6 +1291,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "relight": Relight,
         "key": KeyOutput,
         "blur": BlurSharpen,
+        "skin": SkinSmoothing,
         "glow": Glow,
         "mist": Mist,
         "grain": Grain,

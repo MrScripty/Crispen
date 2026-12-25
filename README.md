@@ -68,7 +68,7 @@ and everything runs on the CPU.
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows with tracking; objects selected with a click and
   followed through the shot; the skin, eyes or lips of a
-  face; mattes from other files, OpenEXR layers and Cryptomattes; keys and
+  face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse; pre- and post-filters that fit keys, objects and depth to the
   edges in the picture; a key as the transparency of the finished picture; a range
   of depth
@@ -78,7 +78,7 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt removal; motion blur; sharpening, blur, glow and halation, mist, grain
+  dirt removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
@@ -192,8 +192,9 @@ Linux; `CRISPEN_BRAW` names another one.
 - An object is followed frame by frame. Where it is hidden, or merges with
   something similar, following stops or errs; go there, click again and continue.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
-  the picture. They hold while both eyes can be seen, and there is no automatic
-  retouching: grade them with the ordinary tools.
+  the picture. They hold while both eyes can be seen. Retouching smooths skin,
+  brightens eyes and colors lips; it does not reshape a face or remove single marks,
+  and something in front of the face, such as a microphone, can be smoothed too.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
@@ -359,6 +360,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
 | Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
+| Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 

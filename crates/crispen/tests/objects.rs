@@ -347,6 +347,16 @@ fn a_face_is_followed_also_where_it_is_missed() {
     assert_eq!(status.done, GONE);
     let skin = matte(&mut s, t, 0);
     assert!(skin.at(80, 90)[0] > 0.9 && skin.at(70, 85)[0] < 0.1);
+
+    // Skin, eyes and lips in one step, each in a node of its own.
+    let (job, nodes) = s.retouch_face(t, 0, None, [0, 0]).unwrap();
+    assert_eq!(finish(job).done, 1);
+    let graph = &s.project().grade(t).unwrap().graph;
+    let masks = nodes.map(|n| graph.corrector(n).unwrap().object.mask.clone());
+    assert!(masks.iter().all(|m| s.masks().get(t.clip, m, 0).is_some()));
+    assert!(s.undo());
+    assert_eq!(s.project().grade(t).unwrap().graph.nodes.len(), 1);
+
     let nobody = s.select_face(t, 1, FacePart::Eyes, 0, Some([0.98, 0.02]), all);
     let status = nobody.unwrap().wait(Duration::from_secs(60));
     assert!(

@@ -142,6 +142,14 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let d = (y - dot(LUMA, s)) * p.f[0] * mid;
                 with_alpha(g.map(|c| c + d), 1.0)
             }
+            Op::Retouch => {
+                let (g, fine, even) = (at(0), at(1), at(2));
+                let o = std::array::from_fn(|c| {
+                    let smooth = even[c] + (g[c] - fine[c]) * p.f[1];
+                    mix(g[c], smooth, p.f[0])
+                });
+                with_alpha(o, g[3])
+            }
             Op::Sharpen => {
                 let (g, s) = (rgb(at(0)), rgb(soft(1)));
                 let o = std::array::from_fn(|c| {
@@ -727,7 +735,8 @@ fn atrous(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
             let d = [v[0] - c[0], v[1] - c[1], v[2] - c[2]];
             let luma = (-d[0] * d[0] * nl).exp();
             let chroma = (-(d[1] * d[1] + d[2] * d[2]) * nc).exp();
-            let (a, b) = (k * luma, k * chroma);
+            let joined = if p.f[2] > 0.0 { luma } else { 1.0 };
+            let (a, b) = (k * luma, k * chroma * joined);
             sum[0] += v[0] * a;
             sum[1] += v[1] * b;
             sum[2] += v[2] * b;
