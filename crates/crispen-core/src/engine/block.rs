@@ -85,8 +85,7 @@ block! {
         // Q_NEAR: tolerance and softness in chroma, then the samples' middle
         // luminance with its tolerance, softness and roundness.
         Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 6,
-        // Black, white, then what cleaning takes off below and above.
-        Q_TONE: 3, Q_LEVELS: 4, Q_IN_OUT: 1,
+        Q_TONE: 3, Q_LEVELS: 2, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,
         KEY_GAIN: 1, KEY_OFFSET: 1, KEY_INVERT: 1,
         BLEND: 1, CHANNELS: 3,

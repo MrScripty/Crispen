@@ -179,9 +179,83 @@ fn tone_solve(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
-fn level_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+fn clip_levels(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
-    put(id, vec4<f32>(matte_levels(A.u0.x, textureLoad(t0, vec2<i32>(id.xy), 0).x)));
+    put(id, vec4<f32>(clip_matte(A.u0.x, textureLoad(t0, vec2<i32>(id.xy), 0).x)));
+}
+
+@compute @workgroup_size(8, 8)
+fn tone_levels(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let x = to_node_space(A.u0.x, textureLoad(t1, p, 0).rgb);
+    put(id, vec4<f32>(tone_matte(A.u0.x, textureLoad(t0, p, 0).x, x)));
+}
+
+// The brightness of a pixel as a node sees it.
+fn brightness(b: u32, v: vec4<f32>) -> f32 { return dot(LUMA, to_node_space(b, v.rgb)); }
+
+@compute @workgroup_size(8, 8)
+fn pack_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    // The middle of the block, between its middle pixels if it has two.
+    let n = i32(A.u0.y);
+    let step = n / 2 - (n - 1) / 2;
+    var y = 0.0;
+    var k = 0.0;
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
+            let at = vec2<i32>(id.xy) * n + (n - 1) / 2 + vec2<i32>(i, j) * step;
+            y += brightness(A.u0.x, load(t1, at)) * 0.25;
+            k += load(t0, at).x * 0.25;
+        }
+    }
+    put(id, vec4<f32>(y, k, y * y, y * k));
+}
+
+@compute @workgroup_size(8, 8)
+fn matte_spread(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let v = textureLoad(t0, vec2<i32>(id.xy), 0);
+    put(id, vec4<f32>(max(v.z - v.x * v.x, 0.0), 0.0, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn average(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let size = vec2<i32>(textureDimensions(t0));
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < size.y; y++) {
+        for (var x = 0; x < size.x; x++) { sum += textureLoad(t0, vec2<i32>(x, y), 0); }
+    }
+    put(id, sum / f32(size.x * size.y));
+}
+
+@compute @workgroup_size(8, 8)
+fn fit_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let v = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let spread = max(v.z - v.x * v.x, 0.0);
+    var noise = A.f0.x;
+    if A.u0.x != 0u { noise *= textureLoad(t1, vec2<i32>(0), 0).x / (spread + A.f0.y); }
+    let a = (v.w - v.x * v.y) / max(spread + noise, 1e-9);
+    put(id, vec4<f32>(a, v.y - a * v.x, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn apply_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var k = textureLoad(t0, p, 0).x;
+    let fit = bilinear(t1, site(id) / f32(A.u0.y));
+    let even = fit.x * brightness(A.u0.x, textureLoad(t2, p, 0)) + fit.y;
+    let rest = 1.0 - A.f0.x;
+    switch A.u0.z {
+        case 0u: { k = even; }
+        case 1u: { k = (min(k, even) - A.f0.x) / rest; }
+        default: { k = max(k, even) / rest; }
+    }
+    put(id, vec4<f32>(clamp(k, 0.0, 1.0)));
 }
 
 // Along rows, columns and both diagonals.

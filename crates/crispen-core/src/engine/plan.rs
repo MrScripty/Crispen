@@ -51,8 +51,30 @@ pub enum Op {
     Chain,
     /// Raw qualifier matte. `u = [node]`.
     Qualify,
-    /// Tones, clipping and cleaning of a matte. `u = [node]`.
-    MatteLevels,
+    /// Clip a matte to its black and white point. `u = [node]`.
+    MatteClip,
+    /// Weaken or strengthen a matte by the brightness of the picture. Inputs:
+    /// matte, picture. `u = [node]`.
+    MatteTone,
+    /// What the averages for [`Op::MatteFit`] are taken of: the brightness of the
+    /// picture, the matte, the brightness squared and times the matte. Inputs:
+    /// matte, picture. `u = [node, factor to shrink by]`.
+    MattePack,
+    /// How uneven the picture is around each pixel. Input: averages of
+    /// [`Op::MattePack`].
+    MatteSpread,
+    /// The average of a tiny picture. The result is one pixel.
+    Average,
+    /// How the matte follows from the brightness around each pixel, `a·y + b`.
+    /// Inputs: averages of [`Op::MattePack`], and that of [`Op::MatteSpread`]
+    /// over the whole picture if `u[0]` is set. `f = [variance that counts as
+    /// noise]`, and with the whole picture `f = [most, floor]` of it: less then
+    /// counts as noise where the picture is uneven.
+    MatteFit,
+    /// Inputs: matte, its fit, picture. `u = [node, factor of the fit, what]`: the
+    /// fitted matte (0), or cleaning of black (1) and white (2), which only takes
+    /// away or adds. `f = [part of the range that cleaning takes away]`.
+    MatteApply,
     /// Per-pixel tools into node space. Inputs: picture, solution of
     /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
@@ -723,8 +745,13 @@ const GUIDE_REACH: f32 = 0.012;
 /// Differences of the picture that a post-filter takes for noise, squared.
 const GUIDE_NOISE: f32 = 2e-5;
 
-/// From this strength on, cleaning black or white also removes specks or holes.
-pub(crate) const SPECKS_FROM: f32 = 0.2;
+/// What the matte is freed of, in the numbers of [`Op::MatteApply`].
+#[derive(Clone, Copy, PartialEq)]
+enum MatteCleaning {
+    Noise = 0,
+    Black = 1,
+    White = 2,
+}
 
 /// Differences in brightness that shadows and highlights take for the edge of an
 /// area, squared. Fitted to DaVinci Resolve, like the default reach.
@@ -1116,22 +1143,67 @@ impl<'a> Builder<'a> {
         self.soften(k, blur)
     }
 
-    /// Take away specks (`sign` −1) or holes (1) of a pixel or two at HD size.
-    fn without_specks(&mut self, k: TexId, strength: f32, sign: f32) -> TexId {
-        let share = crate::math::ramp(SPECKS_FROM, 0.5, strength);
-        let size = self.size();
-        // In a small preview such specks have disappeared already.
-        let reach = (size[1] as f32 / 1080.0).round() as u32;
-        if share == 0.0 || reach == 0 {
+    /// Even out a matte where the picture is even, and keep the edges that both
+    /// have: a guided filter (He et al., 2010) with the brightness as the guide.
+    /// Against noise, more counts as an edge the less even the whole picture is
+    /// (after Li et al., 2014). Radii, thresholds and the sizes it is worked out at
+    /// are those of DaVinci Resolve at 540 and 1080 rows.
+    fn clean_matte(
+        &mut self,
+        block: u32,
+        k: TexId,
+        picture: TexId,
+        strength: f32,
+        what: MatteCleaning,
+    ) -> TexId {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength == 0.0 {
             return k;
         }
-        let mut clean = k;
-        for sign in [sign, -sign] {
-            for axis in 0..2 {
-                clean = self.pass(Op::Morph, &[clean], size, &[axis, reach], &[sign]);
-            }
-        }
-        self.pass(Op::Lerp, &[k, clean], size, &[], &[share])
+        let size = self.size();
+        let rows = size[1] as f32;
+        let hd = (rows / 1080.0).round().max(1.0) as u32;
+        // How far it reaches at full strength, from which reach on a smaller picture
+        // does, and how much smaller that is.
+        let (most, small_from, step) = match what {
+            MatteCleaning::Noise => (rows / 27.0, 2, 2 * hd),
+            _ if rows < 810.0 => (rows / 54.0, 3, 3),
+            _ => (rows / 54.0, 3, 4 * hd),
+        };
+        let reach = (strength * most - 1e-3).ceil().max(1.0) as u32;
+        let factor = if reach < small_from {
+            1
+        } else {
+            step.min(reach)
+        };
+        let reach = reach / factor;
+        let small = size.map(|s| s.div_ceil(factor));
+
+        let packed = self.pass(Op::MattePack, &[k, picture], small, &[block, factor], &[]);
+        let mean = self.box_average(packed, reach);
+        let root = strength.sqrt();
+        let fit = if what == MatteCleaning::Noise {
+            let spread = self.pass(Op::MatteSpread, &[mean], small, &[], &[]);
+            let shrink = small[0].max(small[1]).div_ceil(48).clamp(1, 256);
+            let tiny = small.map(|s| s.div_ceil(shrink));
+            let tiny = self.pass(Op::Down, &[spread], tiny, &[shrink], &[]);
+            let all = self.pass(Op::Average, &[tiny], [1, 1], &[], &[]);
+            let f = [0.1 * root, 0.01 * root];
+            self.pass(Op::MatteFit, &[mean, all], small, &[1], &f)
+        } else {
+            self.pass(Op::MatteFit, &[mean], small, &[0], &[0.005 * strength])
+        };
+        let fit = self.box_average(fit, reach);
+        let u = [block, factor, what as u32];
+        self.pass(Op::MatteApply, &[k, fit, picture], size, &u, &[0.6 * root])
+    }
+
+    /// The plain average of the pixels within reach along both axes.
+    fn box_average(&mut self, tex: TexId, reach: u32) -> TexId {
+        let size = self.textures[tex];
+        // Next to this sigma, all of them count the same.
+        let row = self.pass(Op::GuideMean, &[tex], size, &[0, reach, 0], &[1e6]);
+        self.pass(Op::GuideMean, &[row], size, &[1, reach, 0], &[1e6])
     }
 
     /// Grow a matte by a radius, or shrink it by a negative one. Lines along
@@ -1761,20 +1833,18 @@ impl<'a> Builder<'a> {
                 }
             }
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
-            if finesse.denoise > 0.0 {
-                for i in 0..4 {
-                    let f = [finesse.denoise.sqrt() * 0.7f32.powi(i as i32), 1.0];
-                    if let Some(spacing) = self.spacing(i) {
-                        k = self.pass(Op::Atrous, &[k], size, &[spacing], &f);
-                    }
-                }
-            }
+            k = self.clean_matte(b, k, clean, finesse.denoise, MatteCleaning::Noise);
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
-            k = self.without_specks(k, finesse.clean_black, -1.0);
-            k = self.without_specks(k, finesse.clean_white, 1.0);
-            k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
+            if finesse.black_clip != 0.0 || finesse.white_clip != 1.0 {
+                k = self.pass(Op::MatteClip, &[k], size, &[b], &[]);
+            }
+            k = self.clean_matte(b, k, clean, finesse.clean_black, MatteCleaning::Black);
+            k = self.clean_matte(b, k, clean, finesse.clean_white, MatteCleaning::White);
+            if [finesse.shadow, finesse.midtone, finesse.highlight] != [1.0; 3] {
+                k = self.pass(Op::MatteTone, &[k, clean], size, &[b], &[]);
+            }
             k = self.soften(k, finesse.blur);
             self.fit_to(clean, k, finesse.post_filter)
         });
@@ -2360,11 +2430,7 @@ impl<'a> Builder<'a> {
             let f = &q.finesse;
             let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
             self.put(at + node::Q_TONE, &tone);
-            let [black, white] = f.cleaning();
-            self.put(
-                at + node::Q_LEVELS,
-                &[f.black_clip, f.white_clip, black, white],
-            );
+            self.put(at + node::Q_LEVELS, &[f.black_clip, f.white_clip]);
             self.params[at + node::Q_IN_OUT] = f.in_out;
         }
         let windows: Vec<&Window> = c.windows.iter().filter(|w| w.enabled).collect();

@@ -104,7 +104,7 @@ pub fn scale_source(q: Params, b: usize, c: Rgb, gain: f32) -> Rgb {
     encode_rgb(&tf, decode_rgb(&tf, c).map(|v| v * gain))
 }
 
-fn to_node_space(q: Params, b: usize, c: Rgb) -> Rgb {
+pub fn to_node_space(q: Params, b: usize, c: Rgb) -> Rgb {
     if q.u(b + node::FLAGS) & flag::CONVERT == 0 {
         return c;
     }
@@ -847,23 +847,24 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     falloff(d, q.f(near), q.f(near + 1)) * (lum + round)
 }
 
-/// Tones, clipping and cleaning of a matte, before it is blurred. The curves of
-/// the three tones and the order are fitted to DaVinci Resolve.
-pub fn matte_levels(q: Params, b: usize, k: f32) -> f32 {
-    let mut k = k.clamp(0.0, 1.0);
-    let [low, mid, high] = q.v3(b + node::Q_TONE);
-    if low != 0.0 || mid != 0.0 || high != 0.0 {
-        let rest = 1.0 - k;
-        let rise = 1.4688 * k.powf(0.7767) * (1.0 - 0.9726 * k).powf(-0.2543);
-        let p = k * rest;
-        let middle = p.sqrt() * (1.7841 + 1.9367 * p.sqrt() + 0.9784 * p);
-        k = (k + rise * (low * rest * rest + mid * middle + high * k * k)).clamp(0.0, 1.0);
-    }
+/// The matte within its black and white point.
+pub fn clip_matte(q: Params, b: usize, k: f32) -> f32 {
     let at = b + node::Q_LEVELS;
-    let clip = |k: f32, lo: f32, hi: f32| ((k - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
-    k = clip(k, q.f(at), q.f(at + 1));
-    k = clip(k, q.f(at + 2), 1.0);
-    clip(k, 0.0, 1.0 - q.f(at + 3))
+    let (black, white) = (q.f(at), q.f(at + 1));
+    ((k - black) / (white - black).max(1e-4)).clamp(0.0, 1.0)
+}
+
+/// Weaken or strengthen a matte by the brightness of the picture `x`. Same formula
+/// as DaVinci Resolve.
+pub fn tone_matte(q: Params, b: usize, k: f32, x: Rgb) -> f32 {
+    let [low, mid, high] = q.v3(b + node::Q_TONE);
+    if low == 0.0 && mid == 0.0 && high == 0.0 {
+        return k;
+    }
+    let y = dot(LUMA, x).clamp(0.0, 1.0);
+    let rest = 1.0 - y;
+    let more = 4.0 * (low * rest * rest * rest + 3.0 * mid * y * rest + high * y * y * y);
+    (k * (1.0 + more)).clamp(0.0, 1.0)
 }
 
 /// Move the edge of a blurred matte, and invert it.
@@ -973,7 +974,8 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
     }
     let mut k = windows(q, b, s) * external;
     if flags & flag::QUALIFIER != 0 {
-        let matte = matte.unwrap_or_else(|| matte_levels(q, b, qualify(q, b, x)));
+        let matte =
+            matte.unwrap_or_else(|| tone_matte(q, b, clip_matte(q, b, qualify(q, b, x)), x));
         k *= finish_matte(q, b, matte);
     }
     if q.f(b + node::KEY_INVERT) != 0.0 {

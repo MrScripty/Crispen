@@ -650,23 +650,24 @@ params! {
         /// 0..1 evens out the picture that the key is made from, for noise and
         /// the blocks of strong compression. What the node shows stays sharp.
         pre_filter: f32 = 0.0,
-        /// 0..1 evens out noise and keeps edges.
+        /// 0..1 evens out noise and keeps the edges that the picture has too.
         denoise: f32 = 0.0,
         /// Negative shrinks, positive grows.
         shrink_grow: f32 = 0.0,
         /// Negative removes specks up to this radius, positive closes holes and
         /// gaps. Larger shapes keep their size.
         open_close: f32 = 0.0,
-        /// 0..2 lowers or raises weak, medium and strong values; 1 is neutral.
+        /// 0..2 weakens or strengthens the matte in dark, medium and bright parts of
+        /// the picture; 1 is neutral.
         shadow: f32 = 1.0,
         midtone: f32 = 1.0,
         highlight: f32 = 1.0,
         black_clip: f32 = 0.0,
         white_clip: f32 = 1.0,
-        /// 0..1 removes stray low values, quickly at first. Above 0.2 the
-        /// smallest specks go too, however strong they are.
+        /// 0..1 removes stray low values, quickly at first, and with larger values
+        /// small specks too.
         clean_black: f32 = 0.0,
-        /// 0..1 fills up high values, and above 0.2 the smallest holes.
+        /// 0..1 fills up high values, and with larger values small holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
         /// 0..1 fits the finished matte to the edges in the picture, such as hair.
@@ -706,7 +707,7 @@ impl MatteFinesse {
             || self.denoise > 0.0
             || self.pre_filter > 0.0
             || self.post_filter > 0.0
-            || self.clean_black.max(self.clean_white) > crate::engine::plan::SPECKS_FROM
+            || self.clean_black.max(self.clean_white) > 0.0
             || self.shrink_grow != 0.0
             || self.open_close != 0.0
     }
