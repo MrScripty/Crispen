@@ -226,21 +226,23 @@ fn joined(a: u32, b: u32, b_len: usize) -> u32 {
 /// Compress without looking at other parts. All but the last end on a whole byte
 /// so that the next one can follow.
 fn deflate(data: &[u8], last: bool) -> io::Result<Vec<u8>> {
-    let mut c = Compress::new(Compression::fast(), false);
-    let mut out = Vec::with_capacity(data.len() / 2 + 64);
     let flush = match last {
         true => FlushCompress::Finish,
         false => FlushCompress::Sync,
     };
+    // Data that does not shrink grows by a few bytes for every block.
+    let mut room = data.len() + data.len() / 8 + 256;
     loop {
-        let rest = &data[c.total_in() as usize..];
-        let status = c.compress_vec(rest, &mut out, flush)?;
+        // Everything has to fit at once: called again after its output was full, the
+        // encoder hands out what was waiting, but does not finish the rest.
+        let mut c = Compress::new(Compression::fast(), false);
+        let mut out = Vec::with_capacity(room);
+        let status = c.compress_vec(data, &mut out, flush)?;
         let taken = c.total_in() as usize == data.len();
-        // Room that is left means that nothing more is waiting.
         if status == Status::StreamEnd || !last && taken && out.len() < out.capacity() {
             return Ok(out);
         }
-        out.reserve(out.capacity().max(64));
+        room *= 2;
     }
 }
 
@@ -325,6 +327,32 @@ mod tests {
         (0..w * h)
             .map(|i| [v(i, 1), v(i, 2), v(i, 3), v(i, 4)])
             .collect()
+    }
+
+    #[test]
+    fn data_that_hardly_shrinks_stays_whole() {
+        let mut x = 1u32;
+        let mut random = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        // Shrinks to a little more than half, or not at all, in many lengths.
+        for (values, size) in [17, 18, 256]
+            .into_iter()
+            .flat_map(|v| (1..40).map(move |n| (v, n * 13_000)))
+        {
+            let data: Vec<u8> = (0..size).map(|_| (random() % values) as u8).collect();
+            for last in [false, true] {
+                let packed = deflate(&data, last).unwrap();
+                let mut got = Vec::with_capacity(size + 1000);
+                flate2::Decompress::new(false)
+                    .decompress_vec(&packed, &mut got, flate2::FlushDecompress::Sync)
+                    .unwrap();
+                assert!(got == data, "{values} values: {} of {size}", got.len());
+            }
+        }
     }
 
     #[test]
