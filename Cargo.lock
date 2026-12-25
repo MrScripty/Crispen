@@ -894,6 +894,7 @@ dependencies = [
  "serde_json",
  "simd-adler32",
  "thiserror 2.0.18",
+ "tiff",
 ]
 
 [[package]]

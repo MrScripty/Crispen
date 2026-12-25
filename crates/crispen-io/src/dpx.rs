@@ -1,5 +1,5 @@
 //! SMPTE 268M DPX, the formats film scanners and VFX pipelines exchange:
-//! RGB and RGBA at 8, 10, 12 and 16 bits.
+//! RGB and RGBA at 8, 10, 12 and 16 bits, and grey at all but 10.
 
 use crispen_core::color::ColorSpace;
 use rayon::prelude::*;
@@ -39,7 +39,8 @@ pub fn decode(b: &[u8]) -> Result<Picture, String> {
         return Err("run-length encoded DPX is not supported".into());
     }
     let channels = match descriptor {
-        50 => 3usize,
+        6 if bits != 10 => 1usize,
+        50 => 3,
         51 => 4,
         d => return Err(format!("DPX element type {d} is not supported")),
     };
@@ -99,8 +100,8 @@ pub fn decode(b: &[u8]) -> Result<Picture, String> {
             let at = |c: usize| widen(sample(x * channels + c));
             pixels.push([
                 at(0),
-                at(1),
-                at(2),
+                at(1 % channels),
+                at(2 % channels),
                 if channels == 4 { at(3) } else { u16::MAX },
             ]);
         }

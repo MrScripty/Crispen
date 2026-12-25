@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crispen_core::color::{ColorSpace, Gamut, Transfer};
+use crispen_core::color::{ColorSpace, Gamut, Transfer, gamut};
+use crispen_core::math::{apply, inverse, mul, to_f32};
 use exr::prelude::attribute::Chromaticities;
 use exr::prelude::*;
 use half::f16;
@@ -307,25 +308,52 @@ fn assemble(
             }
         }
     });
-    let gamut = attributes.chromaticities.map_or(Some(Gamut::Rec709), |c| {
+    let gamut = attributes.chromaticities.map_or(Gamut::Rec709, |c| {
         let have = [c.red, c.green, c.blue, c.white].map(|v| [v.x(), v.y()]);
-        Gamut::ALL.iter().copied().find(|g| {
+        let near = |g: &Gamut| {
             let want = chromaticities(*g);
-            have.iter()
-                .flatten()
-                .zip(want.iter().flatten())
-                .all(|(a, b)| (a - b).abs() < 2e-3)
-        })
+            let mut pairs = have.iter().flatten().zip(want.iter().flatten());
+            pairs.all(|(a, b)| (a - b).abs() < 2e-3)
+        };
+        if let Some(known) = Gamut::ALL.iter().copied().find(near) {
+            return known;
+        }
+        let Some(matrix) = to_rec2020(have) else {
+            return Gamut::Rec709;
+        };
+        pixels.par_iter_mut().for_each(|p| {
+            [p[0], p[1], p[2]] = apply(&matrix, [p[0], p[1], p[2]]);
+        });
+        Gamut::Rec2020
     });
     Ok(Picture {
         width: dw as u32,
         height: dh as u32,
         pixels: PixelBuffer::F32(pixels),
-        space: gamut.map(|gamut| ColorSpace {
+        space: Some(ColorSpace {
             gamut,
             transfer: Transfer::Linear,
         }),
     })
+}
+
+/// From colors with these primaries and white. `None` if they span nothing.
+fn to_rec2020(primaries: [[f32; 2]; 4]) -> Option<[f32; 9]> {
+    let given = primaries.map(|p| p.map(f64::from));
+    let [r, g, b, white] = given;
+    let area = (g[0] - r[0]) * (b[1] - r[1]) - (g[1] - r[1]) * (b[0] - r[0]);
+    // Not a number is neither.
+    if !(area.abs() > 1e-3 && white[1] > 1e-3) {
+        return None;
+    }
+    let adapted = mul(
+        &gamut::adaptation(gamut::xy_to_xyz(white), gamut::xy_to_xyz(gamut::D65)),
+        &gamut::rgb_to_xyz(given),
+    );
+    let m = to_f32(&mul(&inverse(&Gamut::Rec2020.to_xyz_d65()), &adapted));
+    m.iter()
+        .all(|v| v.is_finite() && v.abs() < 100.0)
+        .then_some(m)
 }
 
 fn chromaticities(g: Gamut) -> [[f32; 2]; 4] {
