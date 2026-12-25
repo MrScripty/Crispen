@@ -1,0 +1,17 @@
+[package]
+name = "crispen-segment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Finds objects, faces and depth in pictures with small neural networks"
+
+[dependencies]
+serde.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tract-linalg = { version = "0.23", features = ["multithread-mm"] }
+tract-onnx = "0.23"
+
+[lints]
+workspace = true

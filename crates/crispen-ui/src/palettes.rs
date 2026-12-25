@@ -1,0 +1,2422 @@
+//! The grading tools. Each palette edits a copy of the node's parameters;
+//! the caller stores it when something changed.
+
+use crispen::core::grade::curve::Domain;
+use crispen::core::grade::{
+    BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
+    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, LogWheels,
+    LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Primaries,
+    Qualifier, QualifierMode, RgbMixer, SoftClip, Wheel, Window, WindowMode, WindowShape,
+};
+use crispen::core::{ColorSpace, Stabilizer, Steadiness};
+#[cfg(feature = "objects")]
+use crispen::{
+    JobState, ObjectStatus, Search,
+    core::grade::{DepthKey, LightKind, ObjectMask, Relight},
+    segment::FacePart,
+};
+use crispen::{Level, Session};
+
+use crate::app::{App, Ask, EYES, Tracking};
+use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, warp_point, warper};
+use crate::gfx::{Align, Color, Rect, rect};
+use crate::theme::*;
+use crate::ui::{Cursor, Number, Ui, id, number};
+use crate::viewer::Picker;
+
+const PRIMARY: [&str; 7] = ["Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Raw"];
+const SECONDARY: [&str; 11] = [
+    "Curves",
+    "Hue",
+    "Warper",
+    "Qualifier",
+    "Windows",
+    "Object",
+    "Detail",
+    "Effects",
+    "Key",
+    "Sizing",
+    "Depth",
+];
+pub(crate) const WINDOWS: usize = 4;
+pub(crate) const OBJECT: usize = 5;
+pub(crate) const DEPTH: usize = 10;
+
+const LIFT: Number = number(-1.0, 1.0, 0.0).speed(0.0006);
+const UNIT: Number = number(0.0, 1.0, 0.0).speed(0.002);
+const GAIN: Number = number(0.0, 4.0, 1.0).speed(0.0015);
+const SIGNED: Number = number(-1.0, 1.0, 0.0).speed(0.002);
+
+const HUE_VS_HUE: Axis = Axis {
+    domain: Domain::Periodic,
+    low: -0.25,
+    high: 0.25,
+    neutral: |_| 0.0,
+};
+const HUE_VS: Axis = Axis {
+    domain: Domain::Periodic,
+    low: 0.0,
+    high: 2.0,
+    neutral: |_| 1.0,
+};
+const LEVEL_VS: Axis = Axis {
+    domain: Domain::Open,
+    low: 0.0,
+    high: 2.0,
+    neutral: |_| 1.0,
+};
+
+fn hue_curve(h: &mut HueCurves, i: usize) -> (&mut Curve, &'static Axis) {
+    match i {
+        0 => (&mut h.hue_vs_hue, &HUE_VS_HUE),
+        1 => (&mut h.hue_vs_sat, &HUE_VS),
+        2 => (&mut h.hue_vs_lum, &HUE_VS),
+        3 => (&mut h.lum_vs_sat, &LEVEL_VS),
+        4 => (&mut h.sat_vs_sat, &LEVEL_VS),
+        _ => (&mut h.sat_vs_lum, &LEVEL_VS),
+    }
+}
+
+/// Bracket a picked hue so that dragging its point affects only that hue.
+pub(crate) fn isolate_hue(c: &mut Corrector, i: usize, hue: f32) {
+    let (curve, axis) = hue_curve(&mut c.hue_curves, i.min(2));
+    crate::viewer::around(curve, hue, (axis.neutral)(hue));
+}
+
+/// Color wheel whose puck adds opposite amounts to the channels. `reach` is
+/// the change at the rim.
+fn wheel(ui: &mut Ui, r: Rect, path: &str, rgb: [&mut f32; 3], reach: f32) {
+    let [red, green, blue] = rgb;
+    let e = r.w.min(r.h);
+    let c = r.center();
+    let radius = e * 0.5;
+    ui.d.wheel(
+        rect(c[0] - radius, c[1] - radius, e, e),
+        (e * 0.055).max(4.0),
+        1.0,
+    );
+    let inner = radius * 0.86;
+    let res = ui.interact(
+        id(("wheel", path)),
+        rect(c[0] - radius, c[1] - radius, e, e),
+    );
+    if res.hover || res.held {
+        ui.s.cursor = Cursor::Move;
+    }
+    if res.held && res.drag != [0.0; 2] {
+        // Fine by default, like a trackball.
+        let k = reach / inner * if ui.i.mods.shift { 0.1 } else { 0.5 };
+        let (x, y) = (res.drag[0] * k, -res.drag[1] * k);
+        let half_root_3 = 0.866_025_4;
+        *red += x;
+        *green += -0.5 * x + half_root_3 * y;
+        *blue += -0.5 * x - half_root_3 * y;
+    }
+    if res.double {
+        let mean = (*red + *green + *blue) / 3.0;
+        (*red, *green, *blue) = (mean, mean, mean);
+    }
+    let x = (2.0 * *red - *green - *blue) / 3.0 / reach;
+    let y = (*green - *blue) / 3f32.sqrt() / reach;
+    let k = 1.0 / x.hypot(y).max(1.0);
+    let at = [c[0] + x * k * inner, c[1] - y * k * inner];
+    let cross = [0.0, 0.0, 0.0, 0.35];
+    ui.d.line([c[0] - inner, c[1]], [c[0] + inner, c[1]], 1.0, cross);
+    ui.d.line([c[0], c[1] - inner], [c[0], c[1] + inner], 1.0, cross);
+    if x.hypot(y) > 0.001 {
+        ui.d.line(c, at, 1.2, alpha(BRIGHT, 0.7));
+    }
+    ui.d.disc(at, 5.5, [0.0, 0.0, 0.0, 0.8]);
+    ui.d.disc(at, 4.0, BRIGHT);
+}
+
+/// Title with a reset arrow.
+fn heading(ui: &mut Ui, r: Rect, text: &str, key: &str) -> bool {
+    ui.d.text(
+        rect(r.x + 18.0, r.y, r.w - 36.0, r.h),
+        text,
+        NORMAL,
+        TEXT,
+        Align::Center,
+    );
+    ui.reset([r.right() - 9.0, r.center()[1]], key)
+}
+
+const CHANNELS: [(&str, Color); 4] = [("y", TEXT), ("r", RED), ("g", GREEN), ("b", BLUE)];
+
+fn channel<'a>(w: &'a mut Wheel, name: &str) -> &'a mut f32 {
+    match name {
+        "y" => &mut w.y,
+        "r" => &mut w.r,
+        "g" => &mut w.g,
+        _ => &mut w.b,
+    }
+}
+
+fn channel_fields(ui: &mut Ui, r: Rect, path: &str, w: &mut Wheel, n: &Number) {
+    for (i, (name, color)) in CHANNELS.into_iter().enumerate() {
+        let f = r.column(i, 4, 3.0);
+        ui.value(
+            rect(f.x, f.y, f.w, f.h - 3.0),
+            &format!("{path}.{name}"),
+            channel(w, name),
+            n,
+        );
+        ui.d.fill(
+            rect(f.x + 4.0, f.bottom() - 2.0, f.w - 8.0, 2.0),
+            1.0,
+            alpha(color, 0.8),
+        );
+    }
+}
+
+/// The four controls of the primaries with their ranges.
+fn primary_wheels(p: &mut Primaries) -> [(&'static str, &'static str, &mut Wheel, Number, f32); 4] {
+    [
+        ("Lift", "primaries.lift", &mut p.lift, LIFT, 0.25),
+        (
+            "Gamma",
+            "primaries.gamma",
+            &mut p.gamma,
+            number(0.1, 4.0, 1.0).speed(0.0015),
+            0.6,
+        ),
+        ("Gain", "primaries.gain", &mut p.gain, GAIN, 0.6),
+        ("Offset", "primaries.offset", &mut p.offset, LIFT, 0.25),
+    ]
+}
+
+fn fields<const N: usize>(
+    ui: &mut Ui,
+    r: Rect,
+    prefix: &str,
+    list: [(&str, &str, &mut f32, Number); N],
+) {
+    for (i, (label, name, v, n)) in list.into_iter().enumerate() {
+        ui.field(
+            r.column(i, N, 12.0),
+            label,
+            &format!("{prefix}.{name}"),
+            v,
+            &n,
+        );
+    }
+}
+
+fn primary_fields(ui: &mut Ui, top: Rect, bottom: Rect, p: &mut Primaries) {
+    let percent = |n| number(0.0, 2.0, n).speed(0.002);
+    fields(
+        ui,
+        top,
+        "primaries",
+        [
+            (
+                "Temp",
+                "temperature",
+                &mut p.temperature,
+                number(-4000.0, 4000.0, 0.0).decimals(0).speed(8.0),
+            ),
+            (
+                "Tint",
+                "tint",
+                &mut p.tint,
+                number(-100.0, 100.0, 0.0).decimals(1).speed(0.2),
+            ),
+            ("Contrast", "contrast", &mut p.contrast, percent(1.0)),
+            (
+                "Pivot",
+                "pivot",
+                &mut p.pivot,
+                number(0.0, 1.0, 0.435).decimals(3).speed(0.001),
+            ),
+            ("Detail", "midtone_detail", &mut p.midtone_detail, SIGNED),
+        ],
+    );
+    fields(
+        ui,
+        bottom,
+        "primaries",
+        [
+            ("Boost", "color_boost", &mut p.color_boost, SIGNED),
+            ("Shad", "shadows", &mut p.shadows, SIGNED),
+            ("High", "highlights", &mut p.highlights, SIGNED),
+            ("Sat", "saturation", &mut p.saturation, percent(1.0)),
+            (
+                "Hue",
+                "hue",
+                &mut p.hue,
+                number(-180.0, 180.0, 0.0).decimals(1).speed(0.2),
+            ),
+            (
+                "L.Mix",
+                "lum_mix",
+                &mut p.lum_mix,
+                number(0.0, 1.0, 1.0).speed(0.002),
+            ),
+        ],
+    );
+}
+
+impl App {
+    pub(crate) fn palettes(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
+        let mut r = r;
+        let left = r.take_left((r.w * 0.53).round());
+        r.take_left(1.0);
+        for (r, names, second) in [(left, &PRIMARY[..], false), (r, &SECONDARY[..], true)] {
+            ui.d.fill(r, 0.0, PANEL);
+            let head = rect(r.x, r.y, r.w, 28.0);
+            ui.d.fill(head, 0.0, HEADER);
+            let current = if second { self.secondary } else { self.primary };
+            if let Some(t) = ui.tabs(head, names, current) {
+                *(if second {
+                    &mut self.secondary
+                } else {
+                    &mut self.primary
+                }) = t;
+                self.viewer.picker = Picker::None;
+            }
+        }
+        let body = |r: Rect| {
+            let mut r = r;
+            r.take_top(28.0);
+            r.inset(10.0)
+        };
+        let p = s.snapshot();
+        let Some(shown) = self.shown(&p) else {
+            if self.clip.is_some() {
+                self.other_node(ui, s, body(left));
+            }
+            return;
+        };
+        let mut c = shown.clone();
+        let area = body(left);
+        match self.primary {
+            0 | 1 => self.primaries(ui, area, &mut c, p.color.timeline),
+            2 => log(ui, area, &mut c),
+            3 => hdr(ui, area, &mut c.hdr, &mut self.hdr_added),
+            4 => mixer(ui, area, &mut c.mixer),
+            5 => slice(ui, area, &mut c.slice),
+            _ => self.raw(ui, s, area),
+        }
+        let area = body(r);
+        match self.secondary {
+            0 => self.custom_curves(ui, area, &mut c.curves),
+            1 => self.hue_curves(ui, area, &mut c.hue_curves),
+            2 => self.warper(ui, area, &mut c.warper),
+            3 => self.qualifier(ui, area, &mut c),
+            WINDOWS => self.windows(ui, area, &mut c),
+            OBJECT => self.object(ui, s, area, &mut c),
+            6 => detail(ui, area, &mut c),
+            7 => self.effects(ui, s, area, &mut c),
+            8 => self.key(ui, area, &mut c),
+            DEPTH => self.depth(ui, s, area, &mut c),
+            _ => self.sizing(ui, s, area, &mut c),
+        }
+        if c != shown {
+            let merge = App::merge_key(ui);
+            self.commit(s, &shown, c, merge);
+        }
+    }
+
+    fn primaries(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector, timeline: ColorSpace) {
+        let mut r = r;
+        let row = r.take_top(24.0);
+        let (node, frame) = (self.node, self.frame);
+        if ui.button(row.column(0, 6, 6.0), "Auto color") {
+            self.act(move |a, s| a.target().map_or(Ok(()), |t| s.auto_color(t, node, frame)));
+        }
+        if ui.button(row.column(1, 6, 6.0), "Auto balance") {
+            self.act(move |a, s| {
+                a.target()
+                    .map_or(Ok(()), |t| s.auto_balance(t, node, frame))
+            });
+        }
+        let picking = self.viewer.picker == Picker::White;
+        if ui.toggle(row.column(2, 6, 6.0), "Pick neutral", picking) {
+            self.viewer.picker = if picking { Picker::None } else { Picker::White };
+        }
+        let mut soft = c.primaries.contrast_s_curve;
+        if ui.toggle(row.column(3, 6, 6.0), "Soft contrast", soft) {
+            soft = !soft;
+        }
+        c.primaries.contrast_s_curve = soft;
+        let marking = matches!(self.viewer.picker, Picker::Chart(_));
+        if ui.toggle(row.column(4, 6, 6.0), "Match chart", marking) {
+            self.viewer.picker = if marking {
+                Picker::None
+            } else {
+                Picker::Chart(Vec::new())
+            };
+        }
+        if ui.button(row.column(5, 6, 6.0), "Reset") {
+            c.primaries = Primaries::default();
+        }
+        r.take_top(4.0);
+        let top = r.take_top(26.0);
+        let bottom = r.take_bottom(26.0);
+        primary_fields(ui, top, bottom, &mut c.primaries);
+        r.take_bottom(4.0);
+        r.take_top(2.0);
+        let bars = self.primary == 1;
+        if bars {
+            let mut row = r.take_bottom(26.0);
+            row.take_top(4.0);
+            ui.note(row.take_left(90.0), "Printer points", Align::Left);
+            let names = ["R", "G", "B", "All"];
+            for (i, name) in names.into_iter().enumerate() {
+                let cell = row.column(i, 4, 10.0);
+                for (j, sign) in [(0, "−"), (1, "+")] {
+                    let amount = if j == 0 { -1.0 } else { 1.0 };
+                    let text = format!("{name} {sign}");
+                    if ui.button(cell.column(j, 2, 3.0), &text) {
+                        let points = std::array::from_fn(|k| match i {
+                            3 => amount,
+                            _ if i == k => amount,
+                            _ => 0.0,
+                        });
+                        c.add_printer_points(timeline, points);
+                    }
+                }
+            }
+        }
+        for (i, (label, path, w, n, reach)) in
+            primary_wheels(&mut c.primaries).into_iter().enumerate()
+        {
+            let mut cell = r.column(i, 4, 14.0);
+            if heading(ui, cell.take_top(20.0), label, path) {
+                *w = Wheel::neutral(n.neutral);
+            }
+            let level = match path {
+                "primaries.lift" => Some(Level::Black),
+                "primaries.gain" => Some(Level::White),
+                _ => None,
+            };
+            if let Some(level) = level {
+                let picking = self.viewer.picker == Picker::Level(level);
+                let b = rect(cell.x, cell.y - 20.0, 38.0, 18.0);
+                if ui.toggle(b, "Pick", picking) {
+                    self.viewer.picker = if picking {
+                        Picker::None
+                    } else {
+                        Picker::Level(level)
+                    };
+                }
+            }
+            channel_fields(ui, cell.take_bottom(24.0), path, w, &n);
+            cell.take_bottom(3.0);
+            let mut dial = cell.take_bottom(18.0);
+            ui.value(
+                dial.take_right(46.0),
+                &format!("{path}.master"),
+                &mut w.master,
+                &n,
+            );
+            dial.take_right(4.0);
+            ui.jog(dial, &format!("{path}.master"), &mut w.master, &n);
+            cell.take_bottom(6.0);
+            if !bars {
+                wheel(ui, cell, path, [&mut w.r, &mut w.g, &mut w.b], reach);
+                continue;
+            }
+            for (j, (name, color)) in CHANNELS.into_iter().enumerate() {
+                let slot = cell.column(j, 4, 8.0);
+                let bar = rect(slot.center()[0] - 7.0, slot.y, 14.0, slot.h);
+                let v = channel(w, name);
+                let res = ui.interact(id(("bar", path, name)), bar);
+                if res.double {
+                    *v = n.neutral;
+                } else if res.held {
+                    let fine = if ui.i.mods.shift { 0.1 } else { 1.0 };
+                    *v = (*v - res.drag[1] / bar.h * reach * 2.0 * fine).clamp(n.min, n.max);
+                }
+                let at = |v: f32| {
+                    bar.center()[1] - ((v - n.neutral) / reach).clamp(-1.0, 1.0) * bar.h * 0.5
+                };
+                ui.d.fill(bar, 3.0, FIELD);
+                let (a, b) = (at(n.neutral), at(*v));
+                ui.d.fill(
+                    rect(bar.x, a.min(b), bar.w, (a - b).abs()),
+                    0.0,
+                    alpha(color, 0.7),
+                );
+                ui.d.fill(
+                    rect(bar.x - 3.0, b - 1.5, bar.w + 6.0, 3.0),
+                    1.5,
+                    if res.hover || res.held { BRIGHT } else { color },
+                );
+            }
+        }
+    }
+
+    fn custom_curves(&mut self, ui: &mut Ui, r: Rect, c: &mut Curves) {
+        let mut r = r;
+        let mut side = r.take_right(150.0);
+        r.take_right(12.0);
+        let names = ["Master", "Luminance", "Red", "Green", "Blue"];
+        let colors = [BRIGHT, WARN, RED, GREEN, BLUE];
+        for (i, name) in names.into_iter().enumerate() {
+            if ui.toggle(side.take_top(24.0), name, self.channel == i) {
+                self.channel = i;
+            }
+            side.take_top(3.0);
+        }
+        let list = [&mut c.master, &mut c.y, &mut c.r, &mut c.g, &mut c.b];
+        for (i, curve_i) in list.into_iter().enumerate() {
+            if i == self.channel {
+                curve(ui, r, names[i], curve_i, &IDENTITY, colors[i]);
+            } else if !curve_i.is_empty() {
+                let y = curve_i.sample(96, Domain::Open);
+                let line: Vec<_> = y
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| {
+                        [
+                            r.x + j as f32 / 95.0 * r.w,
+                            r.bottom() - v.clamp(0.0, 1.0) * r.h,
+                        ]
+                    })
+                    .collect();
+                ui.d.polyline(&line, 1.0, alpha(colors[i], 0.45));
+            }
+        }
+        side.take_top(4.0);
+        if ui.button(side.take_top(24.0), "Reset curve") {
+            *[&mut c.master, &mut c.y, &mut c.r, &mut c.g, &mut c.b][self.channel] =
+                Curve::default();
+        }
+        ui.field(
+            side.take_top(26.0),
+            "Intensity",
+            "curves.intensity",
+            &mut c.intensity,
+            &number(0.0, 1.0, 1.0).speed(0.002),
+        );
+        if let Some(i) = self.channel.checked_sub(1) {
+            ui.field(
+                side.take_top(26.0),
+                "Mirror",
+                &format!("curves.mirror.{i}"),
+                &mut c.mirror[i],
+                &number(-1.0, 1.0, 1.0).speed(0.004),
+            );
+        }
+        let mut on = c.soft_clip.is_some();
+        if ui.check(side.take_top(24.0), "Soft clip", &mut on) {
+            c.soft_clip = on.then(SoftClip::default);
+        }
+        if let Some(k) = &mut c.soft_clip {
+            let n = number(0.0, 1.0, 1.0).decimals(3).speed(0.001);
+            for (label, name, v, n) in [
+                ("Low", "low", &mut k.low, &UNIT),
+                ("Low soft", "low_soft", &mut k.low_soft, &UNIT),
+                ("High", "high", &mut k.high, &n),
+                ("High soft", "high_soft", &mut k.high_soft, &UNIT),
+            ] {
+                ui.field(
+                    side.take_top(23.0),
+                    label,
+                    &format!("curves.soft_clip.{name}"),
+                    v,
+                    n,
+                );
+            }
+        }
+    }
+
+    fn hue_curves(&mut self, ui: &mut Ui, r: Rect, h: &mut HueCurves) {
+        let mut r = r;
+        let row = r.take_top(24.0);
+        let names = [
+            "Hue / Hue",
+            "Hue / Sat",
+            "Hue / Lum",
+            "Lum / Sat",
+            "Sat / Sat",
+            "Sat / Lum",
+        ];
+        for (i, name) in names.into_iter().enumerate() {
+            if ui.toggle(row.column(i, 6, 4.0), name, self.hue_curve == i) {
+                self.hue_curve = i;
+            }
+        }
+        let foot = r.take_bottom(24.0);
+        let picking = self.viewer.picker == Picker::HueCurve;
+        if self.hue_curve < 3 && ui.toggle(foot.column(0, 3, 6.0), "Pick from picture", picking) {
+            self.viewer.picker = if picking {
+                Picker::None
+            } else {
+                Picker::HueCurve
+            };
+        }
+        let i = self.hue_curve;
+        let (c, axis) = hue_curve(h, i);
+        if ui.button(foot.column(2, 3, 6.0), "Reset curve") {
+            *c = Curve::default();
+        }
+        r = rect(r.x, r.y + 8.0, r.w, r.h - 16.0);
+        match i {
+            0..=2 => ui.d.hue_strip(r, 0.0, 0.55, 0.75),
+            3 => ui.d.ramp(r, 0.0, [0.32, 0.32, 0.32, 1.0]),
+            _ => {
+                ui.d.saturation_ramp(r, 0.0, 0.08);
+                ui.d.fill(r, 0.0, [0.0, 0.0, 0.0, 0.62]);
+            }
+        }
+        curve(ui, r, names[i], c, axis, BRIGHT);
+    }
+
+    fn warper(&mut self, ui: &mut Ui, r: Rect, w: &mut ColorWarper) {
+        let mut r = r;
+        let mut side = r.take_right(170.0);
+        r.take_right(12.0);
+        let row = side.take_top(24.0);
+        for (i, name) in ["Hue", "C–L 1", "C–L 2"].into_iter().enumerate() {
+            if ui.toggle(row.column(i, 3, 4.0), name, self.warp_grid == i) {
+                self.warp_grid = i;
+            }
+        }
+        side.take_top(6.0);
+        if let Some(i) = self.warp_grid.checked_sub(1) {
+            let grid = &mut w.chroma_luma[i];
+            axis_warper(ui, r, grid, i);
+            ui.field(
+                side.take_top(26.0),
+                "Hue",
+                &format!("warper.chroma_luma.{i}.axis"),
+                &mut grid.axis,
+                &number(0.0, 360.0, if i == 0 { 50.0 } else { 145.0 })
+                    .decimals(0)
+                    .speed(0.5),
+            );
+            ui.note(
+                side.take_top(20.0),
+                "Across: chroma. Up: luma.",
+                Align::Left,
+            );
+            side.take_top(8.0);
+            if ui.button(side.take_top(24.0), "Reset") {
+                grid.points.clear();
+            }
+            return;
+        }
+        warper(ui, r, w, &mut self.warp);
+        ui.note(
+            side.take_top(20.0),
+            "Grid (changing it resets)",
+            Align::Left,
+        );
+        let grids = [(6, 4), (8, 4), (12, 6), (16, 8), (24, 8)];
+        let shown = format!("{} hues × {}", w.hue_steps, w.sat_steps);
+        let options = || grids.map(|(h, s)| format!("{h} hues × {s}")).to_vec();
+        if let Some(i) = ui.dropdown(side.take_top(24.0), "warp grid", &shown, options, None) {
+            *w = ColorWarper {
+                hue_steps: grids[i].0,
+                sat_steps: grids[i].1,
+                points: Vec::new(),
+                chroma_luma: w.chroma_luma.clone(),
+            };
+            self.warp = None;
+        }
+        side.take_top(8.0);
+        if let Some((h, s)) = self
+            .warp
+            .filter(|v| v.0 < w.hue_steps && v.1 <= w.sat_steps)
+        {
+            let mut p = w.points.iter().find(|p| (p.hue, p.sat) == (h, s)).copied();
+            let now = p.get_or_insert(crispen::core::grade::WarpPoint {
+                hue: h,
+                sat: s,
+                dx: 0.0,
+                dy: 0.0,
+                lum: 0.0,
+            });
+            let lum = now.lum;
+            ui.field(
+                side.take_top(26.0),
+                "Brightness",
+                "warp lum",
+                &mut now.lum,
+                &number(-3.0, 3.0, 0.0).speed(0.01),
+            );
+            if now.lum != lum {
+                warp_point(w, h, s).lum = now.lum;
+            }
+        } else {
+            ui.note(
+                side.take_top(20.0),
+                "Drag a point to move a color.",
+                Align::Left,
+            );
+        }
+        side.take_top(8.0);
+        if ui.button(side.take_top(24.0), "Reset") {
+            w.points.clear();
+        }
+    }
+
+    fn qualifier(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        let row = r.take_top(24.0);
+        let picking = matches!(self.viewer.picker, Picker::Key(_));
+        if ui.toggle(row.column(0, 5, 6.0), "Pick colors", picking) {
+            self.start_picking(c);
+        }
+        let q = &mut c.qualifier;
+        let modes = [
+            ("HSL", QualifierMode::Hsl),
+            ("RGB", QualifierMode::Rgb),
+            ("Luma", QualifierMode::Luma),
+            ("3D", QualifierMode::ThreeD),
+        ];
+        let now = modes.iter().position(|m| m.1 == q.mode).unwrap_or(0);
+        if let Some(i) = ui.dropdown(
+            row.column(1, 5, 6.0),
+            "key mode",
+            modes[now].0,
+            || modes.map(|m| m.0.to_owned()).to_vec(),
+            Some(now),
+        ) {
+            q.mode = modes[i].1;
+        }
+        let shown = self.viewer.matte_shown();
+        if ui.toggle(row.column(2, 5, 6.0), "Show matte", shown) {
+            self.viewer.show_matte(!shown);
+        }
+        if ui.toggle(row.column(3, 5, 6.0), "Invert", q.invert) {
+            q.invert ^= true;
+        }
+        if ui.button(row.column(4, 5, 6.0), "Clear") {
+            *q = Qualifier::default();
+        }
+        r.take_top(6.0);
+        let mut side = r.take_right(r.w * 0.34);
+        r.take_right(16.0);
+        ui.check(
+            r.take_top(22.0),
+            "Limit this node to the selected colors",
+            &mut q.enabled,
+        );
+        let before = q.clone();
+        let mut line = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui, Rect)| {
+            f(ui, r.take_top(62.0));
+            r.take_top(3.0);
+        };
+        let grey = [1.0, 1.0, 1.0, 1.0];
+        match q.mode {
+            QualifierMode::Hsl => {
+                line(ui, &mut |ui, r| {
+                    hue_band(ui, r, &mut q.hue_center, &mut q.hue_width, &mut q.hue_soft)
+                });
+                line(ui, &mut |ui, r| {
+                    band(
+                        ui,
+                        r,
+                        "Saturation",
+                        "qualifier.saturation",
+                        &mut q.saturation,
+                        [0.9, 0.35, 0.3, 1.0],
+                    )
+                });
+                line(ui, &mut |ui, r| {
+                    band(
+                        ui,
+                        r,
+                        "Luminance",
+                        "qualifier.luminance",
+                        &mut q.luminance,
+                        grey,
+                    )
+                });
+            }
+            QualifierMode::Rgb => {
+                line(ui, &mut |ui, r| {
+                    band(ui, r, "Red", "qualifier.red", &mut q.red, RED)
+                });
+                line(ui, &mut |ui, r| {
+                    band(ui, r, "Green", "qualifier.green", &mut q.green, GREEN)
+                });
+                line(ui, &mut |ui, r| {
+                    band(ui, r, "Blue", "qualifier.blue", &mut q.blue, BLUE)
+                });
+            }
+            QualifierMode::Luma => {
+                line(ui, &mut |ui, r| {
+                    band(
+                        ui,
+                        r,
+                        "Luminance",
+                        "qualifier.luminance",
+                        &mut q.luminance,
+                        grey,
+                    )
+                });
+            }
+            QualifierMode::ThreeD => {
+                let text = format!("{} sampled colors", q.samples.len());
+                line(ui, &mut |ui, r| {
+                    let mut r = r;
+                    ui.note(r.take_top(20.0), &text, Align::Left);
+                    ui.field(
+                        r.take_top(ROW).column(0, 2, 12.0),
+                        "Tolerance",
+                        "qualifier.tolerance",
+                        &mut q.tolerance,
+                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
+                    );
+                });
+                line(ui, &mut |ui, r| {
+                    let mut r = r;
+                    ui.field(
+                        r.take_top(ROW).column(0, 2, 12.0),
+                        "Softness",
+                        "qualifier.softness",
+                        &mut q.softness,
+                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
+                    );
+                });
+            }
+        }
+        // Moving a selection control means the selection is wanted.
+        if *q != before {
+            q.enabled = true;
+        }
+        ui.note(side.take_top(20.0), "Matte cleanup", Align::Left);
+        let f = &mut q.finesse;
+        let small = number(0.0, 0.1, 0.0).decimals(3).speed(0.0001);
+        let high = number(0.0, 1.0, 1.0).speed(0.002);
+        for (label, name, v, n) in [
+            ("Black clip", "black_clip", &mut f.black_clip, &UNIT),
+            ("White clip", "white_clip", &mut f.white_clip, &high),
+            ("Clean black", "clean_black", &mut f.clean_black, &UNIT),
+            ("Clean white", "clean_white", &mut f.clean_white, &UNIT),
+            (
+                "Shrink / grow",
+                "shrink_grow",
+                &mut f.shrink_grow,
+                &number(-0.05, 0.05, 0.0).decimals(3).speed(0.0001),
+            ),
+            ("Blur", "blur", &mut f.blur, &small),
+            ("In / out", "in_out", &mut f.in_out, &SIGNED),
+        ] {
+            ui.field(
+                side.take_top(25.0),
+                label,
+                &format!("qualifier.finesse.{name}"),
+                v,
+                n,
+            );
+        }
+        let row = side.take_top(25.0);
+        let d = &mut c.despill;
+        ui.field(
+            row.column(0, 2, 8.0),
+            "Despill",
+            "despill.amount",
+            &mut d.amount,
+            &UNIT,
+        );
+        ui.field(
+            row.column(1, 2, 8.0),
+            "Hue",
+            "despill.hue",
+            &mut d.hue,
+            &number(0.0, 1.0, 0.396).decimals(3).speed(0.0005),
+        );
+        let row = side.take_top(25.0);
+        for (i, (name, hue)) in [("Green screen", 0.396), ("Blue screen", 0.733)]
+            .into_iter()
+            .enumerate()
+        {
+            if ui.button(row.column(i, 2, 8.0), name) {
+                *d = Despill { amount: 1.0, hue };
+            }
+        }
+    }
+
+    fn windows(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        let row = r.take_top(24.0);
+        let shapes = [
+            ("Circle", WindowShape::Circle { softness: 0.1 }),
+            (
+                "Linear",
+                WindowShape::Linear {
+                    softness: [0.03; 4],
+                },
+            ),
+            ("Gradient", WindowShape::Gradient { softness: 0.4 }),
+        ];
+        for (i, (name, shape)) in shapes.into_iter().enumerate() {
+            if ui.button(row.column(i, 5, 6.0), name) {
+                self.add_window(Window {
+                    shape,
+                    ..Window::default()
+                });
+            }
+        }
+        for (i, name) in ["Polygon", "Curve"].into_iter().enumerate() {
+            let smooth = i == 1;
+            let on = matches!(self.viewer.picker, Picker::Pen { smooth: s, .. } if s == smooth);
+            if ui.toggle(row.column(3 + i, 5, 6.0), name, on) {
+                self.viewer.picker = if on {
+                    Picker::None
+                } else {
+                    Picker::Pen {
+                        smooth,
+                        points: Vec::new(),
+                    }
+                };
+            }
+        }
+        r.take_top(8.0);
+        let mut list = r.take_left(r.w * 0.34);
+        r.take_left(14.0);
+        let all = list;
+        if c.windows.is_empty() {
+            ui.note(
+                list.take_top(20.0),
+                "Add a shape to grade only part of",
+                Align::Left,
+            );
+            ui.note(list.take_top(18.0), "the picture.", Align::Left);
+            return;
+        }
+        self.window = self.window.min(c.windows.len() - 1);
+        let offset = ui.scroll("windows", all, c.windows.len() as f32 * ROW);
+        ui.d.push_clip(all);
+        for (i, w) in c.windows.iter_mut().enumerate() {
+            let line = rect(
+                list.x,
+                list.y + i as f32 * ROW - offset,
+                list.w - 6.0,
+                ROW - 2.0,
+            );
+            let kind = match w.shape {
+                WindowShape::Circle { .. } => "Circle",
+                WindowShape::Linear { .. } => "Linear",
+                WindowShape::Polygon { .. } => "Polygon",
+                WindowShape::Curve { .. } => "Curve",
+                WindowShape::Gradient { .. } => "Gradient",
+            };
+            if self.window == i {
+                ui.d.fill(line, 3.0, ACCENT_DARK);
+            }
+            ui.check(rect(line.x + 5.0, line.y, 18.0, line.h), "", &mut w.enabled);
+            let name = rect(line.x + 28.0, line.y, line.w - 28.0, line.h);
+            ui.d.text(
+                name,
+                &format!("{} {kind}", i + 1),
+                NORMAL,
+                TEXT,
+                Align::Left,
+            );
+            if ui.interact(id(("window", i)), name).clicked {
+                self.window = i;
+            }
+        }
+        ui.d.pop_clip();
+
+        let i = self.window;
+        let path = |name: &str| format!("windows.{i}.{name}");
+        let w = &mut c.windows[i];
+        let place = number(-1.0, 2.0, 0.5).decimals(3).speed(0.001);
+        let extent = number(0.002, 4.0, 0.25).decimals(3).speed(0.001);
+        let soft = number(0.0, 1.0, 0.1).decimals(3).speed(0.001);
+        let mut row = r.take_top(26.0);
+        ui.field(
+            row.column(0, 3, 12.0),
+            "X",
+            &path("center.0"),
+            &mut w.center[0],
+            &place,
+        );
+        ui.field(
+            row.column(1, 3, 12.0),
+            "Y",
+            &path("center.1"),
+            &mut w.center[1],
+            &place,
+        );
+        ui.field(
+            row.column(2, 3, 12.0),
+            "Rotate",
+            &path("rotation"),
+            &mut w.rotation,
+            &number(-180.0, 180.0, 0.0).decimals(1).speed(0.3),
+        );
+        row = r.take_top(26.0);
+        ui.field(
+            row.column(0, 3, 12.0),
+            "Width",
+            &path("size.0"),
+            &mut w.size[0],
+            &extent,
+        );
+        ui.field(
+            row.column(1, 3, 12.0),
+            "Height",
+            &path("size.1"),
+            &mut w.size[1],
+            &extent,
+        );
+        ui.field(
+            row.column(2, 3, 12.0),
+            "Opacity",
+            &path("opacity"),
+            &mut w.opacity,
+            &number(0.0, 1.0, 1.0).speed(0.002),
+        );
+        row = r.take_top(26.0);
+        match &mut w.shape {
+            WindowShape::Linear { softness } => {
+                for (j, name) in ["Soft L", "Soft R", "Soft T", "Soft B"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ui.field(
+                        row.column(j, 4, 8.0),
+                        name,
+                        &path(&format!("shape.softness.{j}")),
+                        &mut softness[j],
+                        &soft,
+                    );
+                }
+            }
+            WindowShape::Circle { softness }
+            | WindowShape::Polygon { softness, .. }
+            | WindowShape::Curve { softness, .. }
+            | WindowShape::Gradient { softness } => {
+                ui.field(
+                    row.column(0, 3, 12.0),
+                    "Softness",
+                    &path("shape.softness"),
+                    softness,
+                    &soft,
+                );
+            }
+        }
+        r.take_top(4.0);
+        row = r.take_top(24.0);
+        let modes = [
+            ("Add", WindowMode::Add),
+            ("Subtract", WindowMode::Subtract),
+            ("Intersect", WindowMode::Intersect),
+        ];
+        let now = modes.iter().position(|m| m.1 == w.mode).unwrap_or(0);
+        if let Some(j) = ui.dropdown(
+            row.column(0, 3, 8.0),
+            "window mode",
+            modes[now].0,
+            || modes.map(|m| m.0.to_owned()).to_vec(),
+            Some(now),
+        ) {
+            w.mode = modes[j].1;
+        }
+        if ui.toggle(row.column(1, 3, 8.0), "Invert", w.invert) {
+            w.invert ^= true;
+        }
+        let remove = ui.button(row.column(2, 3, 8.0), "Delete");
+        r.take_top(12.0);
+        let text = match w.track.len() {
+            0 => "Tracker: follow the content under the window".to_owned(),
+            n => format!("Tracker: {n} frames recorded"),
+        };
+        ui.note(r.take_top(20.0), &text, Align::Left);
+        row = r.take_top(24.0);
+        let running = self.tracking.is_some();
+        for (j, (name, forward)) in [("Track back", false), ("Track forward", true)]
+            .into_iter()
+            .enumerate()
+        {
+            if ui.button_if(row.column(j * 2, 4, 6.0), name, !running)
+                && let Some(target) = self.target()
+            {
+                self.playing = None;
+                let key = format!("track {}", ui.s.press);
+                self.tracking = Some(Tracking {
+                    target,
+                    node: self.node,
+                    window: i,
+                    forward,
+                    key,
+                });
+            }
+        }
+        if ui.button_if(row.column(1, 4, 6.0), "Stop", running) {
+            self.tracking = None;
+        }
+        if ui.button_if(row.column(3, 4, 6.0), "Clear", !w.track.is_empty()) {
+            w.track.clear();
+        }
+        if remove {
+            c.windows.remove(i);
+        }
+    }
+
+    fn effects(&mut self, ui: &mut Ui, s: &mut Session, r: Rect, c: &mut Corrector) {
+        let mut area = r;
+        let mut left = area.take_left(r.w * 0.5 - 10.0);
+        area.take_left(20.0);
+        let mut right = area;
+        if heading(ui, left.take_top(22.0), "Glow and halation", "glow") {
+            c.glow = Glow::default();
+        }
+        let g = &mut c.glow;
+        let tint = number(0.0, 2.0, 1.0).speed(0.004);
+        ui.slider(
+            left.take_top(26.0),
+            "Amount",
+            "glow.amount",
+            &mut g.amount,
+            &number(0.0, 2.0, 0.0),
+        );
+        ui.slider(
+            left.take_top(26.0),
+            "Threshold",
+            "glow.threshold",
+            &mut g.threshold,
+            &number(-4.0, 6.0, 2.0).decimals(1),
+        );
+        ui.slider(
+            left.take_top(26.0),
+            "Radius",
+            "glow.radius",
+            &mut g.radius,
+            &number(0.0, 0.2, 0.02).decimals(3),
+        );
+        let row = left.take_top(26.0);
+        for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            ui.field(
+                row.column(i, 3, 8.0),
+                name,
+                &format!("glow.tint.{i}"),
+                &mut g.tint[i],
+                &tint,
+            );
+        }
+        left.take_top(8.0);
+        if ui.button(left.take_top(24.0), "Halation preset") {
+            *g = Glow {
+                amount: 0.35,
+                threshold: 1.5,
+                radius: 0.012,
+                tint: [1.0, 0.28, 0.06],
+            };
+        }
+        left.take_top(6.0);
+        if heading(ui, left.take_top(22.0), "Mist", "mist") {
+            c.mist = Mist::default();
+        }
+        ui.slider(
+            left.take_top(26.0),
+            "Amount",
+            "mist.amount",
+            &mut c.mist.amount,
+            &number(0.0, 1.0, 0.0),
+        );
+        ui.slider(
+            left.take_top(26.0),
+            "Radius",
+            "mist.radius",
+            &mut c.mist.radius,
+            &number(0.0, 0.2, 0.02).decimals(3),
+        );
+        if heading(ui, right.take_top(22.0), "Film grain", "grain") {
+            c.grain = Grain::default();
+        }
+        let g = &mut c.grain;
+        ui.slider(
+            right.take_top(26.0),
+            "Amount",
+            "grain.amount",
+            &mut g.amount,
+            &number(0.0, 1.0, 0.0),
+        );
+        ui.slider(
+            right.take_top(26.0),
+            "Size",
+            "grain.size",
+            &mut g.size,
+            &number(0.0005, 0.01, 0.0015).decimals(4),
+        );
+        ui.slider(
+            right.take_top(26.0),
+            "Color",
+            "grain.saturation",
+            &mut g.saturation,
+            &number(0.0, 1.0, 0.3),
+        );
+        right.take_top(12.0);
+        if heading(ui, right.take_top(22.0), "LUT", "lut") {
+            c.lut = None;
+        }
+        let names: Vec<String> = std::iter::once("None".to_owned())
+            .chain(s.luts().names().map(|n| n.to_string()))
+            .collect();
+        let shown = c.lut.as_ref().map_or("None".to_owned(), |l| l.name.clone());
+        let now = names.iter().position(|n| *n == shown);
+        if let Some(i) = ui.dropdown(
+            right.take_top(24.0),
+            "node lut",
+            &shown,
+            || names.clone(),
+            now,
+        ) {
+            c.lut = (i > 0).then(|| LutRef {
+                name: names[i].clone(),
+                intensity: 1.0,
+            });
+        }
+        if let Some(l) = &mut c.lut {
+            ui.slider(
+                right.take_top(26.0),
+                "Intensity",
+                "lut.intensity",
+                &mut l.intensity,
+                &number(0.0, 1.0, 1.0),
+            );
+        }
+    }
+
+    #[cfg(not(feature = "objects"))]
+    fn object(&mut self, ui: &mut Ui, _: &mut Session, mut r: Rect, _: &mut Corrector) {
+        let text = "This build cannot select objects.";
+        ui.note(r.take_top(20.0), text, Align::Left);
+    }
+
+    #[cfg(feature = "objects")]
+    fn object(&mut self, ui: &mut Ui, s: &mut Session, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        let row = r.take_top(24.0);
+        for (i, (name, exclude)) in [("Click object", false), ("Leave out", true)]
+            .into_iter()
+            .enumerate()
+        {
+            let picker = Picker::Object { exclude };
+            let on = self.viewer.picker == picker;
+            if ui.toggle(row.column(i, 5, 6.0), name, on) {
+                self.viewer.picker = if on { Picker::None } else { picker };
+            }
+        }
+        let shown = self.viewer.matte_shown();
+        if ui.toggle(row.column(2, 5, 6.0), "Show matte", shown) {
+            self.viewer.show_matte(!shown);
+        }
+        let o = &mut c.object;
+        if ui.toggle(row.column(3, 5, 6.0), "Invert", o.invert) {
+            o.invert ^= true;
+        }
+        r.take_top(10.0);
+        let Some(t) = self.target() else { return };
+        let node = self.node;
+        let latest = s.object_jobs().iter().rfind(|j| {
+            let j = j.status();
+            j.search == Search::Object && (j.clip, j.scope, j.node) == (t.clip, t.scope, node)
+        });
+        let latest = latest.cloned();
+        let status = latest.as_ref().map(|j| j.status());
+        let running = status
+            .as_ref()
+            .is_some_and(|j| j.state == JobState::Running);
+        let frames = s.masks().frames(t.clip, &o.mask);
+        let here = frames.iter().any(|f| (f[0]..=f[1]).contains(&self.frame));
+        let runs: Vec<_> = frames
+            .iter()
+            .map(|[a, b]| match a == b {
+                true => format!("{}", a + 1),
+                false => format!("{}–{}", a + 1, b + 1),
+            })
+            .collect();
+        let text = match &status {
+            Some(j) if running && j.total > 1 => format!("Following: {} of {}", j.done, j.total),
+            Some(_) if running => "Looking for the object…".to_owned(),
+            _ if o.mask.is_empty() => {
+                "Click a person or thing in the picture to grade only that.".to_owned()
+            }
+            Some(j) => match &j.state {
+                JobState::Failed { message } => message.clone(),
+                _ if j.lost => format!("Lost the object after frame {}", j.reached + 1),
+                _ => format!("Outlined on frames {}", runs.join(", ")),
+            },
+            None => format!("Outlined on frames {}", runs.join(", ")),
+        };
+        ui.note(r.take_top(20.0), &text, Align::Left);
+        let hint = if !o.mask.is_empty() && !here && !running {
+            "This frame has no outline, so the node does nothing here."
+        } else {
+            ""
+        };
+        ui.note(r.take_top(20.0), hint, Align::Left);
+        r.take_top(4.0);
+        let row = r.take_top(24.0);
+        let [first, last] = crate::app::span(s, t.clip);
+        let from = self.frame;
+        for (i, name, to) in [(0, "Track back", first), (2, "Track forward", last)] {
+            if ui.button_if(row.column(i, 4, 6.0), name, here && !running && to != from) {
+                self.playing = None;
+                self.act(move |_, s| s.track_object(t, node, from, to).map(drop));
+            }
+        }
+        if ui.button_if(row.column(1, 4, 6.0), "Stop", running)
+            && let Some(j) = &latest
+        {
+            j.cancel();
+        }
+        if ui.button_if(row.column(3, 4, 6.0), "Clear", !o.mask.is_empty()) {
+            if let Some(j) = &latest {
+                j.cancel();
+            }
+            *o = ObjectMask::default();
+        }
+        r.take_top(6.0);
+        let row = r.take_top(24.0);
+        for (i, name, part) in [
+            (0, "Face", FacePart::Face),
+            (1, "Skin", FacePart::Skin),
+            (2, "Eyes", FacePart::Eyes),
+            (3, "Lips", FacePart::Lips),
+        ] {
+            if ui.button_if(row.column(i, 4, 6.0), name, !running) {
+                self.playing = None;
+                let range = [first.min(from), last.max(from)];
+                self.act(move |_, s| s.select_face(t, node, part, from, None, range).map(drop));
+            }
+        }
+        r.take_top(12.0);
+        r.w = r.w.min(460.0);
+        ui.slider(
+            r.take_top(26.0),
+            "Shrink / grow",
+            "object.shrink_grow",
+            &mut o.shrink_grow,
+            &number(-0.05, 0.05, 0.0).decimals(3).speed(0.0002),
+        );
+        ui.slider(
+            r.take_top(26.0),
+            "Softness",
+            "object.blur",
+            &mut o.blur,
+            &number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
+        );
+    }
+
+    #[cfg(not(feature = "objects"))]
+    fn depth(&mut self, ui: &mut Ui, _: &mut Session, mut r: Rect, _: &mut Corrector) {
+        ui.note(
+            r.take_top(20.0),
+            "This build cannot judge depth.",
+            Align::Left,
+        );
+    }
+
+    #[cfg(feature = "objects")]
+    fn depth(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect, c: &mut Corrector) {
+        let Some(clip) = self.clip else { return };
+        let Ok(file) = s.project().clip(clip).map(|c| c.path.clone()) else {
+            return;
+        };
+        let latest = s.object_jobs().iter().rfind(|j| {
+            let j = j.status();
+            j.search == Search::Depth && j.clip == clip
+        });
+        let latest = latest.cloned();
+        let status = latest.as_ref().map(|j| j.status());
+        let running = status
+            .as_ref()
+            .is_some_and(|j| j.state == JobState::Running);
+        let known = s.masks().depth_frames(&file);
+        let here = known.iter().any(|f| (f[0]..=f[1]).contains(&self.frame));
+
+        let row = r.take_top(24.0);
+        let ([first, last], frame) = (crate::app::span(s, clip), self.frame);
+        for (i, name, [from, to]) in [
+            (0, "Find on frame", [frame, frame]),
+            (1, "Find on clip", [first, last]),
+        ] {
+            if ui.button_if(row.column(i, 4, 6.0), name, !running) {
+                self.act(move |_, s| s.find_depth(clip, from, to).map(drop));
+            }
+        }
+        if ui.button_if(row.column(2, 4, 6.0), "Stop", running)
+            && let Some(j) = &latest
+        {
+            j.cancel();
+        }
+        if ui.button_if(
+            row.column(3, 4, 6.0),
+            "Forget",
+            !known.is_empty() && !running,
+        ) {
+            self.act(move |_, s| s.clear_depth(clip));
+        }
+        let text = match &status {
+            Some(j) if running => format!("Finding depth: {} of {}", j.done, j.total),
+            Some(ObjectStatus {
+                state: JobState::Failed { message },
+                ..
+            }) => message.clone(),
+            _ if here => "The depth of this frame is known.".to_owned(),
+            _ if known.is_empty() => {
+                "Find how near things are, then grade or light by it.".to_owned()
+            }
+            _ => "This frame has no depth, so the tools below do nothing here.".to_owned(),
+        };
+        ui.note(r.take_top(24.0), &text, Align::Left);
+
+        let mut left = r.take_left(r.w * 0.5 - 10.0);
+        r.take_left(20.0);
+        let mut right = r;
+        if heading(ui, left.take_top(22.0), "Limit node by depth", "depth") {
+            c.depth = DepthKey::default();
+        }
+        let d = &mut c.depth;
+        let row = left.take_top(26.0);
+        ui.check(row.column(0, 3, 4.0), "On", &mut d.enabled);
+        ui.check(row.column(1, 3, 4.0), "Invert", &mut d.invert);
+        let shown = self.viewer.matte_shown();
+        if ui.toggle(row.column(2, 3, 4.0), "Matte", shown) {
+            self.viewer.show_matte(!shown);
+        }
+        let part = |neutral| number(0.0, 1.0, neutral);
+        for (name, path, v, n) in [
+            ("Far limit", "low", &mut d.low, part(0.5)),
+            ("Far fade", "low_soft", &mut d.low_soft, part(0.25)),
+            ("Near limit", "high", &mut d.high, part(1.0)),
+            ("Near fade", "high_soft", &mut d.high_soft, part(0.25)),
+            (
+                "Grow",
+                "shrink_grow",
+                &mut d.shrink_grow,
+                number(-0.05, 0.05, 0.0).decimals(3).speed(0.0002),
+            ),
+            (
+                "Softness",
+                "blur",
+                &mut d.blur,
+                number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
+            ),
+        ] {
+            ui.slider(left.take_top(26.0), name, &format!("depth.{path}"), v, &n);
+        }
+
+        if heading(ui, right.take_top(22.0), "Light", "relight") {
+            c.relight = Relight::default();
+        }
+        let l = &mut c.relight;
+        let row = right.take_top(26.0);
+        ui.check(row.column(0, 3, 4.0), "On", &mut l.enabled);
+        for (i, name, kind) in [(1, "Sun", LightKind::Sun), (2, "Lamp", LightKind::Lamp)] {
+            if ui.toggle(row.column(i, 3, 4.0), name, l.kind == kind) {
+                l.kind = kind;
+            }
+        }
+        for (name, path, v, n) in [
+            (
+                "Strength",
+                "strength",
+                &mut l.strength,
+                number(0.0, 5.0, 1.0),
+            ),
+            ("Ambient", "ambient", &mut l.ambient, number(0.0, 2.0, 0.6)),
+            ("Distance", "height", &mut l.height, number(0.0, 3.0, 1.5)),
+            ("Reach", "reach", &mut l.reach, number(0.05, 2.0, 0.5)),
+        ] {
+            let row = right.take_top(26.0);
+            if path != "reach" || l.kind == LightKind::Lamp {
+                ui.slider(row, name, &format!("relight.{path}"), v, &n);
+            }
+        }
+        let row = right.take_top(26.0);
+        for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            ui.field(
+                row.column(i, 3, 8.0),
+                name,
+                &format!("relight.color.{i}"),
+                &mut l.color[i],
+                &number(0.0, 2.0, 1.0).speed(0.004),
+            );
+        }
+        let row = right.take_top(26.0);
+        let smooth = number(0.0, 0.1, 0.01).decimals(3).speed(0.0002);
+        for (i, name, path, v, n) in [
+            (0, "Shine", "shine", &mut l.shine, number(0.0, 4.0, 0.0)),
+            (1, "Relief", "relief", &mut l.relief, number(0.0, 2.0, 0.4)),
+            (2, "Soft", "smoothness", &mut l.smoothness, smooth),
+        ] {
+            let cell = row.column(i, 3, 8.0);
+            ui.field(cell, name, &format!("relight.{path}"), v, &n);
+        }
+    }
+
+    fn key(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        r.w = r.w.min(420.0);
+        if heading(
+            ui,
+            r.take_top(22.0),
+            "How strongly this node applies",
+            "key",
+        ) {
+            c.key = KeyOutput::default();
+        }
+        ui.slider(
+            r.take_top(28.0),
+            "Gain",
+            "key.gain",
+            &mut c.key.gain,
+            &number(0.0, 1.0, 1.0),
+        );
+        ui.slider(
+            r.take_top(28.0),
+            "Offset",
+            "key.offset",
+            &mut c.key.offset,
+            &number(-1.0, 1.0, 0.0),
+        );
+        let mut row = r.take_top(26.0);
+        ui.check(row.take_left(120.0), "Invert key", &mut c.key.invert);
+        for (on, name) in c.channels.iter_mut().zip(["Red", "Green", "Blue"]) {
+            ui.check(row.take_left(76.0), name, on);
+        }
+        let mut row = r.take_top(24.0);
+        ui.note(row.take_left(120.0), "Put over input", Align::Left);
+        let now = BlendMode::ALL.iter().position(|m| *m == c.blend);
+        let modes = || BlendMode::ALL.map(|m| format!("{m:?}")).to_vec();
+        let shown = format!("{:?}", c.blend);
+        if let Some(i) = ui.dropdown(row.take_left(150.0), "node blend", &shown, modes, now) {
+            c.blend = BlendMode::ALL[i];
+        }
+        r.take_top(10.0);
+        self.matte(ui, r.take_top(52.0), &mut c.matte);
+        r.take_top(10.0);
+        ui.note(
+            r.take_top(20.0),
+            "ASC CDL (slope, offset, power, saturation)",
+            Align::Left,
+        );
+        let row = r.take_top(24.0);
+        if ui.button(row.column(0, 2, 8.0), "Import CDL…") {
+            self.ask(Ask::ImportCdl, String::new());
+        }
+        if ui.button(row.column(1, 2, 8.0), "Export CDL…") {
+            self.ask(Ask::ExportCdl, "grade.ccc".into());
+        }
+    }
+
+    /// A key from another file.
+    fn matte(&mut self, ui: &mut Ui, mut r: Rect, m: &mut ExternalMatte) {
+        let name = std::path::Path::new(&m.path).file_name();
+        let text = match name {
+            Some(n) => format!("Matte: {}", n.to_string_lossy()),
+            None => "Matte from another file".to_owned(),
+        };
+        ui.note(r.take_top(24.0), &text, Align::Left);
+        let row = r.take_top(24.0);
+        if ui.button(row.column(0, 4, 6.0), "Choose…") {
+            self.ask(Ask::Matte, String::new());
+        }
+        if m.path.is_empty() {
+            return;
+        }
+        let channels = [
+            ("Luma", MatteChannel::Luma),
+            ("Red", MatteChannel::Red),
+            ("Green", MatteChannel::Green),
+            ("Blue", MatteChannel::Blue),
+            ("Alpha", MatteChannel::Alpha),
+        ];
+        let now = channels.iter().position(|c| c.1 == m.channel).unwrap_or(0);
+        let names = || channels.map(|c| c.0.to_owned()).to_vec();
+        let menu = row.column(1, 4, 6.0);
+        if let Some(i) = ui.dropdown(menu, "matte channel", channels[now].0, names, Some(now)) {
+            m.channel = channels[i].1;
+        }
+        if ui.toggle(row.column(2, 4, 6.0), "Invert", m.invert) {
+            m.invert ^= true;
+        }
+        if ui.button(row.column(3, 4, 6.0), "Remove") {
+            *m = ExternalMatte::default();
+            return;
+        }
+        if self.layers.0 != m.path {
+            // A file that cannot be read says so when it is rendered.
+            let found = crispen::io::Media::layers(std::path::Path::new(&m.path));
+            self.layers = (m.path.clone(), found.unwrap_or_default());
+        }
+        if self.layers.1.is_empty() && m.layer.is_empty() {
+            return;
+        }
+        r.take_top(4.0);
+        let mut row = r.take_top(24.0);
+        ui.note(row.take_left(60.0), "Layer", Align::Left);
+        let known = &self.layers.1;
+        let main = "Main picture".to_owned();
+        let shown = if m.layer.is_empty() { &main } else { &m.layer };
+        let now = known
+            .iter()
+            .position(|l| *l == m.layer)
+            .map_or(0, |i| i + 1);
+        let names = || {
+            std::iter::once(main.clone())
+                .chain(known.iter().cloned())
+                .collect()
+        };
+        let field = row.take_left(260.0);
+        if let Some(i) = ui.dropdown(field, "matte layer", shown, names, Some(now)) {
+            m.layer = i
+                .checked_sub(1)
+                .map_or_else(String::new, |i| known[i].clone());
+        }
+    }
+
+    /// How Blackmagic RAW is developed, before any node.
+    fn raw(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
+        let mut r = r;
+        let shot = self.clip.and_then(|c| {
+            let info = s.media_info(c).ok()?;
+            Some((c, info.raw?, s.project().clip(c).ok()?.raw))
+        });
+        let Some((clip, shot, before)) = shot else {
+            ui.note(
+                r.take_top(24.0),
+                "Blackmagic RAW clips are developed here.",
+                Align::Left,
+            );
+            return;
+        };
+        let mut raw = before;
+        r.w = r.w.min(460.0);
+        let mut row = r.take_top(26.0);
+        if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "As shot") {
+            raw = Default::default();
+        }
+        row.w -= 110.0;
+        ui.note(row, &shot.camera, Align::Left);
+        r.take_top(8.0);
+        let mut kelvin = raw.kelvin.unwrap_or(shot.kelvin) as f32;
+        let n = number(2000.0, 15000.0, shot.kelvin as f32).decimals(0);
+        if ui.slider(r.take_top(28.0), "White (K)", "raw kelvin", &mut kelvin, &n) {
+            raw.kelvin = Some(kelvin.round() as u32);
+        }
+        let mut tint = raw.tint.unwrap_or(shot.tint) as f32;
+        let n = number(-50.0, 50.0, shot.tint as f32).decimals(0);
+        if ui.slider(r.take_top(28.0), "Tint", "raw tint", &mut tint, &n) {
+            raw.tint = Some(tint.round() as i16);
+        }
+        let mut exposure = raw.exposure.unwrap_or(shot.exposure);
+        let n = number(-5.0, 5.0, shot.exposure);
+        if ui.slider(
+            r.take_top(28.0),
+            "Exposure",
+            "raw exposure",
+            &mut exposure,
+            &n,
+        ) {
+            raw.exposure = Some(exposure);
+        }
+        r.take_top(6.0);
+        let mut row = r.take_top(24.0);
+        ui.note(row.take_left(110.0), "ISO", Align::Left);
+        let iso = raw.iso.unwrap_or(shot.iso);
+        let options = || shot.isos.iter().map(u32::to_string).collect();
+        let current = shot.isos.iter().position(|i| *i == iso);
+        let menu = row.take_left(120.0);
+        if let Some(i) = ui.dropdown(menu, "raw iso", &iso.to_string(), options, current) {
+            raw.iso = Some(shot.isos[i]);
+        }
+        r.take_top(6.0);
+        let mut recover = raw.highlight_recovery.unwrap_or(shot.highlight_recovery);
+        if ui.check(r.take_top(28.0), "Highlight recovery", &mut recover) {
+            raw.highlight_recovery = Some(recover);
+        }
+        if raw != before {
+            let merge = App::merge_key(ui);
+            if let Err(e) = s.set_raw(clip, raw, merge.as_deref()) {
+                self.say(e);
+            }
+        }
+    }
+
+    fn sizing(&mut self, ui: &mut Ui, s: &mut Session, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        r.w = r.w.min(460.0);
+        let row = r.take_top(24.0);
+        for (i, name) in ["Clip", "Node", "Stabilizer", "Lens", "Stereo"]
+            .into_iter()
+            .enumerate()
+        {
+            if ui.toggle(row.column(i, 5, 6.0), name, self.framing == i) {
+                self.framing = i;
+            }
+        }
+        r.take_top(8.0);
+        match self.framing {
+            0 => self.clip_sizing(ui, s, r),
+            1 => {
+                let z = &mut c.sizing;
+                if heading(ui, r.take_top(22.0), "Picture inside this node", "sizing") {
+                    *z = NodeSizing::default();
+                }
+                placement(
+                    ui,
+                    &mut r,
+                    "sizing",
+                    [&mut z.pan, &mut z.tilt, &mut z.zoom, &mut z.rotation],
+                    [&mut z.flip_x, &mut z.flip_y],
+                );
+            }
+            2 => self.stabilizer(ui, s, r),
+            3 => self.lens(ui, s, r),
+            _ => self.stereo(ui, s, r),
+        }
+    }
+
+    fn stereo(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect) {
+        let Some(clip) = self.clip else { return };
+        let Ok(before) = s.project().clip(clip).map(|c| c.stereo.clone()) else {
+            return;
+        };
+        let row = r.take_top(24.0);
+        if ui.button(row.column(0, 2, 6.0), "Choose right eye…") {
+            self.ask(Ask::RightEye, String::new());
+        }
+        if ui.button_if(row.column(1, 2, 6.0), "Remove", before.is_some()) {
+            self.act(move |_, s| s.set_stereo(clip, None, None));
+        }
+        r.take_top(4.0);
+        let Some(mut eye) = before.clone() else {
+            ui.note(
+                r.take_top(20.0),
+                "The clip is the left eye. Both eyes share its grade.",
+                Align::Left,
+            );
+            return;
+        };
+        let name = eye.right.file_name().unwrap_or_default();
+        ui.note(r.take_top(20.0), &name.to_string_lossy(), Align::Left);
+        let now = EYES.iter().position(|e| e.1 == self.viewer.eyes);
+        let now = now.unwrap_or(0);
+        if let Some(i) = ui.dropdown(
+            r.take_top(24.0),
+            "eyes",
+            EYES[now].0,
+            || EYES.map(|e| e.0.to_owned()).to_vec(),
+            Some(now),
+        ) {
+            self.viewer.eyes = EYES[i].1;
+        }
+        r.take_top(6.0);
+        let shift = |limit: f32| number(-limit, limit, 0.0).decimals(4).speed(0.0002);
+        for (name, value, range) in [
+            ("Convergence", &mut eye.convergence, shift(0.1)),
+            ("Vertical", &mut eye.vertical, shift(0.1)),
+            ("Rotation", &mut eye.rotation, shift(5.0).decimals(2)),
+            (
+                "Zoom",
+                &mut eye.zoom,
+                number(0.9, 1.1, 1.0).decimals(3).speed(0.0002),
+            ),
+        ] {
+            let path = format!("stereo {name}");
+            ui.slider(r.take_top(28.0), name, &path, value, &range);
+        }
+        if before.as_ref() != Some(&eye) {
+            let merge = App::merge_key(ui);
+            if let Err(e) = s.set_stereo(clip, Some(eye), merge.as_deref()) {
+                self.say(e);
+            }
+        }
+    }
+
+    fn lens(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect) {
+        let Some(clip) = self.clip else { return };
+        let Ok(before) = s.project().clip(clip).map(|c| c.lens) else {
+            return;
+        };
+        let mut l = before;
+        if heading(ui, r.take_top(22.0), "Lens correction", "lens") {
+            l = Default::default();
+        }
+        let both = number(-1.0, 1.0, 0.0).speed(0.002);
+        for (name, value, range) in [
+            ("Distortion", &mut l.distortion, &both),
+            ("Red fringe", &mut l.red_fringe, &both),
+            ("Blue fringe", &mut l.blue_fringe, &both),
+            ("Vignette", &mut l.vignette, &number(0.0, 1.0, 0.0)),
+        ] {
+            ui.slider(
+                r.take_top(28.0),
+                name,
+                &format!("lens {name}"),
+                value,
+                range,
+            );
+        }
+        if l != before {
+            let merge = App::merge_key(ui);
+            let done = s.edit(merge.as_deref(), |p| {
+                p.clip_mut(clip)?.lens = l;
+                Ok(())
+            });
+            if let Err(e) = done {
+                self.say(e);
+            }
+        }
+    }
+
+    fn clip_sizing(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect) {
+        let Some(clip) = self.clip else { return };
+        let Ok(before) = s.project().clip(clip).map(|c| c.sizing) else {
+            return;
+        };
+        let mut z = before;
+        if heading(ui, r.take_top(22.0), "Clip framing", "clip sizing") {
+            z = Default::default();
+        }
+        placement(
+            ui,
+            &mut r,
+            "clip sizing",
+            [&mut z.pan, &mut z.tilt, &mut z.zoom, &mut z.rotation],
+            [&mut z.flip_x, &mut z.flip_y],
+        );
+        if z != before {
+            let merge = App::merge_key(ui);
+            let done = s.edit(merge.as_deref(), |p| {
+                p.clip_mut(clip)?.sizing = z;
+                Ok(())
+            });
+            if let Err(e) = done {
+                self.say(e);
+            }
+        }
+        let mut row = r.take_top(24.0);
+        ui.note(row.take_left(110.0), "Blanking", Align::Left);
+        let ratios = [
+            None,
+            Some(1.33),
+            Some(1.66),
+            Some(1.78),
+            Some(1.85),
+            Some(2.0),
+        ];
+        let ratios = [
+            &ratios[..],
+            &[Some(2.35), Some(2.39), Some(1.0), Some(0.5625)],
+        ]
+        .concat();
+        let label = |r: &Option<f32>| match r {
+            None => "None".to_owned(),
+            Some(0.5625) => "9:16".to_owned(),
+            Some(r) => format!("{r:.2}"),
+        };
+        let now = s.project().blanking;
+        let current = ratios.iter().position(|r| *r == now);
+        let options = || ratios.iter().map(label).collect();
+        let menu = row.take_left(120.0);
+        if let Some(i) = ui.dropdown(menu, "blanking", &label(&now), options, current) {
+            let ratio = ratios[i];
+            self.act(move |_, s| {
+                s.edit(None, |p| {
+                    p.blanking = ratio;
+                    Ok(())
+                })
+            });
+        }
+    }
+
+    fn stabilizer(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect) {
+        let Some(clip) = self.clip else { return };
+        let Ok(before) = s.project().clip(clip).map(|c| c.stabilizer.clone()) else {
+            return;
+        };
+        let frames = s.media_info(clip).map_or(1, |m| m.frames);
+        let known = before.path.len() as u32;
+        let running = self.steadying.as_ref().is_some_and(|(c, _)| *c == clip);
+        let text = match known {
+            _ if frames < 2 => "A still picture does not shake.".to_owned(),
+            0 => "Analyze the clip to steady it.".to_owned(),
+            n if running || n < frames => format!("Analyzed {n} of {frames} frames"),
+            _ => "The camera's movement is known.".to_owned(),
+        };
+        ui.note(r.take_top(22.0), &text, Align::Left);
+        let row = r.take_top(24.0);
+        let ready = !running && known < frames && frames > 1;
+        if ui.button_if(row.column(0, 3, 6.0), "Analyze", ready) {
+            self.playing = None;
+            self.steadying = Some((clip, format!("steady {}", ui.s.press)));
+        }
+        if ui.button_if(row.column(1, 3, 6.0), "Stop", running) {
+            self.steadying = None;
+        }
+        let mut next = before.clone();
+        if ui.button_if(
+            row.column(2, 3, 6.0),
+            "Clear",
+            before != Stabilizer::default(),
+        ) {
+            self.steadying = None;
+            next = Stabilizer::default();
+        }
+        r.take_top(8.0);
+        let row = r.take_top(24.0);
+        if ui.toggle(row.column(0, 3, 6.0), "On", next.enabled) {
+            next.enabled ^= true;
+        }
+        for (i, name, mode) in [
+            (1, "Smooth", Steadiness::Smooth),
+            (2, "Camera lock", Steadiness::Lock),
+        ] {
+            if ui.toggle(row.column(i, 3, 6.0), name, next.mode == mode) {
+                next.mode = mode;
+            }
+        }
+        r.take_top(6.0);
+        if next.mode == Steadiness::Smooth {
+            ui.slider(
+                r.take_top(28.0),
+                "Smoothing",
+                "steady smoothing",
+                &mut next.smoothing,
+                &number(1.0, 250.0, 25.0).decimals(0).speed(0.2),
+            );
+        }
+        ui.slider(
+            r.take_top(28.0),
+            "Strength",
+            "steady strength",
+            &mut next.strength,
+            &number(0.0, 1.0, 1.0),
+        );
+        ui.check(r.take_top(26.0), "Zoom to hide the edges", &mut next.fill);
+        if next != before {
+            let merge = App::merge_key(ui);
+            let done = s.edit(merge.as_deref(), |p| {
+                p.clip_mut(clip)?.stabilizer = next;
+                Ok(())
+            });
+            if let Err(e) = done {
+                self.say(e);
+            }
+        }
+    }
+}
+
+/// Pan, tilt, zoom, rotation and flips.
+fn placement(
+    ui: &mut Ui,
+    r: &mut Rect,
+    path: &str,
+    [pan, tilt, zoom, rotation]: [&mut f32; 4],
+    [flip_x, flip_y]: [&mut bool; 2],
+) {
+    let shift = || number(-1.0, 1.0, 0.0).decimals(3);
+    for (label, name, v, n) in [
+        ("Pan", "pan", pan, shift()),
+        ("Tilt", "tilt", tilt, shift()),
+        ("Zoom", "zoom", zoom, number(0.1, 4.0, 1.0).decimals(3)),
+        (
+            "Rotation",
+            "rotation",
+            rotation,
+            number(-180.0, 180.0, 0.0).decimals(1).speed(0.1),
+        ),
+    ] {
+        ui.slider(r.take_top(28.0), label, &format!("{path}.{name}"), v, &n);
+    }
+    let row = r.take_top(28.0);
+    ui.check(row.column(0, 2, 8.0), "Flip horizontally", flip_x);
+    ui.check(row.column(1, 2, 8.0), "Flip vertically", flip_y);
+}
+
+fn log(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut r = r;
+    let row = r.take_top(26.0);
+    let l = &mut c.log_wheels;
+    fields(
+        ui,
+        rect(row.x, row.y, row.w * 0.6, row.h),
+        "log_wheels",
+        [
+            (
+                "Low range",
+                "low_range",
+                &mut l.low_range,
+                number(0.0, 1.0, 0.333).decimals(3).speed(0.001),
+            ),
+            (
+                "High range",
+                "high_range",
+                &mut l.high_range,
+                number(0.0, 1.0, 0.55).decimals(3).speed(0.001),
+            ),
+        ],
+    );
+    if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
+        *l = LogWheels::default();
+    }
+    r.take_top(6.0);
+    for (i, (label, path, w)) in [
+        ("Shadow", "log_wheels.shadow", &mut l.shadow),
+        ("Midtone", "log_wheels.midtone", &mut l.midtone),
+        ("Highlight", "log_wheels.highlight", &mut l.highlight),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut cell = r.column(i, 3, 24.0);
+        if heading(ui, cell.take_top(20.0), label, path) {
+            *w = Default::default();
+        }
+        let row = cell.take_bottom(24.0);
+        for (j, (name, color, v)) in [
+            ("r", RED, &mut w.r),
+            ("g", GREEN, &mut w.g),
+            ("b", BLUE, &mut w.b),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = row.column(j, 3, 4.0);
+            ui.value(
+                rect(f.x, f.y, f.w, f.h - 3.0),
+                &format!("{path}.{name}"),
+                v,
+                &LIFT,
+            );
+            ui.d.fill(
+                rect(f.x + 4.0, f.bottom() - 2.0, f.w - 8.0, 2.0),
+                1.0,
+                alpha(color, 0.8),
+            );
+        }
+        cell.take_bottom(3.0);
+        let mut dial = cell.take_bottom(18.0);
+        ui.value(
+            dial.take_right(46.0),
+            &format!("{path}.master"),
+            &mut w.master,
+            &LIFT,
+        );
+        dial.take_right(4.0);
+        ui.jog(dial, &format!("{path}.master"), &mut w.master, &LIFT);
+        cell.take_bottom(6.0);
+        wheel(ui, cell, path, [&mut w.r, &mut w.g, &mut w.b], 0.25);
+    }
+}
+
+fn hdr(ui: &mut Ui, r: Rect, h: &mut HdrWheels, added: &mut bool) {
+    let mut r = r;
+    let neutral = HdrWheels::default();
+    let row = r.take_top(24.0);
+    ui.field(
+        rect(row.x, row.y, 124.0, 24.0),
+        "Contrast",
+        "hdr.contrast",
+        &mut h.contrast,
+        &number(0.0, 3.0, 1.0).speed(0.003),
+    );
+    ui.field(
+        rect(row.x + 132.0, row.y, 104.0, 24.0),
+        "Pivot",
+        "hdr.pivot",
+        &mut h.pivot,
+        &number(-8.0, 8.0, 0.0).speed(0.02),
+    );
+    if ui.button(rect(row.right() - 70.0, row.y, 70.0, 24.0), "Reset") {
+        *h = HdrWheels::default();
+    }
+    ui.field(
+        rect(row.right() - 226.0, row.y, 148.0, 24.0),
+        "Black offset",
+        "hdr.black_offset",
+        &mut h.black_offset,
+        &number(-1.0, 1.0, 0.0).decimals(3).speed(0.001),
+    );
+    let pages = rect(row.right() - 338.0, row.y, 104.0, 24.0);
+    if ui.toggle(pages, "Added zones", *added) {
+        *added ^= true;
+    }
+    r.take_top(6.0);
+    if *added {
+        return extra_zones(ui, r, &mut h.extra);
+    }
+    let list: [(&str, &str, &mut HdrZone, HdrZone); 7] = [
+        ("Black", "black", &mut h.black, neutral.black),
+        ("Dark", "dark", &mut h.dark, neutral.dark),
+        ("Shadow", "shadow", &mut h.shadow, neutral.shadow),
+        ("Light", "light", &mut h.light, neutral.light),
+        (
+            "Highlight",
+            "highlight",
+            &mut h.highlight,
+            neutral.highlight,
+        ),
+        ("Specular", "specular", &mut h.specular, neutral.specular),
+        ("Global", "global", &mut h.global, neutral.global),
+    ];
+    for (i, (label, name, z, home)) in list.into_iter().enumerate() {
+        let cell = r.column(i, 7, 8.0);
+        if zone(ui, cell, label, &format!("hdr.{name}"), z, &home) {
+            *z = home;
+        }
+    }
+}
+
+/// Zones the user has added, beside a column to add another.
+fn extra_zones(ui: &mut Ui, r: Rect, zones: &mut Vec<ExtraZone>) {
+    let room = 7;
+    let mut gone = None;
+    let count = zones.len().max(room - 1) + (zones.len() < MAX_EXTRA_ZONES) as usize;
+    for (i, e) in zones.iter_mut().enumerate() {
+        let mut cell = r.column(i, count, 8.0);
+        let row = cell.take_top(22.0);
+        if ui.button(
+            row.column(0, 2, 4.0),
+            if e.above { "Above" } else { "Below" },
+        ) {
+            e.above ^= true;
+        }
+        if ui.button(row.column(1, 2, 4.0), "Del") {
+            gone = Some(i);
+        }
+        let home = HdrZone::at(0.0, 0.2);
+        let path = format!("hdr.extra.{i}.zone");
+        let label = format!("Zone {}", i + 1);
+        let label = if e.name.is_empty() { &label } else { &e.name };
+        if zone(ui, cell, label, &path, &mut e.zone, &home) {
+            e.zone = HdrZone {
+                range: e.zone.range,
+                ..home
+            };
+        }
+    }
+    if let Some(i) = gone {
+        zones.remove(i);
+    }
+    if zones.len() < MAX_EXTRA_ZONES {
+        let mut cell = r.column(zones.len(), count, 8.0);
+        if ui.button(cell.take_top(24.0), "Add zone") {
+            zones.push(ExtraZone {
+                name: String::new(),
+                above: true,
+                zone: HdrZone::at(0.0, 0.2),
+            });
+        }
+    }
+}
+
+/// The controls of one zone; true when its name was double-clicked.
+fn zone(
+    ui: &mut Ui,
+    mut cell: Rect,
+    label: &str,
+    path: &str,
+    z: &mut HdrZone,
+    home: &HdrZone,
+) -> bool {
+    let reset = heading(ui, cell.take_top(20.0), label, path);
+    let stops = number(-6.0, 6.0, 0.0).speed(0.01);
+    if path != "hdr.global" {
+        ui.field(
+            cell.take_bottom(23.0),
+            "Fall",
+            &format!("{path}.falloff"),
+            &mut z.falloff,
+            &number(0.0, 1.0, home.falloff).speed(0.002),
+        );
+        ui.field(
+            cell.take_bottom(23.0),
+            "Range",
+            &format!("{path}.range"),
+            &mut z.range,
+            &number(-8.0, 8.0, home.range).speed(0.02),
+        );
+    } else {
+        cell.take_bottom(46.0);
+    }
+    ui.field(
+        cell.take_bottom(23.0),
+        "Sat",
+        &format!("{path}.saturation"),
+        &mut z.saturation,
+        &number(0.0, 2.0, 1.0).speed(0.003),
+    );
+    ui.field(
+        cell.take_bottom(23.0),
+        "Exp",
+        &format!("{path}.exposure"),
+        &mut z.exposure,
+        &stops,
+    );
+    ui.jog(
+        cell.take_bottom(16.0),
+        &format!("{path}.exposure"),
+        &mut z.exposure,
+        &stops,
+    );
+    cell.take_bottom(5.0);
+    // The puck edits the balance vector directly.
+    let e = cell.w.min(cell.h);
+    let c = cell.center();
+    let disc = rect(c[0] - e * 0.5, c[1] - e * 0.5, e, e);
+    ui.d.wheel(disc, 4.0, 1.0);
+    let res = ui.interact(id(("hdr", path)), disc);
+    let (inner, most) = (e * 0.42, HdrZone::MOST_BALANCE);
+    if res.double {
+        (z.x, z.y) = (0.0, 0.0);
+    } else if res.held {
+        let k = if ui.i.mods.shift { 0.1 } else { 0.5 } * most / inner;
+        (z.x, z.y) = (z.x + res.drag[0] * k, z.y - res.drag[1] * k);
+        let over = (z.x.hypot(z.y) / most).max(1.0);
+        (z.x, z.y) = (z.x / over, z.y / over);
+    }
+    let at = [c[0] + z.x / most * inner, c[1] - z.y / most * inner];
+    ui.d.disc(at, 5.0, [0.0, 0.0, 0.0, 0.8]);
+    ui.d.disc(at, 3.6, BRIGHT);
+    reset
+}
+
+fn mixer(ui: &mut Ui, r: Rect, m: &mut RgbMixer) {
+    let mut r = r;
+    let row = r.take_top(26.0);
+    ui.check(
+        rect(row.x, row.y, 130.0, row.h),
+        "Monochrome",
+        &mut m.monochrome,
+    );
+    ui.check(
+        rect(row.x + 150.0, row.y, 170.0, row.h),
+        "Preserve luminance",
+        &mut m.preserve_luminance,
+    );
+    if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
+        *m = RgbMixer::default();
+    }
+    let swaps = rect(row.x + 330.0, row.y, row.w - 440.0, 24.0);
+    if ui.button(swaps.column(0, 3, 6.0), "Swap R G") {
+        std::mem::swap(&mut m.red, &mut m.green);
+    }
+    if ui.button(swaps.column(1, 3, 6.0), "Swap G B") {
+        std::mem::swap(&mut m.green, &mut m.blue);
+    }
+    if ui.button(swaps.column(2, 3, 6.0), "Swap R B") {
+        std::mem::swap(&mut m.red, &mut m.blue);
+    }
+    r.take_top(8.0);
+    let outputs = [
+        ("Red output", "red", &mut m.red, RED),
+        ("Green output", "green", &mut m.green, GREEN),
+        ("Blue output", "blue", &mut m.blue, BLUE),
+    ];
+    for (i, (label, name, row, color)) in outputs.into_iter().enumerate() {
+        let mut cell = r.column(i, 3, 24.0);
+        ui.d.text(cell.take_top(24.0), label, NORMAL, color, Align::Left);
+        for (j, from) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            let neutral = if i == j { 1.0 } else { 0.0 };
+            ui.slider(
+                cell.take_top(30.0),
+                from,
+                &format!("mixer.{name}.{j}"),
+                &mut row[j],
+                &number(-2.0, 2.0, neutral),
+            );
+        }
+    }
+}
+
+fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
+    let mut r = r;
+    let row = r.take_top(26.0);
+    fields(
+        ui,
+        rect(row.x, row.y, row.w * 0.6, row.h),
+        "slice",
+        [
+            (
+                "Saturation",
+                "saturation",
+                &mut c.saturation,
+                number(0.0, 2.0, 1.0).speed(0.003),
+            ),
+            ("Density", "density", &mut c.density, SIGNED),
+        ],
+    );
+    if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
+        *c = ColorSlice::default();
+    }
+    r.take_top(8.0);
+    let vectors = [
+        ("Red", "red", &mut c.red),
+        ("Skin", "skin", &mut c.skin),
+        ("Yellow", "yellow", &mut c.yellow),
+        ("Green", "green", &mut c.green),
+        ("Cyan", "cyan", &mut c.cyan),
+        ("Blue", "blue", &mut c.blue),
+        ("Magenta", "magenta", &mut c.magenta),
+    ];
+    for (i, (label, name, v)) in vectors.into_iter().enumerate() {
+        let mut cell = r.column(i, 7, 8.0);
+        if heading(ui, cell.take_top(20.0), label, name) {
+            *v = Default::default();
+        }
+        let hue = crispen::core::grade::SLICE_CENTERS[i] + v.center / 360.0;
+        ui.d.saturation_ramp(cell.take_top(16.0), 3.0, hue);
+        cell.take_top(6.0);
+        let angle = |max: f32| number(-max, max, 0.0).decimals(1).speed(0.1);
+        ui.field(
+            cell.take_top(26.0),
+            "Hue",
+            &format!("slice.{name}.hue"),
+            &mut v.hue,
+            &angle(60.0),
+        );
+        ui.field(
+            cell.take_top(26.0),
+            "Sat",
+            &format!("slice.{name}.saturation"),
+            &mut v.saturation,
+            &number(0.0, 2.0, 1.0).speed(0.003),
+        );
+        ui.field(
+            cell.take_top(26.0),
+            "Dens",
+            &format!("slice.{name}.density"),
+            &mut v.density,
+            &SIGNED,
+        );
+        ui.field(
+            cell.take_top(26.0),
+            "Ctr",
+            &format!("slice.{name}.center"),
+            &mut v.center,
+            &angle(30.0),
+        );
+    }
+}
+
+fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut area = r;
+    let mut left = area.take_left(r.w * 0.5 - 10.0);
+    area.take_left(20.0);
+    let mut right = area;
+    if heading(ui, left.take_top(22.0), "Noise reduction", "nr") {
+        c.noise_reduction = NoiseReduction::default();
+    }
+    let n = &mut c.noise_reduction;
+    ui.slider(
+        left.take_top(28.0),
+        "Luma",
+        "noise_reduction.luma",
+        &mut n.luma,
+        &number(0.0, 1.0, 0.0),
+    );
+    ui.slider(
+        left.take_top(28.0),
+        "Chroma",
+        "noise_reduction.chroma",
+        &mut n.chroma,
+        &number(0.0, 1.0, 0.0),
+    );
+    let mut frames = n.temporal_frames as f32;
+    ui.slider(
+        left.take_top(28.0),
+        "Frames",
+        "nr frames",
+        &mut frames,
+        &number(0.0, 5.0, 0.0).decimals(0),
+    );
+    n.temporal_frames = frames.round() as u32;
+    if n.temporal_frames > 0 {
+        ui.slider(
+            left.take_top(28.0),
+            "Over time, luma",
+            "noise_reduction.temporal_luma",
+            &mut n.temporal_luma,
+            &number(0.0, 1.0, 0.5),
+        );
+        ui.slider(
+            left.take_top(28.0),
+            "Over time, chroma",
+            "noise_reduction.temporal_chroma",
+            &mut n.temporal_chroma,
+            &number(0.0, 1.0, 0.5),
+        );
+        let row = left.take_top(24.0);
+        ui.check(row, "Follow motion", &mut n.temporal_motion);
+    }
+    let mut radius = n.radius as f32;
+    ui.slider(
+        left.take_top(28.0),
+        "Reach",
+        "nr radius",
+        &mut radius,
+        &number(1.0, 5.0, 3.0).decimals(0),
+    );
+    n.radius = radius.round() as u32;
+    ui.slider(
+        left.take_top(28.0),
+        "Blend",
+        "noise_reduction.blend",
+        &mut n.blend,
+        &number(0.0, 1.0, 1.0),
+    );
+    ui.slider(
+        left.take_top(28.0),
+        "Remove dirt",
+        "repair.dirt",
+        &mut c.repair.dirt,
+        &number(0.0, 1.0, 0.0),
+    );
+    if heading(ui, right.take_top(22.0), "Blur and sharpen", "blur") {
+        c.blur = BlurSharpen::default();
+    }
+    let b = &mut c.blur;
+    let size = number(0.0, 0.1, 0.0).decimals(3).speed(0.0001);
+    let mut all = b.blur[0];
+    if ui.slider(right.take_top(28.0), "Blur", "blur all", &mut all, &size) {
+        b.blur = [all; 3];
+    }
+    let row = right.take_top(28.0);
+    for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        ui.field(
+            row.column(i, 3, 8.0),
+            name,
+            &format!("blur.blur.{i}"),
+            &mut b.blur[i],
+            &size,
+        );
+    }
+    ui.slider(
+        right.take_top(28.0),
+        "Sharpen",
+        "blur.sharpen",
+        &mut b.sharpen,
+        &number(0.0, 2.0, 0.0),
+    );
+    ui.slider(
+        right.take_top(28.0),
+        "Radius",
+        "blur.sharpen_radius",
+        &mut b.sharpen_radius,
+        &number(0.0003, 0.01, 0.0015).decimals(4),
+    );
+    ui.slider(
+        right.take_top(28.0),
+        "Coring",
+        "blur.coring",
+        &mut b.coring,
+        &number(0.0, 0.1, 0.0).decimals(3),
+    );
+    right.take_top(8.0);
+    if heading(ui, right.take_top(22.0), "Motion blur", "motion blur") {
+        c.motion_blur = MotionBlur::default();
+    }
+    ui.slider(
+        right.take_top(28.0),
+        "Shutter",
+        "motion_blur.shutter",
+        &mut c.motion_blur.shutter,
+        &number(0.0, 2.0, 0.0),
+    );
+}

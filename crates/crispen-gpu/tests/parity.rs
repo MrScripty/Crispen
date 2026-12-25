@@ -1,0 +1,965 @@
+//! The shaders must agree with the CPU reference for every tool.
+//!
+//! Set `CRISPEN_REQUIRE_GPU=1` to fail instead of skipping when no GPU exists.
+
+use crispen_core::color::{Aces1Peak, Aces2Limit, ColorSpace, Gamut, Transfer};
+use crispen_core::engine::cpu;
+use crispen_core::engine::plan::{NoEffects, plan};
+use crispen_core::grade::*;
+use crispen_core::*;
+use crispen_gpu::{Context, Frame, Pixels, Renderer};
+
+fn renderer() -> Option<Renderer> {
+    match Context::headless() {
+        Ok(c) => Some(Renderer::new(&c)),
+        Err(e) if std::env::var_os("CRISPEN_REQUIRE_GPU").is_some() => panic!("{e}"),
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            None
+        }
+    }
+}
+
+/// Saturated ramps, fine texture and hard edges, in display code values.
+fn picture() -> Image {
+    Image::from_fn(200, 120, |x, y| {
+        let (u, v) = (x as f32 / 199.0, y as f32 / 119.0);
+        let t = 0.06 * ((x / 3 + y / 3) % 2) as f32;
+        if y < 20 {
+            return [u, u, u, 1.0];
+        }
+        [
+            (u + t).min(1.0),
+            (v * 0.9 + t).min(1.0),
+            (1.0 - u * v).powi(2),
+            0.25 + 0.75 * v,
+        ]
+    })
+}
+
+/// A soft disc that moves with the frame.
+struct Disc;
+
+impl MaskSource for Disc {
+    fn mask(&self, id: &str, frame: u32) -> Option<Mask> {
+        let n = mask::MASK_SIZE;
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let at = |v: usize| v as f32 / n as f32 - 0.5;
+                let (x, y) = (at(i % n) - frame as f32 * 0.02, at(i / n));
+                (0.3 - x.hypot(y)) * 40.0 + 0.5
+            })
+            .collect();
+        (id == "disc").then(|| Mask::new(&values))
+    }
+
+    /// A ball in front of a wall that recedes to the right.
+    fn depth(&self, frame: u32) -> Option<Depth> {
+        let n = mask::MASK_SIZE;
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let at = |v: usize| v as f32 / n as f32 - 0.5;
+                let (x, y) = (at(i % n), at(i / n));
+                let ball = 0.09 - x * x - y * y;
+                let wall = 0.3 - 0.4 * x;
+                if ball > 0.0 { 0.5 + ball.sqrt() } else { wall }
+            })
+            .collect();
+        (frame < 100).then(|| Depth::new(&values))
+    }
+}
+
+struct Case {
+    name: String,
+    graph: NodeGraph,
+    source: ColorSpace,
+    output: OutputTransform,
+    size: Option<[u32; 2]>,
+    lens: Lens,
+    sizing: Sizing,
+    stabilizer: Option<Stabilizer>,
+    blanking: Option<f32>,
+    view: View,
+    /// Largest allowed difference in display code values.
+    tolerance: f32,
+}
+
+impl Case {
+    fn new(name: impl Into<String>, edit: impl FnOnce(&mut Corrector)) -> Self {
+        let mut graph = NodeGraph::default();
+        edit(graph.corrector_mut(1).unwrap());
+        Self {
+            name: name.into(),
+            graph,
+            source: ColorSpace::SRGB,
+            output: OutputTransform::default(),
+            size: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            view: View::Final,
+            tolerance: 2e-4,
+        }
+    }
+}
+
+fn luts() -> LutLibrary {
+    let mut l = LutLibrary::default();
+    l.insert(
+        "cube",
+        Lut::from_fn_3d("cube", 17, |c| [c[0] * c[0], c[1] * 0.8, c[2].sqrt()]),
+    );
+    let shaper = "LUT_1D_SIZE 3\n0 0 0\n0.7 0.5 0.4\n1 1 1\n";
+    l.insert("shaper", Lut::parse_cube(shaper).unwrap());
+    l
+}
+
+fn compare(r: &mut Renderer, c: &Case, luts: &LutLibrary) -> Option<String> {
+    let src = picture();
+    let size = [src.width, src.height];
+    let matte = Image::from_fn(50, 41, |x, y| {
+        [x as f32 / 49.0, y as f32 / 40.0, 0.4, (x + y) as f32 / 89.0]
+    });
+    let info = MatteInfo {
+        size: [matte.width, matte.height],
+        frames: 1,
+    };
+    let rq = RenderRequest {
+        graphs: &[&c.graph],
+        luts,
+        source_size: size,
+        output_size: c.size.unwrap_or(size),
+        source_space: c.source,
+        timeline: ColorSpace::DAVINCI,
+        output: &c.output,
+        output_lut: None,
+        lens: c.lens,
+        sizing: c.sizing,
+        stabilizer: c.stabilizer.as_ref(),
+        blanking: c.blanking,
+        mattes: &[(
+            MatteFile {
+                path: "matte.png".into(),
+                ..MatteFile::default()
+            },
+            info,
+        )]
+        .into(),
+        masks: &Disc,
+        frame: 3,
+        view: c.view,
+        frames: 1,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    let images: Vec<&Image> = p
+        .sources
+        .iter()
+        .map(|s| if s.matte.is_some() { &matte } else { &src })
+        .collect();
+    let want = cpu::render_with(&p, &images, &mut NoEffects).unwrap();
+    let sources: Vec<_> = images
+        .iter()
+        .map(|i| r.upload(i.width, i.height, Pixels::F32(&i.pixels)).unwrap())
+        .collect();
+    let sources: Vec<_> = sources.iter().collect();
+    let frame: Frame = r.render_with(&p, &sources, &mut NoEffects).unwrap();
+    let got = r.read(&frame).unwrap();
+    let mut worst = (0.0, 0, 0, 0);
+    for (i, (a, b)) in want.pixels.iter().zip(&got.pixels).enumerate() {
+        for ch in 0..4 {
+            // Written so that a NaN on either side counts as a failure.
+            // Pure power curves are infinitely steep at zero, where the last bit
+            // of a linear value moves the code value visibly in this metric.
+            let d = if a[ch].max(b[ch]) < 0.003 {
+                0.0
+            } else {
+                (a[ch] - b[ch]).abs()
+            };
+            if d.is_nan() || d > worst.0 {
+                worst = (
+                    if d.is_nan() { f32::INFINITY } else { d },
+                    i as u32 % want.width,
+                    i as u32 / want.width,
+                    ch,
+                );
+            }
+        }
+    }
+    let (d, x, y, ch) = worst;
+    (d > c.tolerance).then(|| {
+        format!(
+            "{}: {d} at {x},{y} channel {ch}: cpu {:?} gpu {:?}",
+            c.name,
+            want.at(x, y),
+            got.at(x, y)
+        )
+    })
+}
+
+#[test]
+fn every_tool_matches_the_reference() {
+    let Some(mut r) = renderer() else { return };
+    let curve = |a: f32, b: f32| Curve::new([[0.0, 0.0], [a, b], [1.0, 1.0]]);
+    let mut cases = vec![
+        Case::new("neutral", |_| {}),
+        Case::new("wheels", |c| {
+            let p = &mut c.primaries;
+            (p.lift.master, p.lift.r, p.gamma.g, p.gain.b, p.offset.r) =
+                (0.05, 0.03, 1.2, 0.8, 0.02);
+        }),
+        Case::new("y wheels", |c| {
+            (c.primaries.gain.y, c.primaries.gamma.y) = (1.1, 0.9)
+        }),
+        Case::new("balance", |c| {
+            (c.primaries.temperature, c.primaries.tint) = (900.0, -12.0)
+        }),
+        Case::new("contrast", |c| {
+            (c.primaries.contrast, c.primaries.pivot) = (1.4, 0.4)
+        }),
+        Case::new("linear contrast", |c| {
+            (c.primaries.contrast, c.primaries.contrast_s_curve) = (1.4, false)
+        }),
+        Case::new("tone", |c| {
+            (c.primaries.shadows, c.primaries.highlights) = (0.6, -0.7)
+        }),
+        Case::new("color", |c| {
+            (
+                c.primaries.saturation,
+                c.primaries.color_boost,
+                c.primaries.hue,
+            ) = (1.2, 0.4, 15.0)
+        }),
+        Case::new("log wheels", |c| {
+            (c.log_wheels.shadow.b, c.log_wheels.highlight.r) = (0.05, 0.04)
+        }),
+        Case::new("hdr", |c| {
+            c.hdr.dark.exposure = 0.7;
+            c.hdr.highlight.exposure = -1.0;
+            (c.hdr.light.x, c.hdr.light.saturation) = (0.3, 1.4);
+        }),
+        Case::new("mixer", |c| c.mixer.red = [0.7, 0.3, 0.0]),
+        Case::new("curves", |c| {
+            c.curves.master = curve(0.4, 0.5);
+            c.curves.y = curve(0.5, 0.45);
+            c.curves.b = curve(0.3, 0.35);
+        }),
+        Case::new("soft clip", |c| {
+            c.curves.soft_clip = Some(SoftClip {
+                low: 0.1,
+                high: 0.5,
+                low_soft: 0.1,
+                high_soft: 0.2,
+            })
+        }),
+        Case::new("hue curves", |c| {
+            c.hue_curves.hue_vs_hue = Curve::new([[0.1, 0.04], [0.6, -0.03]]);
+            c.hue_curves.hue_vs_sat = Curve::new([[0.2, 1.4], [0.7, 0.6]]);
+            c.hue_curves.hue_vs_lum = Curve::new([[0.2, 1.2], [0.7, 0.8]]);
+            c.hue_curves.lum_vs_sat = Curve::new([[0.0, 0.3], [1.0, 1.4]]);
+            c.hue_curves.sat_vs_sat = Curve::new([[0.0, 1.2], [1.0, 0.8]]);
+            c.hue_curves.sat_vs_lum = Curve::new([[0.0, 1.0], [1.0, 0.8]]);
+        }),
+        Case::new("slice", |c| {
+            (
+                c.slice.red.hue,
+                c.slice.green.density,
+                c.slice.blue.saturation,
+            ) = (12.0, 0.4, 1.3)
+        }),
+        Case::new("warper", |c| {
+            c.warper.points.push(WarpPoint {
+                hue: 11,
+                sat: 3,
+                dx: 0.1,
+                dy: -0.05,
+                lum: 0.2,
+            })
+        }),
+        Case::new("windows", |c| {
+            c.primaries.gain.master = 1.3;
+            c.windows = vec![
+                Window {
+                    shape: WindowShape::Circle { softness: 0.1 },
+                    rotation: 20.0,
+                    ..Default::default()
+                },
+                Window {
+                    shape: WindowShape::Linear {
+                        softness: [0.02, 0.05, 0.0, 0.1],
+                    },
+                    mode: WindowMode::Subtract,
+                    ..Default::default()
+                },
+                Window {
+                    shape: WindowShape::Polygon {
+                        points: vec![[-1.0, -1.0], [1.0, -0.6], [0.3, 0.2], [0.9, 1.0]],
+                        softness: 0.03,
+                    },
+                    size: [0.4, 0.4],
+                    ..Default::default()
+                },
+                Window {
+                    shape: WindowShape::Gradient { softness: 0.4 },
+                    mode: WindowMode::Intersect,
+                    ..Default::default()
+                },
+            ];
+        }),
+        Case::new("qualifier cleanup", |c| {
+            c.qualifier.enabled = true;
+            (c.qualifier.hue_center, c.qualifier.hue_width) = (0.1, 0.2);
+            c.qualifier.saturation.low = 0.1;
+            c.qualifier.finesse.blur = 0.01;
+            c.qualifier.finesse.shrink_grow = 0.02;
+            c.qualifier.finesse.black_clip = 0.1;
+            c.primaries.saturation = 0.2;
+        }),
+        Case::new("3d qualifier", |c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::ThreeD;
+            c.qualifier.samples = vec![[0.4, 0.2, 0.1], [0.5, 0.3, 0.0]];
+            c.primaries.saturation = 0.2;
+        }),
+        Case::new("blur", |c| c.blur.blur = [0.03, 0.01, 0.1]),
+        Case::new("sharpen", |c| {
+            (c.blur.sharpen, c.blur.sharpen_radius) = (0.8, 0.01)
+        }),
+        Case::new("noise reduction", |c| {
+            (c.noise_reduction.luma, c.noise_reduction.chroma) = (0.5, 0.6)
+        }),
+        Case::new("detail", |c| c.primaries.midtone_detail = 0.6),
+        Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
+        Case::new("despill", |c| c.despill.amount = 0.9),
+        Case::new("glow", |c| (c.glow.amount, c.glow.threshold) = (0.6, 0.0)),
+        Case::new("grain", |c| (c.grain.amount, c.grain.size) = (0.1, 0.01)),
+        Case::new("cube", |c| {
+            c.lut = Some(LutRef {
+                name: "cube".into(),
+                intensity: 0.7,
+            })
+        }),
+        Case::new("shaper", |c| {
+            c.lut = Some(LutRef {
+                name: "shaper".into(),
+                intensity: 1.0,
+            })
+        }),
+        Case::new("node space", |c| {
+            c.color_space = Some(ColorSpace::ACESCG);
+            c.primaries.gain.r = 1.2;
+        }),
+    ];
+    // Hard-edged keys can flip on the last bit, so matte cases get more room.
+    for c in cases.iter_mut().filter(|c| c.name.contains("qualifier")) {
+        c.tolerance = 2e-3;
+    }
+
+    let mut mixers = Case::new("mixers", |c| c.primaries.offset.r = 0.05);
+    let g = &mut mixers.graph;
+    let b = g.add_parallel(1).unwrap();
+    g.corrector_mut(b).unwrap().primaries.offset.b = 0.05;
+    let after = g.append(Corrector::default());
+    let top = g.add_layer(after).unwrap();
+    g.corrector_mut(top).unwrap().key.gain = 0.5;
+    g.corrector_mut(top).unwrap().primaries.gain.master = 1.2;
+    let window = Window {
+        shape: WindowShape::Circle { softness: 0.1 },
+        ..Default::default()
+    };
+    g.corrector_mut(after).unwrap().windows.push(window);
+    g.add_outside(after).unwrap();
+    cases.push(mixers);
+
+    let mut sized = Case::new("sizing", |_| {});
+    sized.sizing = Sizing {
+        pan: 0.05,
+        tilt: -0.1,
+        zoom: 1.3,
+        rotation: 12.0,
+        flip_x: true,
+        flip_y: false,
+    };
+    sized.tolerance = 2e-3;
+    let object = |c: &mut Corrector| {
+        c.primaries.gain.master = 1.4;
+        c.object.mask = "disc".into();
+    };
+    let mut plain = Case::new("object", object);
+    plain.tolerance = 2e-3;
+    cases.push(plain);
+    let mut cut = Case::new("object cleanup", |c| {
+        object(c);
+        (c.object.invert, c.object.blur, c.object.shrink_grow) = (true, 0.01, 0.02);
+        c.blur.sharpen = 0.3;
+        c.windows.push(Window::default());
+    });
+    cut.sizing = sized.sizing;
+    cut.tolerance = 2e-3;
+    cut.size = Some([150, 90]);
+    cases.push(cut);
+    cases.push(Case::new("object without an outline", |c| {
+        object(c);
+        c.object.mask = "gone".into();
+        c.object.invert = true;
+    }));
+    cases.push(sized);
+    let mut steady = Case::new("stabilizer", object);
+    let pose = |i: i32| Pose {
+        dx: 0.02 * (i % 3) as f32,
+        dy: -0.03 * (i % 2) as f32,
+        zoom: 0.01 * i as f32,
+        rotation: 2.0 * (i % 2) as f32,
+    };
+    steady.stabilizer = Some(Stabilizer {
+        path: (0..8).map(pose).collect(),
+        ..Stabilizer::default()
+    });
+    steady.tolerance = 2e-3;
+    cases.push(steady);
+    let mut clear = Case::new("transparent", |c| {
+        c.primaries.gain.master = 1.1;
+        c.windows.push(Window::default());
+    });
+    clear.graph.connect_alpha(Some(1)).unwrap();
+    clear.tolerance = 2e-3;
+    cases.push(clear);
+    let mut bars = Case::new("blanking", |_| {});
+    bars.blanking = Some(2.39);
+    cases.push(bars);
+    for (i, channel) in [MatteChannel::Luma, MatteChannel::Green, MatteChannel::Alpha]
+        .into_iter()
+        .enumerate()
+    {
+        let mut c = Case::new(format!("matte {channel:?}"), |c| {
+            c.primaries.offset.master = 0.1;
+            (c.matte.path, c.matte.channel) = ("matte.png".into(), channel);
+            c.matte.invert = i == 1;
+            if i == 2 {
+                object(c);
+            }
+        });
+        c.sizing.zoom = [1.0, 1.3, 1.3][i];
+        c.tolerance = 2e-3;
+        cases.push(c);
+    }
+    for i in 0..2 {
+        let mut c = Case::new(format!("depth {i}"), |c| {
+            c.primaries.offset.master = 0.1;
+            c.depth.enabled = true;
+            (c.depth.high, c.depth.invert) = ([1.0, 0.6][i], i == 1);
+            c.depth.shrink_grow = 0.01;
+        });
+        c.sizing.zoom = [1.0, 1.3][i];
+        c.tolerance = 2e-3;
+        cases.push(c);
+        let mut c = Case::new(format!("relight {i}"), |c| {
+            c.relight.enabled = true;
+            c.relight.kind = [LightKind::Sun, LightKind::Lamp][i];
+            (c.relight.shine, c.relight.color) = (i as f32, [1.4, 1.0, 0.6]);
+            c.relight.smoothness = [0.0, 0.05][i];
+        });
+        c.sizing.zoom = [1.3, 1.0][i];
+        c.tolerance = 2e-3;
+        cases.push(c);
+    }
+    for offset in [0.4, -0.4] {
+        cases.push(Case::new(format!("black offset {offset}"), |c| {
+            c.hdr.black_offset = offset;
+            (c.hdr.contrast, c.hdr.pivot) = (1.0 + offset, -0.5);
+            (c.hdr.shadow.exposure, c.hdr.dark.exposure) = (2.5, 2.0);
+        }));
+    }
+    for bend in [0.7, -0.7] {
+        let mut c = Case::new(format!("lens {bend}"), |c| {
+            c.primaries.offset.master = 0.1;
+            c.matte.path = "matte.png".into();
+        });
+        c.lens = Lens {
+            distortion: bend,
+            red_fringe: 0.8,
+            blue_fringe: -0.6,
+            vignette: 0.4,
+        };
+        c.tolerance = 2e-3;
+        cases.push(c);
+    }
+    for (i, blend) in BlendMode::ALL.into_iter().enumerate() {
+        cases.push(Case::new(format!("node blend {blend:?}"), |c| {
+            c.primaries.gain.master = 1.2;
+            c.blend = blend;
+            c.key.gain = 0.7;
+            c.channels = [i % 3 != 0, true, i % 2 == 0];
+            // Also where the node takes several passes.
+            c.blur.blur = [if i % 4 == 0 { 0.01 } else { 0.0 }; 3];
+        }));
+    }
+    cases.push(Case::new("mirrored curves", |c| {
+        c.curves.mirror = [0.4, -1.0, 0.0, 0.5];
+        c.curves.r.points = vec![[0.0, 0.0], [0.4, 0.6], [1.0, 1.0]];
+    }));
+    cases.push(Case::new("chroma and luma warp", |c| {
+        for (i, w) in c.warper.chroma_luma.iter_mut().enumerate() {
+            w.points = vec![
+                AxisPoint {
+                    chroma: 6,
+                    luma: 3,
+                    dx: 0.2,
+                    dy: 0.1,
+                },
+                AxisPoint {
+                    chroma: 2 + i as u32,
+                    luma: 4,
+                    dx: -0.1,
+                    dy: -0.1,
+                },
+            ];
+        }
+    }));
+    cases.push(Case::new("extra HDR zones", |c| {
+        let zone = HdrZone {
+            exposure: 0.8,
+            x: 0.3,
+            saturation: 0.6,
+            ..HdrZone::at(0.5, 0.3)
+        };
+        c.hdr.extra = [false, true]
+            .map(|above| ExtraZone {
+                name: String::new(),
+                above,
+                zone,
+            })
+            .to_vec();
+    }));
+    let mut patch = Case::new("node sizing", |c| {
+        (c.sizing.pan, c.sizing.zoom, c.sizing.flip_x) = (0.2, 1.2, true);
+        c.primaries.gain.master = 1.1;
+        c.windows.push(Window::default());
+    });
+    patch.tolerance = 2e-3;
+    cases.push(patch);
+    let mut proxy = Case::new("proxy", |c| c.primaries.gain.master = 1.1);
+    proxy.size = Some([77, 46]);
+    cases.push(proxy);
+    let mut highlight = Case::new("highlight", |c| {
+        c.windows.push(Window {
+            shape: WindowShape::Circle { softness: 0.1 },
+            ..Default::default()
+        })
+    });
+    highlight.view = View::Highlight { graph: 0, node: 1 };
+    cases.push(highlight);
+
+    let l = luts();
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|c| compare(&mut r, c, &l))
+        .collect();
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+#[test]
+fn every_encoding_and_rendering_matches_the_reference() {
+    let Some(mut r) = renderer() else { return };
+    let mut cases = Vec::new();
+    for &transfer in Transfer::ALL {
+        let space = ColorSpace {
+            gamut: Gamut::Rec709,
+            transfer,
+        };
+        let mut from = Case::new(format!("from {transfer:?}"), |_| {});
+        from.source = space;
+        // PQ keeps fewer significant bits of near-black in 32-bit floats.
+        if transfer == Transfer::Pq {
+            from.tolerance = 1e-3;
+        }
+        cases.push(from);
+        let mut to = Case::new(format!("to {transfer:?}"), |_| {});
+        to.output.space = space;
+        // Scene-linear encodings are unbounded, so allow for their scale.
+        to.tolerance = if transfer.is_scene_referred() {
+            1e-3
+        } else {
+            3e-4
+        };
+        cases.push(to);
+    }
+    for peak in [
+        Aces1Peak::SdrVideo,
+        Aces1Peak::SdrCinema,
+        Aces1Peak::Nits1000,
+        Aces1Peak::Nits2000,
+        Aces1Peak::Nits4000,
+    ] {
+        let mut c = Case::new(format!("{peak:?}"), |_| {});
+        c.source = ColorSpace::ACESCG;
+        c.output.tone_map = ToneMap::Aces1 { peak };
+        if !matches!(peak, Aces1Peak::SdrVideo | Aces1Peak::SdrCinema) {
+            c.output.space = "rec2100-pq".parse().unwrap();
+        }
+        c.tolerance = 5e-4;
+        cases.push(c);
+    }
+    for (space, limit) in [
+        ("srgb", Aces2Limit::Output),
+        ("p3-d65", Aces2Limit::Rec709),
+        ("rec2100-pq", Aces2Limit::Output),
+        ("rec2100-pq", Aces2Limit::P3D65),
+    ] {
+        let mut c = Case::new(format!("ACES 2 {space} {limit:?}"), |_| {});
+        c.source = ColorSpace::ACESCG;
+        c.output.space = space.parse().unwrap();
+        c.output.tone_map = ToneMap::Aces2 { limit };
+        c.tolerance = 1e-3;
+        cases.push(c);
+    }
+    let l = luts();
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|c| compare(&mut r, c, &l))
+        .collect();
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+#[test]
+fn scopes_and_quantized_readback_match_the_reference() {
+    let Some(mut r) = renderer() else { return };
+    let src = picture();
+    let bytes: Vec<[u8; 4]> = src
+        .pixels
+        .iter()
+        .map(|p| p.map(|v| (v * 255.0).round() as u8))
+        .collect();
+    let l = luts();
+    let g = NodeGraph::default();
+    let size = [src.width, src.height];
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &l,
+        source_size: size,
+        output_size: size,
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        view: View::Final,
+        frames: 1,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    let source = r.upload(src.width, src.height, Pixels::U8(&bytes)).unwrap();
+    let frame = r.render(&p, &source).unwrap();
+    // An ungraded 8-bit picture comes back bit for bit.
+    assert_eq!(r.read_rgba8(&frame).unwrap(), bytes.as_flattened());
+    let words: Vec<u16> = bytes.iter().flatten().map(|&v| v as u16 * 257).collect();
+    let deep = r.read_rgba16(&frame).unwrap();
+    assert!(deep.iter().zip(&words).all(|(a, b)| a.abs_diff(*b) <= 12));
+
+    let image = r.read(&frame).unwrap();
+    let want = scopes::measure(&image, ColorSpace::SRGB);
+    let got = r.read_scopes(&r.measure(&frame, ColorSpace::SRGB)).unwrap();
+    // A value on a bin edge may round either way.
+    let moved = |a: &[u32], b: &[u32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(*b) as u64)
+            .sum::<u64>()
+    };
+    let n = src.pixels.len() as u64;
+    assert_eq!(got.cie.iter().sum::<u32>(), want.cie.iter().sum::<u32>());
+    assert!(moved(got.histogram.as_flattened(), want.histogram.as_flattened()) < n / 50);
+    assert!(moved(got.waveform.as_flattened(), want.waveform.as_flattened()) < n / 50);
+    assert!(moved(&got.vectorscope, &want.vectorscope) < n / 50);
+    assert!(moved(&got.cie, &want.cie) < n / 50);
+}
+
+#[test]
+fn video_planes_convert_like_the_cpu() {
+    use crispen_core::yuv::YuvFormat;
+    let Some(mut gpu) = renderer() else { return };
+    for format in [
+        "yuv420p",
+        "yuvj420p",
+        "yuv422p10le",
+        "yuv420p10le",
+        "yuv444p12le",
+    ] {
+        for location in ["left", "center", "topleft"] {
+            let f = YuvFormat::parse(format, "tv", location, [0.2126, 0.0722]).unwrap();
+            // Odd sizes leave a half-covered chroma sample at each end.
+            let (w, h) = (61u32, 37u32);
+            let n = f.bytes(w as usize, h as usize);
+            let noise = |i: usize| (i as u32).wrapping_mul(2_654_435_761) >> 13;
+            let data: Vec<u8> = if f.depth > 8 {
+                let top = (1u32 << f.depth) - 1;
+                (0..n / 2)
+                    .flat_map(|i| ((noise(i) & top) as u16).to_le_bytes())
+                    .collect()
+            } else {
+                (0..n).map(|i| noise(i) as u8).collect()
+            };
+            let converted = f.to_image(&data, w, h);
+            let rq = RenderRequest {
+                graphs: &[&NodeGraph::default()],
+                luts: &LutLibrary::default(),
+                source_size: [w, h],
+                output_size: [w, h],
+                source_space: ColorSpace::SRGB,
+                timeline: ColorSpace::DAVINCI,
+                output: &OutputTransform::default(),
+                output_lut: None,
+                lens: Lens::default(),
+                sizing: Sizing::default(),
+                stabilizer: None,
+                blanking: None,
+                mattes: &Default::default(),
+                masks: &NoMasks,
+                frame: 0,
+                view: View::Final,
+                frames: 1,
+                keep_timeline: false,
+            };
+            let p = plan(&rq).unwrap();
+            let mut render = |pixels| {
+                let source = gpu.upload(w, h, pixels).unwrap();
+                let frame = gpu.render(&p, &source).unwrap();
+                gpu.read(&frame).unwrap()
+            };
+            let got = render(Pixels::Yuv(f, &data));
+            let want = render(Pixels::F32(&converted.pixels));
+            for (i, (a, b)) in got.pixels.iter().zip(&want.pixels).enumerate() {
+                for c in 0..4 {
+                    assert!(
+                        (a[c] - b[c]).abs() < 5e-5,
+                        "{format} {location} {i}: {a:?} {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frames_become_the_same_video_planes_as_on_the_cpu() {
+    use crispen_core::yuv::YuvFormat;
+    let Some(mut gpu) = renderer() else { return };
+    let (w, h) = (64u32, 37u32);
+    let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 16) as u16;
+    let pixel = |i: u32| [noise(i * 3), noise(i * 3 + 1), noise(i * 3 + 2), u16::MAX];
+    let px: Vec<[u16; 4]> = (0..w * h).map(pixel).collect();
+    let mut p = plan_of_nothing(w, h);
+    for (format, half) in [
+        ("yuv420p", 8),
+        ("yuv422p10le", 4),
+        ("yuv420p10le", 4),
+        ("p010le", 4),
+        ("yuv444p12le", 2),
+    ] {
+        let parse = |location, weights| {
+            let paired = format == "p010le";
+            let name = if paired { "yuv420p10le" } else { format };
+            let f = YuvFormat::parse(name, "tv", location, weights).unwrap();
+            YuvFormat { paired, ..f }
+        };
+        for location in ["left", "center", "topleft"] {
+            let f = parse(location, [0.2627, 0.0593]);
+            let source = gpu.upload(w, h, Pixels::U16(&px)).unwrap();
+            let frame = gpu.render(&p, &source).unwrap();
+            let got = gpu.read_yuv(&frame.source(), &f).unwrap().unwrap();
+            let want = f.encode(&gpu.read_rgba16(&frame).unwrap(), w, h);
+            assert_eq!(got.len(), want.len());
+            let values = |b: &[u8]| -> Vec<u16> {
+                if f.depth == 8 {
+                    b.iter().map(|&v| v as u16).collect()
+                } else {
+                    b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|v| u16::from_le_bytes(*v))
+                        .collect()
+                }
+            };
+            // Exact halves may round either way.
+            let off: Vec<u16> = values(&got)
+                .iter()
+                .zip(values(&want))
+                .map(|(a, b)| a.abs_diff(b))
+                .collect();
+            let apart = off.iter().filter(|&&d| d > 0).count();
+            let unit = if f.paired { 1 << (16 - f.depth) } else { 1 };
+            assert!(off.iter().all(|&d| d <= unit), "{format} {location}");
+            assert!(apart * 100 < off.len(), "{format} {location}: {apart}");
+        }
+        // Rows that end within a word are left to the CPU.
+        let odd = w - half / 2;
+        p = plan_of_nothing(odd, h);
+        let source = gpu
+            .upload(odd, h, Pixels::U16(&px[..(odd * h) as usize]))
+            .unwrap();
+        let frame = gpu.render(&p, &source).unwrap();
+        let f = parse("left", [0.2126, 0.0722]);
+        assert_eq!(gpu.read_yuv(&frame.source(), &f).unwrap(), None, "{format}");
+        p = plan_of_nothing(w, h);
+    }
+}
+
+#[test]
+fn prores_frames_fit_their_size_and_keep_the_picture() {
+    use crispen_core::yuv::YuvFormat;
+    let Some(gpu) = renderer() else { return };
+    let f = YuvFormat::parse("yuv422p10le", "tv", "left", [0.2126, 0.0722]).unwrap();
+    let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65535.0 - 0.5;
+    for (w, h) in [(1000, 562), (60, 34), (16, 16)] {
+        let picture = |grain: f32| {
+            let pixel = |i: u32| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let l = 0.1 + 0.6 * x + noise(i) * grain;
+                [l, l * (0.6 + 0.4 * y), l * 0.7, 1.0].map(|v| (v * 65535.0) as u16)
+            };
+            let px: Vec<[u16; 4]> = (0..w * h).map(pixel).collect();
+            gpu.upload(w, h, Pixels::U16(&px)).unwrap()
+        };
+        let encode = |s: &_| gpu.encode_prores(s, &f, [1, 1, 1]).unwrap().unwrap();
+        let (clean, grainy) = (picture(0.0), picture(0.3));
+        let first = [encode(&clean), encode(&grainy)];
+        // The step size that is tried first does not change the result.
+        assert!(first == [encode(&clean), encode(&grainy)], "{w}x{h}");
+        for (source, code, apart) in [(&clean, &first[0], 0.8), (&grainy, &first[1], 25.0)] {
+            assert_eq!(code[..4], (code.len() as u32).to_be_bytes());
+            let most = crispen_core::prores::budget([w, h].map(|v| v.div_ceil(16)));
+            assert!(
+                code.len() <= most as usize,
+                "{w}x{h}: {} of {most}",
+                code.len()
+            );
+            let back = gpu.upload_prores(code, &f).unwrap().unwrap();
+            let planes = |s: &_| gpu.read_yuv(s, &f).unwrap().unwrap();
+            let (want, got) = (planes(source), planes(&back));
+            let value = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]) as f32;
+            let luma = (w * h * 2) as usize;
+            let pairs = want[..luma].chunks(2).zip(got[..luma].chunks(2));
+            let sum: f32 = pairs.map(|(a, b)| (value(a) - value(b)).powi(2)).sum();
+            let error = (sum / (w * h) as f32).sqrt();
+            assert!(error < apart, "{w}x{h}: {error}");
+        }
+        // Damage may spoil the picture, but nothing else.
+        let mut damaged = first[1].clone();
+        for i in (200..damaged.len()).step_by(7) {
+            damaged[i] ^= noise(i as u32).to_bits() as u8;
+        }
+        let _ = gpu.upload_prores(&damaged, &f).unwrap();
+        let _ = gpu
+            .upload_prores(&first[1][..first[1].len() / 2], &f)
+            .unwrap();
+        assert!(gpu.upload_prores(&first[1], &f).unwrap().is_some());
+    }
+}
+
+/// Shows a picture as it is.
+fn plan_of_nothing(w: u32, h: u32) -> crispen_core::engine::plan::Plan {
+    let size = [w, h];
+    plan(&RenderRequest {
+        graphs: &[&NodeGraph::default()],
+        luts: &LutLibrary::default(),
+        source_size: size,
+        output_size: size,
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        view: View::Final,
+        frames: 1,
+        keep_timeline: false,
+    })
+    .unwrap()
+}
+
+#[test]
+fn several_frames_and_effects_match_the_cpu() {
+    use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost};
+    use crispen_core::grade::graph::Effect;
+    struct Swap;
+    impl EffectHost for Swap {
+        fn run(&mut self, _: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
+            i.pixels.iter_mut().for_each(|p| p.swap(0, 2));
+            Ok(i)
+        }
+    }
+    let Some(mut r) = renderer() else { return };
+    let mut g = NodeGraph::default();
+    let nr = &mut g.corrector_mut(1).unwrap().noise_reduction;
+    (nr.temporal_frames, nr.luma) = (2, 0.1);
+    g.corrector_mut(1).unwrap().repair.dirt = 0.7;
+    g.corrector_mut(1).unwrap().motion_blur.shutter = 1.0;
+    g.insert_effect(1, Effect::default()).unwrap();
+    let picture = |f: u32| {
+        Image::from_fn(200, 120, |x, y| {
+            let u = x as f32 + 2.7 * f as f32;
+            let v = y as f32;
+            let c = 0.45 + 0.12 * (u * 0.31).sin() + 0.1 * (v * 0.23 + u * 0.11).cos();
+            let n = ((x * 73 + y * 151 + f * 41) % 17) as f32 / 17.0 - 0.5;
+            if f == 4 && x.abs_diff(60) < 3 && y.abs_diff(50) < 4 {
+                return [0.95, 0.95, 0.9, 1.0];
+            }
+            [c + n * 0.03, c * 0.8 - n * 0.02, c * 0.6 + n * 0.02, 1.0]
+        })
+    };
+    let rq = RenderRequest {
+        graphs: &[&g],
+        luts: &LutLibrary::default(),
+        source_size: [200, 120],
+        output_size: [200, 120],
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 4,
+        frames: 6,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    assert_eq!(p.sources.len(), 4, "frame 6 does not exist");
+    let images: Vec<Image> = p.sources.iter().map(|s| picture(s.frame)).collect();
+    let want = cpu::render_with(&p, &images.iter().collect::<Vec<_>>(), &mut Swap).unwrap();
+    let sources: Vec<_> = images
+        .iter()
+        .map(|i| r.upload(200, 120, Pixels::F32(&i.pixels)).unwrap())
+        .collect();
+    let frame = r
+        .render_with(&p, &sources.iter().collect::<Vec<_>>(), &mut Swap)
+        .unwrap();
+    let got = r.read(&frame).unwrap();
+    // Two motions can fit equally well, and rounding then decides.
+    let far = |(a, b): (&[f32; 4], &[f32; 4])| {
+        (0..4).any(|c| a[c].is_nan() || (a[c] - b[c]).abs() >= 5e-4)
+    };
+    let differing = want
+        .pixels
+        .iter()
+        .zip(&got.pixels)
+        .filter(|p| far(*p))
+        .count();
+    assert!(differing < 240, "{differing} of 24000 pixels differ");
+}

@@ -2,10 +2,10 @@
 name = "crispen-oiio"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-crispen-core = { path = "../crispen-core" }
 thiserror = { workspace = true }
 
 [build-dependencies]

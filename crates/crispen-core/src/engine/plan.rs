@@ -1,0 +1,2154 @@
+//! Turns node graphs into an ordered list of image passes.
+//!
+//! Runs of nodes that only look at one pixel at a time are fused into a single
+//! pass, so a typical grade is one trip over the image no matter how many
+//! nodes it has. Only spatial tools and mixers split it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::block::{
+    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, WARP_HUES, WARP_SATS, flag, input, light,
+    node, output, window,
+};
+use crate::color::aces2;
+use crate::color::gamut::Gamut;
+use crate::color::perceptual;
+use crate::color::render::{self, OutputTransform, ToneMap, ToneScale};
+use crate::color::space::ColorSpace;
+use crate::color::white;
+use crate::grade::curve::{Curve, Domain};
+use crate::grade::graph::{
+    BlendMode, Effect, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
+};
+use crate::grade::tools::*;
+use crate::image::Image;
+use crate::lut::{Lut, LutKind, LutLibrary};
+use crate::mask::{MASK_SIZE, MaskSource};
+use crate::math::{self, Mat3};
+use crate::stabilize::{Pose, Stabilizer};
+
+/// Index into [`Plan::textures`].
+pub type TexId = usize;
+
+/// The shader entry point (or CPU routine) that runs a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Op {
+    /// Pan, zoom, rotate and scale. `f` is the inverse affine map to source
+    /// pixels (`x' = f0·x + f1·y + f2`, `y' = f3·x + f4·y + f5`), then the
+    /// footprint in source pixels.
+    Resample,
+    /// Straighten the picture of a lens. `u = [input block + 1, or 0 to leave
+    /// brightness alone]`, `f = [distortion, zoom, red scale, blue scale,
+    /// corner gain]`.
+    Lens,
+    /// Fused nodes. `u = [input block + 1 or 0, output block + 1 or 0, first
+    /// entry of the node list, node count, view mode, has key input]`.
+    Chain,
+    /// Raw qualifier matte. `u = [node]`.
+    Qualify,
+    /// Per-pixel tools into node space. `u = [node]`.
+    Grade,
+    /// Grow or shrink a matte. `u = [axis, radius]`, `f = [sign]`.
+    Morph,
+    /// Average blocks of `u[0]`² pixels.
+    Down,
+    /// Gaussian. `u = [axis, reach]`, `f = sigma per channel`.
+    Blur,
+    /// Edge-aware wavelet step. `u = [spacing]`, `f = [luma, chroma]`.
+    Atrous,
+    /// `mix(in0, in1, f0)`.
+    Lerp,
+    /// Local contrast against a blurred image. `f = [amount]`.
+    Detail,
+    /// Unsharp mask. `f = [amount, coring]`.
+    Sharpen,
+    /// Highlights above a threshold in linear light. `u = [node]`, `f = [threshold]`.
+    GlowExtract,
+    /// Add blurred light. `u = [node]`, `f = [r, g, b, share of the picture's own
+    /// light to take away]`.
+    GlowAdd,
+    /// Join spatial results. Inputs: source, graded, matte, linked key.
+    /// `u = [node, has matte, has key]`.
+    Finish,
+    /// Accumulate a parallel mixer. `u = [first, last]`.
+    Parallel,
+    /// Blend a layer over the stack. `u = [mode]`.
+    Layer,
+    /// Red, green and blue from three images.
+    Combine,
+    /// First image with the product of both keys.
+    KeyMix,
+    /// An object's outline, fitted to the edges of the picture. Inputs: framed
+    /// source, source at mask size. `u = [mask + 1 or 0]`, `f` places pixels
+    /// on the mask like in [`Op::Resample`].
+    Object,
+    /// An outline as the key of the first image. `u = [invert, multiply with
+    /// the image's own key]`.
+    ObjectKey,
+    /// How near each pixel is, fitted to the edges of the picture. Inputs: framed
+    /// source, source at the depth map's size. `u = [depth map]`, `f` like
+    /// [`Op::Object`].
+    Depth,
+    /// Strength of a range of depths. `f = [low, high, low softness, high
+    /// softness]`.
+    DepthRange,
+    /// How surfaces lean: rise to the right and down, and height, all in picture
+    /// heights. Where one thing ends in front of another there is no surface, so
+    /// jumps in depth count as flat. Input: depth. `u = [reach in pixels]`,
+    /// `f = [relief]`.
+    Slope,
+    /// Add a light. Inputs: picture, slope. `u = [relight block]`.
+    Relight,
+    /// A channel of a matte file as the key of the first image. Inputs: image,
+    /// framed matte. `u = [channel, invert, multiply with the image's own key]`.
+    MatteKey,
+    /// Where each block of a picture was in a neighbouring frame, in pixels of
+    /// this size. Inputs: picture, neighbour, coarser motion. `u = [has
+    /// coarser motion, search far]`.
+    Motion,
+    /// Add a neighbouring frame, limited to differences that look like noise.
+    /// Inputs: sum so far, picture, neighbour, motion. `u = [has motion, motion
+    /// scale]`, `f = [luma, chroma, gain]`.
+    Temporal,
+    /// A neighbouring frame moved onto this one. Inputs: neighbour, motion.
+    /// `u = [motion scale]`.
+    Warp,
+    /// The longest vector within reach along one axis, so that a pixel knows what
+    /// may pass over it. `u = [axis, reach]`.
+    Fastest,
+    /// Average along the motion in linear light. Inputs: picture, motion, longest
+    /// motion nearby. `u = [node, motion scale]`, `f = [half the exposure in
+    /// frames, longest way in pixels]`.
+    MotionBlur,
+    /// How much a pixel stands out from both neighbours. Inputs: picture,
+    /// earlier, later. `f = [threshold]`.
+    FindDirt,
+    /// Replace what [`Op::FindDirt`] found. Inputs: picture, earlier, later,
+    /// found.
+    FixDirt,
+    /// Both eyes of a stereoscopic picture in one. Inputs: left, right.
+    /// `u = [arrangement]`.
+    Eyes,
+    /// Run [`Plan::effects`]`[u[0]]` on the input.
+    Effect,
+}
+
+/// A plug-in to run on an image in the timeline's space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectCall {
+    pub effect: Effect,
+    /// Frame of the clip that is being processed.
+    pub frame: u32,
+    /// Height of the image relative to the source at full resolution.
+    pub scale: f64,
+}
+
+/// Runs the effects of a plan.
+pub trait EffectHost {
+    fn run(&mut self, call: &EffectCall, image: Image) -> Result<Image, EffectError>;
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("effect `{plugin}`: {message}")]
+pub struct EffectError {
+    pub plugin: String,
+    pub message: String,
+}
+
+/// Refuses every effect.
+pub struct NoEffects;
+
+impl EffectHost for NoEffects {
+    fn run(&mut self, call: &EffectCall, _: Image) -> Result<Image, EffectError> {
+        Err(EffectError {
+            plugin: call.effect.plugin.clone(),
+            message: "this renderer does not run effects".into(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pass {
+    pub op: Op,
+    pub inputs: [Option<TexId>; 4],
+    pub output: TexId,
+    pub u: [u32; 8],
+    pub f: [f32; 8],
+}
+
+/// A picture that a plan reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFrame {
+    /// A matte file, or `None` for the clip.
+    pub matte: Option<MatteFile>,
+    pub frame: u32,
+    pub texture: TexId,
+}
+
+/// Size and length of a file used as a matte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatteInfo {
+    pub size: [u32; 2],
+    pub frames: u32,
+}
+
+/// Everything needed to render one frame.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    /// Pictures that have to be supplied. The first is always the clip's frame
+    /// itself, as texture 0.
+    pub sources: Vec<SourceFrame>,
+    pub effects: Vec<EffectCall>,
+    pub passes: Vec<Pass>,
+    /// Size of every texture.
+    pub textures: Vec<[u32; 2]>,
+    pub params: Vec<f32>,
+    pub luts: Arc<Vec<f32>>,
+    /// Identifies the contents of `luts`; 0 when no table is used.
+    pub luts_key: u64,
+    pub output: TexId,
+}
+
+/// Geometric adjustment of the picture, applied before grading.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sizing {
+    /// Fractions of the frame.
+    pub pan: f32,
+    pub tilt: f32,
+    pub zoom: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl Default for Sizing {
+    fn default() -> Self {
+        Self {
+            pan: 0.0,
+            tilt: 0.0,
+            zoom: 1.0,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+        }
+    }
+}
+
+impl Sizing {
+    /// Where a picture of size `to` takes its pixels from: the affine map from
+    /// its pixels to those of the source, and the source pixels each covers.
+    fn placement(&self, from: [u32; 2], to: [u32; 2]) -> [f32; 7] {
+        let ([sw, sh], [dw, dh]) = (from, to);
+        // Fit the source inside the output, then apply the user's transform.
+        let fit = (dw as f32 / sw as f32).min(dh as f32 / sh as f32);
+        let scale = fit * self.zoom.max(0.01);
+        let (sn, cs) = self.rotation.to_radians().sin_cos();
+        let (fx, fy) = (
+            if self.flip_x { -1.0 } else { 1.0 },
+            if self.flip_y { -1.0 } else { 1.0 },
+        );
+        let (a, b) = (cs / scale * fx, sn / scale * fx);
+        let (c, d) = (-sn / scale * fy, cs / scale * fy);
+        let (cx, cy) = (dw as f32 * (0.5 + self.pan), dh as f32 * (0.5 + self.tilt));
+        let (ox, oy) = (sw as f32 * 0.5, sh as f32 * 0.5);
+        [
+            a,
+            b,
+            ox - a * cx - b * cy,
+            c,
+            d,
+            oy - c * cx - d * cy,
+            (1.0 / scale).max(1.0),
+        ]
+    }
+}
+
+/// Correction of the lens that took the picture, before everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lens {
+    /// −1..1. Positive straightens the bulging lines of wide lenses, negative
+    /// those that bend inward.
+    pub distortion: f32,
+    /// −1..1. Moves red, or blue, outward to remove colored fringes.
+    pub red_fringe: f32,
+    pub blue_fringe: f32,
+    /// 0..1. Brightens the corners; 1 is two stops.
+    pub vignette: f32,
+}
+
+impl Default for Lens {
+    fn default() -> Self {
+        Self {
+            distortion: 0.0,
+            red_fringe: 0.0,
+            blue_fringe: 0.0,
+            vignette: 0.0,
+        }
+    }
+}
+
+/// Where a frame of the source ends up in the picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Framing {
+    /// Adjustment against camera shake, which comes first.
+    pub steady: Pose,
+    pub sizing: Sizing,
+}
+
+impl Framing {
+    /// Like [`Sizing::placement`].
+    fn placement(&self, from: [u32; 2], to: [u32; 2]) -> [f32; 7] {
+        let f = self.sizing.placement(from, to);
+        if self.steady == Pose::STILL {
+            return f;
+        }
+        let back = self.steady.inverse();
+        let m = back.matrix(from.map(|s| s as f32));
+        let row = |r: [f32; 3]| {
+            [
+                r[0] * f[0] + r[1] * f[3],
+                r[0] * f[1] + r[1] * f[4],
+                r[0] * f[2] + r[1] * f[5] + r[2],
+            ]
+        };
+        let [a, b, x] = row([m[0], m[1], m[2]]);
+        let [c, d, y] = row([m[3], m[4], m[5]]);
+        [a, b, x, c, d, y, a.hypot(c).max(1.0)]
+    }
+
+    /// The point of the source seen at a point of the framed picture. Both are
+    /// fractions of width and height.
+    pub fn to_source(&self, source: [u32; 2], at: [f32; 2]) -> [f32; 2] {
+        let [a, b, x, c, d, y, _] = self.placement(source, source);
+        let size = source.map(|s| s as f32);
+        let p = [at[0] * size[0], at[1] * size[1]];
+        [
+            (a * p[0] + b * p[1] + x) / size[0],
+            (c * p[0] + d * p[1] + y) / size[1],
+        ]
+    }
+
+    /// Reverses [`Framing::to_source`].
+    pub fn from_source(&self, source: [u32; 2], at: [f32; 2]) -> [f32; 2] {
+        let [a, b, x, c, d, y, _] = self.placement(source, source);
+        let size = source.map(|s| s as f32);
+        let p = [at[0] * size[0] - x, at[1] * size[1] - y];
+        let det = a * d - b * c;
+        [
+            (d * p[0] - b * p[1]) / det / size[0],
+            (a * p[1] - c * p[0]) / det / size[1],
+        ]
+    }
+}
+
+impl From<Sizing> for Framing {
+    fn from(sizing: Sizing) -> Self {
+        Self {
+            steady: Pose::STILL,
+            sizing,
+        }
+    }
+}
+
+/// Which image to produce. `graph` indexes [`RenderRequest::graphs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    #[default]
+    Final,
+    /// The image leaving one node, or entering the graph for [`INPUT`].
+    Node { graph: usize, node: NodeId },
+    /// A node's key as a grey image.
+    Matte { graph: usize, node: NodeId },
+    /// The keyed region in color over flat grey.
+    Highlight { graph: usize, node: NodeId },
+    /// The source with color management but no grade.
+    Ungraded,
+}
+
+pub struct RenderRequest<'a> {
+    /// Applied in order: group, clip, timeline.
+    pub graphs: &'a [&'a NodeGraph],
+    pub luts: &'a LutLibrary,
+    pub source_size: [u32; 2],
+    /// Usually the source size; smaller for proxies and thumbnails.
+    pub output_size: [u32; 2],
+    pub source_space: ColorSpace,
+    pub timeline: ColorSpace,
+    pub output: &'a OutputTransform,
+    /// Table in [`LutLibrary`] that replaces the output transform, mapping the
+    /// timeline signal to display code values.
+    pub output_lut: Option<&'a str>,
+    pub lens: Lens,
+    pub sizing: Sizing,
+    pub stabilizer: Option<&'a Stabilizer>,
+    /// Width to height ratio outside which the finished picture is black.
+    pub blanking: Option<f32>,
+    /// The files that [`ExternalMatte`]s refer to, by path.
+    pub mattes: &'a HashMap<MatteFile, MatteInfo>,
+    /// Outlines that [`ObjectMask`]s refer to.
+    pub masks: &'a dyn MaskSource,
+    pub frame: u32,
+    /// Length of the clip, which limits the neighbours a plan may ask for.
+    pub frames: u32,
+    pub view: View,
+    /// Stop in the timeline's space instead of converting for a display.
+    pub keep_timeline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum PlanError {
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error("no lookup table named `{0}`")]
+    MissingLut(String),
+    #[error("the matte `{0}` is not available")]
+    MissingMatte(MatteFile),
+    #[error("image dimensions must be nonzero")]
+    EmptyImage,
+}
+
+/// An image that may still be waiting to be fused into a later pass.
+#[derive(Clone)]
+struct Lazy {
+    source: TexId,
+    /// The source is still in its file encoding.
+    raw: bool,
+    key_from: Option<TexId>,
+    nodes: Vec<usize>,
+}
+
+struct Builder<'a> {
+    rq: &'a RenderRequest<'a>,
+    passes: Vec<Pass>,
+    textures: Vec<[u32; 2]>,
+    params: Vec<f32>,
+    input_block: usize,
+    /// The framed but ungraded picture; carries the source's alpha.
+    base: TexId,
+    /// Tables used so far, in packing order.
+    luts: Vec<String>,
+    sources: Vec<SourceFrame>,
+    /// Steadying of each frame; empty when there is none.
+    steady: Vec<Pose>,
+    /// Pictures already straightened, by the texture they came from.
+    straight: HashMap<TexId, TexId>,
+    effects: Vec<EffectCall>,
+    /// Frame being processed: the request's, or a neighbour of it.
+    frame: u32,
+    /// Graphs already applied, and the node each one ended at.
+    done: Vec<(&'a NodeGraph, NodeId)>,
+}
+
+/// Light that a black offset of 1 adds to black.
+const BLACK_OFFSET: f32 = 0.01125;
+
+/// Where a zone starts, in stops from mid grey, and the stops it takes to act
+/// fully. A lift of dark tones, or a darkening of bright ones, is spread so
+/// that tones keep their order. `end` is where the previous zone of the same
+/// side stopped, if it was spread.
+fn ramp_of(z: &HdrZone, above: bool, end: &mut Option<f32>) -> [f32; 2] {
+    const STEEPEST: f32 = 0.7233;
+    // Zones above mid grey mirror those below.
+    let side = if above { -1.0 } else { 1.0 };
+    let mut start = z.range.clamp(-8.0, 8.0) * side;
+    let mut width = (z.falloff.clamp(0.0, 1.0) * (8.0 + start)).max(0.02);
+    let needed = z.exposure * side / STEEPEST;
+    if needed > width {
+        width = needed;
+        start = start.min(end.unwrap_or(start));
+        *end = Some(start - width);
+    } else {
+        *end = None;
+    }
+    [start * side, width]
+}
+
+/// Coefficients of the contrast curve that levels off toward both ends, for a
+/// contrast above 1. Its slope at the pivot is close to `1 / (2 - k)`.
+fn s_curve(k: f32) -> [f32; 5] {
+    let u = k - 1.0;
+    let t = 1.0 - u;
+    let rise = (1.0 + 0.168 * u + 0.979 * u.powf(3.52)) / t;
+    let end = t.powf(0.722) * (1.0 - 0.862 * u);
+    let sharp = (2.911 / u - 2.168 * u).max(0.3);
+    let (near, far, start) = (sharp * rise, sharp * end, sharp * (1.0 - end));
+    let soft = |d: f32| {
+        let (a, b) = (near * d, start + far * d);
+        a.min(b) - (-(a - b).abs()).exp().ln_1p()
+    };
+    let zero = soft(0.0);
+    [near, far, start, zero, 1.0 / (soft(1.0) - zero)]
+}
+
+/// Luma weights of the saturation and hue controls.
+const SATURATION_LUMA: [f32; 3] = [0.21, 0.70, 0.09];
+
+/// Scale the distance from grey and turn it around the grey axis. A positive
+/// angle in degrees moves red toward yellow.
+fn saturation_matrix(saturation: f32, hue: f32) -> [[f32; 3]; 3] {
+    let (sn, cs) = hue.to_radians().sin_cos();
+    let [wr, wg, wb] = SATURATION_LUMA;
+    // Turns B−Y and R−Y. The factors make the circle a slight ellipse.
+    let turn = [
+        [cs - 0.006 * sn, -0.978 * sn],
+        [1.0226 * sn, cs + 0.006 * sn],
+    ];
+    let unit = |i: usize, c: usize| (i == c) as u32 as f32;
+    let column = |c: usize| {
+        let y = SATURATION_LUMA[c];
+        let (by, ry) = (unit(2, c) - y, unit(0, c) - y);
+        let [by, ry] = turn.map(|r| (r[0] * by + r[1] * ry) * saturation);
+        [y + ry, y - (wr * ry + wb * by) / wg, y + by]
+    };
+    let c = [column(0), column(1), column(2)];
+    std::array::from_fn(|row| std::array::from_fn(|k| c[k][row]))
+}
+
+/// Build the passes for one frame.
+pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
+    if rq.source_size.contains(&0) || rq.output_size.contains(&0) {
+        return Err(PlanError::EmptyImage);
+    }
+    let mut b = Builder {
+        rq,
+        passes: Vec::new(),
+        textures: vec![rq.source_size],
+        params: Vec::new(),
+        input_block: 0,
+        base: 0,
+        luts: Vec::new(),
+        sources: vec![SourceFrame {
+            matte: None,
+            frame: rq.frame,
+            texture: 0,
+        }],
+        steady: rq.stabilizer.map_or_else(Vec::new, |s| {
+            s.corrections(rq.source_size[0] as f32 / rq.source_size[1] as f32)
+        }),
+        straight: HashMap::new(),
+        effects: Vec::new(),
+        frame: rq.frame,
+        done: Vec::new(),
+    };
+    b.input_block = b.pack_input();
+    let source = b.straighten(0, true);
+    b.base = b.resample(source);
+    let mut current = Lazy::raw(b.base);
+
+    let (last_graph, target) = match rq.view {
+        View::Final => (rq.graphs.len(), None),
+        View::Ungraded => (0, None),
+        View::Node { graph, node }
+        | View::Matte { graph, node }
+        | View::Highlight { graph, node } => ((graph + 1).min(rq.graphs.len()), Some(node)),
+    };
+    let mut alphas = Vec::new();
+    for (i, graph) in rq.graphs[..last_graph].iter().enumerate() {
+        let target = if i + 1 == last_graph { target } else { None };
+        let target = target.unwrap_or(graph.output);
+        let alpha = graph.alpha.filter(|_| rq.view == View::Final);
+        let (picture, key) = b.graph(graph, target, alpha, current)?;
+        current = picture;
+        alphas.extend(key);
+        b.done.push((graph, target));
+    }
+    let mode = match rq.view {
+        View::Matte { .. } => 1,
+        View::Highlight { .. } => 2,
+        _ => 0,
+    };
+    let out_block = b.pack_output()?;
+    let mut output = b.emit_chain(current, Some(out_block), mode);
+    for key in alphas {
+        output = b.pass(Op::KeyMix, &[output, key], b.size(), &[], &[]);
+    }
+    let packed = rq.luts.pack(&b.luts);
+    Ok(Plan {
+        sources: b.sources,
+        effects: b.effects,
+        passes: b.passes,
+        textures: b.textures,
+        params: b.params,
+        luts: packed.data,
+        luts_key: packed.key,
+        output,
+    })
+}
+
+/// What to show of a stereoscopic shot. Other shots have only one picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Eyes {
+    #[default]
+    Left,
+    Right,
+    /// Each eye squeezed to half the width.
+    SideBySide,
+    /// Each eye squeezed to half the height, left above right.
+    TopBottom,
+    /// Red from the left eye, green and blue from the right.
+    Anaglyph,
+    /// Grey where both agree.
+    Difference,
+}
+
+/// Join two finished pictures of one size, or `None` for a single eye.
+pub fn join_eyes(eyes: Eyes, size: [u32; 2]) -> Option<Plan> {
+    let how = match eyes {
+        Eyes::Left | Eyes::Right => return None,
+        Eyes::SideBySide => 0,
+        Eyes::TopBottom => 1,
+        Eyes::Anaglyph => 2,
+        Eyes::Difference => 3,
+    };
+    let source = |texture| SourceFrame {
+        matte: None,
+        frame: 0,
+        texture,
+    };
+    Some(Plan {
+        sources: vec![source(0), source(1)],
+        effects: Vec::new(),
+        passes: vec![Pass {
+            op: Op::Eyes,
+            inputs: [Some(0), Some(1), None, None],
+            output: 2,
+            u: [how, 0, 0, 0, 0, 0, 0, 0],
+            f: [0.0; 8],
+        }],
+        textures: vec![size; 3],
+        params: Vec::new(),
+        luts: Arc::default(),
+        luts_key: 0,
+        output: 2,
+    })
+}
+
+/// The finest level worth searching: below it, vectors hardly improve but cost
+/// four times as much.
+fn finest(levels: &[(TexId, [u32; 2])]) -> usize {
+    levels.iter().position(|(_, s)| s[1] <= 600).unwrap_or(0)
+}
+
+/// Pixels of the picture per pixel of its motion.
+fn motion_scale(levels: &[(TexId, [u32; 2])]) -> u32 {
+    2 << finest(levels)
+}
+
+/// Largest radius of a spatial tool as a fraction of image height.
+const MAX_RADIUS: f32 = 0.25;
+
+/// Most neighbouring frames read on each side.
+const MAX_TEMPORAL: u32 = 5;
+
+/// Farthest that motion blur reaches to each side, as a fraction of image height.
+const MAX_STREAK: f32 = 0.05;
+
+/// Largest per-axis Gaussian sigma handled without first shrinking the image.
+const MAX_SIGMA: f32 = 5.0;
+
+impl<'a> Builder<'a> {
+    fn texture(&mut self, size: [u32; 2]) -> TexId {
+        self.textures.push(size);
+        self.textures.len() - 1
+    }
+
+    fn pass(&mut self, op: Op, inputs: &[TexId], size: [u32; 2], u: &[u32], f: &[f32]) -> TexId {
+        let output = self.texture(size);
+        let mut p = Pass {
+            op,
+            inputs: [None; 4],
+            output,
+            u: [0; 8],
+            f: [0.0; 8],
+        };
+        for (slot, &i) in p.inputs.iter_mut().zip(inputs) {
+            *slot = Some(i);
+        }
+        p.u[..u.len()].copy_from_slice(u);
+        p.f[..f.len()].copy_from_slice(f);
+        self.passes.push(p);
+        output
+    }
+
+    fn block(&mut self, len: usize) -> usize {
+        let at = self.params.len();
+        self.params.resize(at + len, 0.0);
+        at
+    }
+
+    fn put(&mut self, at: usize, values: &[f32]) {
+        self.params[at..at + values.len()].copy_from_slice(values);
+    }
+
+    fn put_transfer(&mut self, at: usize, space: ColorSpace) {
+        let t = space.transfer.params();
+        self.params[at] = t.kind as f32;
+        self.put(at + 1, &t.p);
+    }
+
+    fn put_matrix(&mut self, at: usize, m: &Mat3) {
+        self.put(at, &math::to_f32(m));
+    }
+
+    /// Reserve a lookup table for this render and return its offset.
+    fn table(&mut self, name: &str) -> Result<(&'a Lut, usize), PlanError> {
+        let rq = self.rq;
+        let lut = rq
+            .luts
+            .get(name)
+            .ok_or_else(|| PlanError::MissingLut(name.to_owned()))?;
+        let before = self
+            .luts
+            .iter()
+            .position(|n| n == name)
+            .unwrap_or(self.luts.len());
+        let offset = self.luts[..before]
+            .iter()
+            .filter_map(|n| rq.luts.get(n))
+            .map(|l| l.data.len() * 3)
+            .sum();
+        if before == self.luts.len() {
+            self.luts.push(name.to_owned());
+        }
+        Ok((lut, offset))
+    }
+
+    // ── Geometry ────────────────────────────────────────────────────────────
+
+    /// Framing of the frame being processed.
+    fn framing(&self) -> Framing {
+        let at = (self.frame as usize).min(self.steady.len().saturating_sub(1));
+        Framing {
+            steady: self.steady.get(at).copied().unwrap_or(Pose::STILL),
+            sizing: self.rq.sizing,
+        }
+    }
+
+    fn resample(&mut self, source: TexId) -> TexId {
+        let framing = self.framing();
+        if self.rq.source_size == self.size() && framing == Sizing::default().into() {
+            return source;
+        }
+        let f = framing.placement(self.rq.source_size, self.size());
+        self.pass(Op::Resample, &[source], self.size(), &[], &f)
+    }
+
+    /// The ungraded picture as framed and as small as an outline, and where a
+    /// framed pixel lies in the small one. Outlines and depth are fitted to it.
+    fn guides(&mut self) -> ([TexId; 2], [f32; 6]) {
+        let source = self.source(self.frame);
+        let framed = if self.frame == self.rq.frame {
+            self.base
+        } else {
+            self.resample(source)
+        };
+        let [w, h] = self.rq.source_size.map(|s| s as f32 / MASK_SIZE as f32);
+        let f = [w, 0.0, 0.0, 0.0, h, 0.0, w.min(h).max(1.0)];
+        let small = self.pass(Op::Resample, &[source], [MASK_SIZE as u32; 2], &[], &f);
+        let [a, b, x, c, d, y, _] = self.framing().placement(self.rq.source_size, self.size());
+        ([framed, small], [a / w, b / w, x / w, c / h, d / h, y / h])
+    }
+
+    /// The key of an object: its outline, times a linked key if there is one.
+    fn object_key(&mut self, o: &ObjectMask, linked: Option<TexId>) -> TexId {
+        let size = self.size();
+        let mask = self.rq.masks.mask(&o.mask, self.frame);
+        let Some(mask) = mask else {
+            return self.no_key();
+        };
+        let at = self.params.len();
+        self.params.extend(mask.values());
+        let (guides, f) = self.guides();
+        let k = self.pass(Op::Object, &guides, size, &[at as u32], &f);
+        let k = self.refine_matte(k, o.shrink_grow, o.blur);
+        self.key_of(k, o.invert, linked)
+    }
+
+    /// Leaves the picture as it is.
+    fn no_key(&mut self) -> TexId {
+        let picture = self.base;
+        let k = self.pass(
+            Op::DepthRange,
+            &[picture],
+            self.size(),
+            &[],
+            &[f32::MAX, 1.0],
+        );
+        self.key_of(k, false, None)
+    }
+
+    fn key_of(&mut self, k: TexId, invert: bool, linked: Option<TexId>) -> TexId {
+        let u = [invert as u32, linked.is_some() as u32];
+        let inputs = [linked.unwrap_or(self.base), k];
+        self.pass(Op::ObjectKey, &inputs, self.size(), &u, &[])
+    }
+
+    /// How near everything in the framed picture is, if that is known.
+    fn depth(&mut self) -> Option<TexId> {
+        let depth = self.rq.masks.depth(self.frame)?;
+        let at = self.params.len();
+        self.params.extend(depth.values());
+        let (guides, f) = self.guides();
+        Some(self.pass(Op::Depth, &guides, self.size(), &[at as u32], &f))
+    }
+
+    /// The key of a range of depths, times a linked key if there is one.
+    fn depth_key(&mut self, d: &DepthKey, linked: Option<TexId>) -> TexId {
+        let Some(depth) = self.depth() else {
+            return self.no_key();
+        };
+        let f = [d.low, d.high, d.low_soft.max(0.0), d.high_soft.max(0.0)];
+        let k = self.pass(Op::DepthRange, &[depth], self.size(), &[], &f);
+        let k = self.refine_matte(k, d.shrink_grow, d.blur);
+        self.key_of(k, d.invert, linked)
+    }
+
+    fn relight(&mut self, c: &Corrector, picture: TexId) -> TexId {
+        let l = &c.relight;
+        let Some(depth) = self.depth() else {
+            return picture;
+        };
+        let depth = self.moved(&c.sizing, depth);
+        let even = self.pixels(l.smoothness.max(0.0));
+        let relief = l.relief.max(0.0);
+        let reach = (even * 2.0).max(2.0) as u32;
+        let slope = self.pass(Op::Slope, &[depth], self.size(), &[reach], &[relief]);
+        let slope = self.blur(slope, [even; 3]);
+        let [w, h] = self.size().map(|s| s as f32);
+        let at = self.block(light::LEN);
+        self.put_transfer(at + light::TF, self.rq.timeline);
+        let [x, y] = [l.position[0] * w / h, l.position[1]];
+        let z = l.height * relief;
+        let from = match l.kind {
+            LightKind::Lamp => [x, y, z],
+            // Far away, so that it shines the same way everywhere.
+            LightKind::Sun => [x - 0.5 * w / h, y - 0.5, (0.5 * l.height).max(0.05)],
+        };
+        self.put(at + light::FROM, &from);
+        let color = l.color.map(|c| c.max(0.0) * l.strength.max(0.0));
+        self.put(at + light::COLOR, &color);
+        let rest = [
+            l.ambient.max(0.0),
+            if l.kind == LightKind::Lamp {
+                l.reach.max(0.01)
+            } else {
+                0.0
+            },
+            l.shine.max(0.0),
+        ];
+        self.put(at + light::AMBIENT, &rest);
+        self.pass(
+            Op::Relight,
+            &[picture, slope],
+            self.size(),
+            &[at as u32],
+            &[],
+        )
+    }
+
+    /// The key read from a matte file, times a linked key if there is one.
+    fn matte_key(&mut self, m: &ExternalMatte, linked: Option<TexId>) -> Result<TexId, PlanError> {
+        let file = m.file();
+        let missing = || PlanError::MissingMatte(file.clone());
+        let info = *self.rq.mattes.get(&file).ok_or_else(missing)?;
+        if info.size.contains(&0) || info.frames == 0 {
+            return Err(missing());
+        }
+        let frame = i64::from(self.frame) - i64::from(m.delay);
+        let frame = frame.clamp(0, i64::from(info.frames) - 1) as u32;
+        let same = |s: &&SourceFrame| s.frame == frame && s.matte.as_ref() == Some(&file);
+        let texture = match self.sources.iter().find(same) {
+            Some(s) => s.texture,
+            None => {
+                let texture = self.texture(info.size);
+                self.sources.push(SourceFrame {
+                    matte: Some(file.clone()),
+                    frame,
+                    texture,
+                });
+                texture
+            }
+        };
+        let texture = self.straighten(texture, false);
+        // Stretched over the source, so a matte of another size still fits.
+        let k: [f32; 2] =
+            std::array::from_fn(|i| info.size[i] as f32 / self.rq.source_size[i] as f32);
+        let [a, b, x, c, d, y, reach] = self.framing().placement(self.rq.source_size, self.size());
+        let f = [
+            a * k[0],
+            b * k[0],
+            x * k[0],
+            c * k[1],
+            d * k[1],
+            y * k[1],
+            (reach * k[0].max(k[1])).max(1.0),
+        ];
+        let size = self.size();
+        let framed = self.pass(Op::Resample, &[texture], size, &[], &f);
+        let u = [m.channel as u32, m.invert as u32, linked.is_some() as u32];
+        Ok(self.pass(
+            Op::MatteKey,
+            &[linked.unwrap_or(framed), framed],
+            size,
+            &u,
+            &[],
+        ))
+    }
+
+    /// Grow and soften a matte.
+    fn refine_matte(&mut self, mut k: TexId, shrink_grow: f32, blur: f32) -> TexId {
+        let size = self.size();
+        let reach = self.pixels(shrink_grow.abs()).round().min(64.0) as u32;
+        if reach > 0 {
+            let sign = shrink_grow.signum();
+            k = self.pass(Op::Morph, &[k], size, &[0, reach], &[sign]);
+            k = self.pass(Op::Morph, &[k], size, &[1, reach], &[sign]);
+        }
+        let small = self.blur(k, [self.pixels(blur); 3]);
+        // Bring a reduced matte back to full size.
+        self.upsample(small)
+    }
+
+    fn size(&self) -> [u32; 2] {
+        self.rq.output_size
+    }
+
+    /// A length given as a fraction of image height, in pixels. Bounded so the
+    /// cost of a blur stays bounded too.
+    fn pixels(&self, fraction: f32) -> f32 {
+        fraction.clamp(-MAX_RADIUS, MAX_RADIUS) * self.size()[1] as f32
+    }
+
+    // ── Graph traversal ─────────────────────────────────────────────────────
+
+    /// The picture of `target`, and the rendered `alpha` node if one is asked for.
+    fn graph(
+        &mut self,
+        g: &'a NodeGraph,
+        target: NodeId,
+        alpha: Option<NodeId>,
+        source: Lazy,
+    ) -> Result<(Lazy, Option<TexId>), PlanError> {
+        let mut order = g.order_to(target)?;
+        if let Some(a) = alpha {
+            for n in g.order_to(a)? {
+                if !order.iter().any(|o| o.id == n.id) {
+                    order.push(n);
+                }
+            }
+        }
+        let mut uses: HashMap<NodeId, usize> = HashMap::new();
+        for n in &order {
+            for i in n.inputs.iter().copied().chain(n.key_input) {
+                *uses.entry(i).or_default() += 1;
+            }
+        }
+        if let Some(a) = alpha {
+            *uses.entry(a).or_default() += 1;
+        }
+        let mut values: HashMap<NodeId, Lazy> = HashMap::from([(INPUT, source)]);
+        for n in order {
+            // Anything read more than once is rendered once and shared.
+            for i in n.inputs.iter().copied().chain(n.key_input) {
+                if uses[&i] > 1 || n.key_input == Some(i) {
+                    let id = self.realize(&values[&i]);
+                    values.insert(i, Lazy::texture(id));
+                }
+            }
+            let value = self.node(g, n, &values)?;
+            values.insert(n.id, value);
+        }
+        let key = alpha.map(|a| {
+            let id = self.realize(&values[&a]);
+            values.insert(a, Lazy::texture(id));
+            id
+        });
+        let picture = values.remove(&target);
+        Ok((picture.expect("the target was just rendered"), key))
+    }
+
+    fn realize(&mut self, v: &Lazy) -> TexId {
+        if v.nodes.is_empty() && !v.raw {
+            return v.source;
+        }
+        self.emit_chain(v.clone(), None, 0)
+    }
+
+    fn emit_chain(&mut self, v: Lazy, out_block: Option<usize>, mode: u32) -> TexId {
+        let list = self.params.len() as u32;
+        self.params.extend(v.nodes.iter().map(|&n| n as f32));
+        let u = [
+            if v.raw {
+                self.input_block as u32 + 1
+            } else {
+                0
+            },
+            out_block.map_or(0, |b| b as u32 + 1),
+            list,
+            v.nodes.len() as u32,
+            mode,
+            v.key_from.is_some() as u32,
+        ];
+        let inputs = [v.source, v.key_from.unwrap_or(v.source), self.base];
+        self.pass(Op::Chain, &inputs, self.size(), &u, &[])
+    }
+
+    /// Correct the lens. A matte has no brightness to correct.
+    fn straighten(&mut self, tex: TexId, picture: bool) -> TexId {
+        let l = self.rq.lens;
+        if l == Lens::default() {
+            return tex;
+        }
+        if let Some(done) = self.straight.get(&tex) {
+            return *done;
+        }
+        let bend = l.distortion.clamp(-1.0, 1.0) * 0.35;
+        // Lines bent inward move the edges in; enlarge to keep them outside.
+        let zoom = 1.0 / (1.0 - bend).max(1.0);
+        let shift = |v: f32| 1.0 - v.clamp(-1.0, 1.0) * 0.005;
+        let f = [
+            bend,
+            zoom,
+            shift(l.red_fringe),
+            shift(l.blue_fringe),
+            l.vignette.clamp(0.0, 1.0) * 3.0,
+        ];
+        let u = [if picture {
+            self.input_block as u32 + 1
+        } else {
+            0
+        }];
+        let done = self.pass(Op::Lens, &[tex], self.textures[tex], &u, &f);
+        self.straight.insert(tex, done);
+        done
+    }
+
+    /// The clip's picture at a frame, with only the lens corrected.
+    fn source(&mut self, frame: u32) -> TexId {
+        let raw = self.frame_texture(frame);
+        self.straighten(raw, true)
+    }
+
+    /// The clip's unprocessed picture at a frame.
+    fn frame_texture(&mut self, frame: u32) -> TexId {
+        let same = |s: &&SourceFrame| s.frame == frame && s.matte.is_none();
+        if let Some(s) = self.sources.iter().find(same) {
+            return s.texture;
+        }
+        let texture = self.texture(self.rq.source_size);
+        self.sources.push(SourceFrame {
+            matte: None,
+            frame,
+            texture,
+        });
+        texture
+    }
+
+    /// What `node` receives when the clip is at another frame. The grade keeps
+    /// its present settings, so that only the picture differs.
+    fn neighbour(&mut self, g: &'a NodeGraph, node: &Node, frame: u32) -> Result<TexId, PlanError> {
+        let source = self.source(frame);
+        let here = std::mem::replace(&mut self.frame, frame);
+        let mut v = Lazy::raw(self.resample(source));
+        for (g, target) in self.done.clone() {
+            v = self.graph(g, target, None, v)?.0;
+        }
+        v = self
+            .graph(g, *node.inputs.first().unwrap_or(&INPUT), None, v)?
+            .0;
+        let id = self.realize(&v);
+        self.frame = here;
+        Ok(id)
+    }
+
+    /// Smaller copies of a picture, down to a size where a few pixels span any
+    /// likely movement.
+    fn pyramid(&mut self, picture: TexId) -> Vec<(TexId, [u32; 2])> {
+        let mut levels = Vec::new();
+        let (mut tex, mut size) = (picture, self.size());
+        while levels.is_empty() || (size[1] > 90 && levels.len() < 6) {
+            size = size.map(|s| s.div_ceil(2));
+            tex = self.pass(Op::Down, &[tex], size, &[2], &[]);
+            levels.push((tex, size));
+        }
+        levels
+    }
+
+    /// Where the content of a picture, given as its pyramid, is in another one.
+    /// The vectors count pixels at [`motion_scale`]. A `far` search finds faster
+    /// movement, but may take one part of a repeating pattern for another.
+    fn motion(&mut self, own: &[(TexId, [u32; 2])], other: TexId, far: bool) -> TexId {
+        let theirs = self.pyramid(other);
+        let mut motion = None;
+        for (&(a, size), &(b, _)) in own.iter().zip(&theirs).skip(finest(own)).rev() {
+            let inputs = [a, b, motion.unwrap_or(a)];
+            let u = [motion.is_some() as u32, far as u32];
+            motion = Some(self.pass(Op::Motion, &inputs, size, &u, &[]));
+        }
+        motion.expect("a pyramid has levels")
+    }
+
+    /// Replace what is in this frame but in neither of its neighbours.
+    fn remove_dirt(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        dirt: f32,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let at = self.frame;
+        if at == 0 || at + 1 >= self.rq.frames {
+            return Ok(source);
+        }
+        let size = self.size();
+        let own = self.pyramid(source);
+        let mut beside = [source; 2];
+        for (slot, frame) in beside.iter_mut().zip([at - 1, at + 1]) {
+            let other = self.neighbour(g, node, frame)?;
+            let motion = self.motion(&own, other, false);
+            *slot = self.pass(Op::Warp, &[other, motion], size, &[motion_scale(&own)], &[]);
+        }
+        let [a, b] = beside;
+        let threshold = 0.2 * 0.1f32.powf(dirt.clamp(0.0, 1.0));
+        let found = self.pass(Op::FindDirt, &[source, a, b], size, &[], &[threshold]);
+        Ok(self.pass(Op::FixDirt, &[source, a, b, found], size, &[], &[]))
+    }
+
+    /// Average a node's input with neighbouring frames along the motion.
+    fn temporal(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        nr: &NoiseReduction,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let (size, at) = (self.size(), self.frame);
+        let reach = nr.temporal_frames.min(MAX_TEMPORAL);
+        let last = self.rq.frames.max(at + 1) - 1;
+        let frames: Vec<u32> = (at.saturating_sub(reach)..=(at + reach).min(last))
+            .filter(|f| *f != at)
+            .collect();
+        let own = if nr.temporal_motion && !frames.is_empty() {
+            self.pyramid(source)
+        } else {
+            Vec::new()
+        };
+        let mut sum = source;
+        for (i, &frame) in frames.iter().enumerate() {
+            let other = self.neighbour(g, node, frame)?;
+            let motion = nr.temporal_motion.then(|| self.motion(&own, other, false));
+            let gain = if i + 1 == frames.len() {
+                1.0 / (frames.len() + 1) as f32
+            } else {
+                1.0
+            };
+            sum = self.pass(
+                Op::Temporal,
+                &[sum, source, other, motion.unwrap_or(source)],
+                size,
+                &[motion.is_some() as u32, motion_scale(&own)],
+                &[nr.temporal_luma * 0.12, nr.temporal_chroma * 0.24, gain],
+            );
+        }
+        Ok(sum)
+    }
+
+    /// Blur what moves between this frame and the next, or the one before at the
+    /// end. The blur is the same to both sides, so either will do.
+    fn motion_blur(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        shutter: f32,
+        block: usize,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let at = self.frame;
+        let beside = match at {
+            _ if at + 1 < self.rq.frames => at + 1,
+            0 => return Ok(source),
+            _ => at - 1,
+        };
+        let own = self.pyramid(source);
+        let other = self.neighbour(g, node, beside)?;
+        let motion = self.motion(&own, other, true);
+        let (scale, longest) = (motion_scale(&own), self.pixels(MAX_STREAK));
+        let reach = (longest / scale as f32).ceil() as u32;
+        let mut fastest = motion;
+        for axis in 0..2 {
+            let size = self.textures[motion];
+            fastest = self.pass(Op::Fastest, &[fastest], size, &[axis, reach], &[]);
+        }
+        Ok(self.pass(
+            Op::MotionBlur,
+            &[source, motion, fastest],
+            self.size(),
+            &[block as u32, scale],
+            &[shutter * 0.5, longest],
+        ))
+    }
+
+    fn node(
+        &mut self,
+        g: &'a NodeGraph,
+        n: &Node,
+        values: &HashMap<NodeId, Lazy>,
+    ) -> Result<Lazy, PlanError> {
+        let first = &values[n.inputs.first().ok_or(GraphError::NoInput(n.id))?];
+        let size = self.size();
+        match &n.kind {
+            NodeKind::Corrector { corrector } => {
+                let key = n.key_input.map(|k| values[&k].source);
+                if !n.enabled {
+                    let block = self.pack_node(&Corrector::default(), false)?;
+                    return Ok(first.clone().then(block));
+                }
+                let key = if corrector.object.is_active() {
+                    Some(self.object_key(&corrector.object, key))
+                } else {
+                    key
+                };
+                let key = if corrector.matte.is_active() {
+                    Some(self.matte_key(&corrector.matte, key)?)
+                } else {
+                    key
+                };
+                let key = if corrector.depth.enabled {
+                    Some(self.depth_key(&corrector.depth, key))
+                } else {
+                    key
+                };
+                let block = self.pack_node(corrector, key.is_some())?;
+                if is_spatial(corrector) {
+                    let source = self.realize(first);
+                    let nr = &corrector.noise_reduction;
+                    // Neighbours are used as they are, or each would need
+                    // neighbours of its own.
+                    let here = self.frame == self.rq.frame;
+                    let dirt = corrector.repair.dirt;
+                    let mut clean = source;
+                    if dirt > 0.0 && here {
+                        clean = self.remove_dirt(g, n, dirt, clean)?;
+                    }
+                    if uses_time(nr) && here {
+                        clean = self.temporal(g, n, nr, clean)?;
+                    }
+                    let shutter = corrector.motion_blur.shutter;
+                    if shutter > 0.0 && here {
+                        clean = self.motion_blur(g, n, shutter, block, clean)?;
+                    }
+                    let clean = self.moved(&corrector.sizing, clean);
+                    return Ok(self.spatial_node(corrector, block, source, clean, key));
+                }
+                if key.is_some() {
+                    let source = self.realize(first);
+                    let base = Lazy {
+                        key_from: key,
+                        ..Lazy::texture(source)
+                    };
+                    return Ok(base.then(block));
+                }
+                Ok(first.clone().then(block))
+            }
+            _ if !n.enabled
+                || (n.kind.is_mixer() && n.inputs.len() < 2 && n.kind != NodeKind::Combiner) =>
+            {
+                Ok(first.clone())
+            }
+            NodeKind::Effect { effect } => {
+                let source = self.realize(first);
+                self.effects.push(EffectCall {
+                    effect: effect.clone(),
+                    frame: self.frame,
+                    scale: size[1] as f64 / self.rq.source_size[1] as f64,
+                });
+                let u = [self.effects.len() as u32 - 1];
+                Ok(Lazy::texture(self.pass(
+                    Op::Effect,
+                    &[source],
+                    size,
+                    &u,
+                    &[],
+                )))
+            }
+            NodeKind::Parallel => {
+                let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
+                let mut acc = ids[0];
+                for (i, &id) in ids.iter().enumerate() {
+                    let u = [(i == 0) as u32, (i + 1 == ids.len()) as u32];
+                    acc = self.pass(Op::Parallel, &[acc, id], size, &u, &[]);
+                }
+                Ok(Lazy::texture(acc))
+            }
+            NodeKind::Layer { modes } => {
+                let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
+                let mut acc = ids[0];
+                for (i, &id) in ids.iter().enumerate().skip(1) {
+                    let mode = modes.get(i).copied().unwrap_or_default();
+                    acc = self.pass(Op::Layer, &[acc, id], size, &[mode.index()], &[]);
+                }
+                Ok(Lazy::texture(acc))
+            }
+            NodeKind::Combiner => {
+                let ids: Vec<TexId> = (0..3)
+                    .map(|i| n.inputs.get(i).unwrap_or(&n.inputs[0]))
+                    .map(|i| self.realize(&values[i]))
+                    .collect();
+                Ok(Lazy::texture(self.pass(Op::Combine, &ids, size, &[], &[])))
+            }
+            NodeKind::KeyMixer => {
+                let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
+                let mut acc = ids[0];
+                for &id in &ids[1..] {
+                    acc = self.pass(Op::KeyMix, &[acc, id], size, &[], &[]);
+                }
+                Ok(Lazy::texture(acc))
+            }
+        }
+    }
+
+    fn moved(&mut self, sizing: &NodeSizing, picture: TexId) -> TexId {
+        if sizing.is_neutral() {
+            return picture;
+        }
+        let size = self.size();
+        let f = Sizing {
+            pan: sizing.pan,
+            tilt: sizing.tilt,
+            zoom: sizing.zoom,
+            rotation: sizing.rotation,
+            flip_x: sizing.flip_x,
+            flip_y: sizing.flip_y,
+        }
+        .placement(size, size);
+        self.pass(Op::Resample, &[picture], size, &[], &f)
+    }
+
+    fn spatial_node(
+        &mut self,
+        c: &Corrector,
+        block: usize,
+        source: TexId,
+        mut clean: TexId,
+        key: Option<TexId>,
+    ) -> Lazy {
+        let size = self.size();
+        let b = block as u32;
+        let nr = &c.noise_reduction;
+        if nr.luma > 0.0 || nr.chroma > 0.0 {
+            for i in 0..nr.radius.clamp(1, 5) {
+                // Later, coarser scales see less noise, so the threshold drops.
+                let k = 0.5f32.powi(i as i32);
+                let f = [nr.luma * 0.12 * k, nr.chroma * 0.24 * k];
+                clean = self.pass(Op::Atrous, &[clean], size, &[1 << i], &f);
+            }
+        }
+        if nr.blend < 1.0 && clean != source {
+            clean = self.pass(Op::Lerp, &[source, clean], size, &[], &[nr.blend]);
+        }
+
+        if c.relight.enabled {
+            clean = self.relight(c, clean);
+        }
+
+        let finesse = &c.qualifier.finesse;
+        let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
+            let k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
+            self.refine_matte(k, finesse.shrink_grow, finesse.blur)
+        });
+
+        let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);
+        if c.primaries.midtone_detail != 0.0 {
+            let soft = self.blur(g, [self.pixels(0.02); 3]);
+            g = self.pass(
+                Op::Detail,
+                &[g, soft],
+                size,
+                &[],
+                &[c.primaries.midtone_detail],
+            );
+        }
+        if c.blur.sharpen > 0.0 {
+            let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
+            g = self.pass(
+                Op::Sharpen,
+                &[g, soft],
+                size,
+                &[],
+                &[c.blur.sharpen, c.blur.coring],
+            );
+        }
+        if c.blur.blur.iter().any(|&r| r > 0.0) {
+            let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
+            g = self.upsample(soft);
+        }
+        if c.glow.amount > 0.0 {
+            let threshold = 0.18 * c.glow.threshold.exp2();
+            let hot = self.pass(Op::GlowExtract, &[g], size, &[b], &[threshold]);
+            let soft = self.blur(hot, [self.pixels(c.glow.radius).max(0.5); 3]);
+            let [red, green, blue] = c.glow.tint.map(|t| t.max(0.0) * c.glow.amount);
+            let f = [red, green, blue, 0.0];
+            g = self.pass(Op::GlowAdd, &[g, soft], size, &[b], &f);
+        }
+        if c.mist.amount > 0.0 {
+            let light = self.pass(Op::GlowExtract, &[g], size, &[b], &[0.0]);
+            let soft = self.blur(light, [self.pixels(c.mist.radius).max(0.5); 3]);
+            let f = [c.mist.amount.min(1.0); 4];
+            g = self.pass(Op::GlowAdd, &[g, soft], size, &[b], &f);
+        }
+
+        let mut inputs = [Some(source), Some(g), matte, key];
+        for i in &mut inputs {
+            i.get_or_insert(source);
+        }
+        let ids = inputs.map(|i| i.expect("filled above"));
+        let u = [b, matte.is_some() as u32, key.is_some() as u32];
+        Lazy::texture(self.pass(Op::Finish, &ids, size, &u, &[]))
+    }
+
+    /// Gaussian blur; the result may be smaller than the input for wide radii.
+    fn blur(&mut self, src: TexId, sigma: [f32; 3]) -> TexId {
+        let widest = sigma.iter().copied().fold(0.0, f32::max);
+        if widest < 0.05 {
+            return src;
+        }
+        let mut factor = 1u32;
+        while widest / factor as f32 > MAX_SIGMA && factor < 32 {
+            factor *= 2;
+        }
+        let (mut tex, mut size) = (src, self.textures[src]);
+        if factor > 1 {
+            size = size.map(|s| s.div_ceil(factor));
+            tex = self.pass(Op::Down, &[tex], size, &[factor], &[]);
+        }
+        // The block average already contributed some blur; remove its variance.
+        let k = factor as f32;
+        let box_variance = (k * k - 1.0) / 12.0;
+        let s = sigma.map(|s| ((s * s - box_variance).max(0.0)).sqrt() / k);
+        let reach = (s.iter().copied().fold(0.0, f32::max) * 3.0).ceil() as u32;
+        for axis in 0..2 {
+            tex = self.pass(Op::Blur, &[tex], size, &[axis, reach], &s);
+        }
+        tex
+    }
+
+    fn upsample(&mut self, tex: TexId) -> TexId {
+        if self.textures[tex] == self.size() {
+            return tex;
+        }
+        self.pass(Op::Lerp, &[tex, tex], self.size(), &[], &[1.0])
+    }
+
+    // ── Packing ─────────────────────────────────────────────────────────────
+
+    fn pack_input(&mut self) -> usize {
+        let at = self.block(input::LEN);
+        let (src, tl) = (self.rq.source_space, self.rq.timeline);
+        self.put_transfer(at + input::TF, src);
+        self.put_matrix(at + input::MATRIX, &src.gamut.convert_to(tl.gamut));
+        self.put_transfer(at + input::TL_TF, tl);
+        self.params[at + input::BYPASS] = (src == tl) as u32 as f32;
+        at
+    }
+
+    fn pack_output(&mut self) -> Result<usize, PlanError> {
+        let at = self.block(output::LEN);
+        let (tl, out) = (self.rq.timeline, self.rq.output);
+        self.put(at + output::LUT, &[-1.0]);
+        if let Some(ratio) = self.rq.blanking.filter(|r| *r > 0.0 && r.is_finite()) {
+            let [w, h] = self.size().map(|s| s as f32);
+            let bars = [(w - h * ratio) * 0.5, (h - w / ratio) * 0.5];
+            self.put(at + output::BARS, &bars.map(|b| b.max(0.0).round()));
+        }
+        let framing = self.framing();
+        if self.rq.source_size != self.size() || framing != Sizing::default().into() {
+            // Grades must not lift the black around the picture.
+            let [a, b, x, c, d, y, _] = framing.placement(self.rq.source_size, self.size());
+            let [w, h] = self.rq.source_size.map(|s| s as f32);
+            self.put(at + output::EDGE, &[a, b, x, c, d, y, w, h]);
+        }
+        if self.rq.keep_timeline {
+            self.params[at + output::BYPASS] = 1.0;
+            return Ok(at);
+        }
+        if let Some(name) = self.rq.output_lut {
+            let (lut, offset) = self.table(name)?;
+            if lut.kind != LutKind::ThreeD {
+                return Err(PlanError::MissingLut(name.to_owned()));
+            }
+            self.put(at + output::LUT, &[offset as f32, lut.size as f32]);
+            return Ok(at);
+        }
+        let tone = out.resolve_tone_map(self.rq.source_space);
+        let gamut = render::rendering_gamut(tone, out.space.gamut);
+        let peak = out.effective_peak();
+        self.put_transfer(at + output::TL_TF, tl);
+        self.put_transfer(at + output::TF, out.space);
+        self.put_matrix(at + output::TO_RENDER, &tl.gamut.convert_to(gamut));
+        self.params[at + output::PEAK] = peak / 100.0;
+        self.params[at + output::CLAMP] = !out.space.transfer.is_scene_referred() as u32 as f32;
+        // Media that is not being rendered may legitimately sit on the gamut
+        // boundary, so only colors that arrive from a larger gamut are eased in.
+        let from_wider = tone != ToneMap::None || self.rq.source_space.gamut != out.space.gamut;
+        if out.gamut_compress && from_wider && !out.space.transfer.is_scene_referred() {
+            self.params[at + output::COMPRESS] = render::compress_scale();
+        }
+        let mut to_display = gamut.convert_to(out.space.gamut);
+        match tone {
+            ToneMap::Neutral => {
+                let ts = ToneScale::new(peak as f64);
+                self.params[at + output::TONE] = 1.0;
+                self.put(at + output::SCALE, &[ts.m2, ts.s2, ts.g, ts.toe]);
+            }
+            ToneMap::Aces1 { peak } => {
+                self.params[at + output::TONE] = 2.0;
+                self.put_matrix(
+                    at + output::AP0_TO_AP1,
+                    &Gamut::AcesAp0.convert_to(Gamut::AcesAp1),
+                );
+                to_display = Gamut::AcesAp1.convert_to(out.space.gamut);
+                if peak == render::Aces1Peak::SdrVideo {
+                    self.params[at + output::SURROUND] = render::ACES_DIM_SURROUND;
+                    self.params[at + output::ODT_SAT] = render::ACES_ODT_SATURATION;
+                }
+                self.params[at + output::NITS] = render::aces_peak_nits(peak) / 100.0;
+                self.params[at + output::PEAK] = render::aces_peak_nits(peak) / 100.0;
+                // The ACES transforms define their own clipping.
+                self.params[at + output::COMPRESS] = 0.0;
+                self.params[at + output::TABLE] = self.params.len() as f32;
+                self.params.extend(render::aces_tone_table(peak));
+            }
+            ToneMap::Aces2 { limit } => {
+                let limit = limit.gamut(out.space.gamut);
+                to_display = limit.convert_to(out.space.gamut);
+                self.params[at + output::TONE] = 3.0;
+                self.params[at + output::COMPRESS] = 0.0;
+                self.params[at + output::TABLE] = self.params.len() as f32;
+                self.params.extend(aces2::display_block(peak, limit).iter());
+            }
+            ToneMap::Auto | ToneMap::None => {}
+        }
+        self.put_matrix(at + output::TO_DISPLAY, &to_display);
+        Ok(at)
+    }
+
+    fn pack_node(&mut self, c: &Corrector, linked_key: bool) -> Result<usize, PlanError> {
+        let at = self.block(node::LEN);
+        let tl = self.rq.timeline;
+        let space = c.color_space.unwrap_or(tl);
+        let mut flags = 0;
+        self.put_transfer(at + node::TF, space);
+        self.put_transfer(at + node::TL_TF, tl);
+        if space != tl {
+            flags |= flag::CONVERT;
+            self.put_matrix(at + node::TO_NODE, &tl.gamut.convert_to(space.gamut));
+            self.put_matrix(at + node::FROM_NODE, &space.gamut.convert_to(tl.gamut));
+        }
+
+        flags |= self.pack_primaries(at, &c.primaries, space.gamut);
+        flags |= self.pack_log_wheels(at, &c.log_wheels);
+        flags |= self.pack_hdr(at, &c.hdr, space.gamut);
+        flags |= self.pack_mixer(at, &c.mixer);
+        flags |= self.pack_curves(at, &c.curves);
+        flags |= self.pack_perceptual(at, c, space.gamut);
+        flags |= self.pack_key(at, c, linked_key);
+        if c.despill.amount > 0.0 {
+            flags |= flag::DESPILL;
+            let (sin, cos) = (c.despill.hue * std::f32::consts::TAU).sin_cos();
+            self.put(at + node::DESPILL, &[cos, sin, c.despill.amount.min(1.0)]);
+        }
+
+        if c.blend != BlendMode::Normal || c.channels != [true; 3] {
+            flags |= flag::JOIN;
+            self.params[at + node::BLEND] = c.blend.index() as f32;
+            let kept = c.channels.map(|on| on as u32 as f32);
+            self.put(at + node::CHANNELS, &kept);
+        }
+        if c.grain.amount > 0.0 {
+            flags |= flag::GRAIN;
+            let seed = c.grain.seed.wrapping_mul(7919).wrapping_add(self.frame) & 0xFF_FFFF;
+            self.put(
+                at + node::GRAIN,
+                &[
+                    c.grain.amount,
+                    c.grain.size.max(0.0),
+                    c.grain.saturation,
+                    seed as f32,
+                ],
+            );
+        }
+        if let Some(r) = c
+            .lut
+            .as_ref()
+            .filter(|r| r.intensity > 0.0 && !r.name.is_empty())
+        {
+            let (lut, offset) = self.table(&r.name)?;
+            flags |= flag::LUT;
+            let kind = if lut.kind == LutKind::OneD { 0.0 } else { 1.0 };
+            self.put(
+                at + node::LUT,
+                &[offset as f32, kind, lut.size as f32, r.intensity],
+            );
+            self.put(at + node::LUT_MIN, &lut.domain_min);
+            let scale: [f32; 3] =
+                std::array::from_fn(|i| 1.0 / (lut.domain_max[i] - lut.domain_min[i]));
+            self.put(at + node::LUT_SCALE, &scale);
+        }
+        self.params[at + node::FLAGS] = flags as f32;
+        Ok(at)
+    }
+
+    fn pack_primaries(&mut self, at: usize, p: &Primaries, gamut: Gamut) -> u32 {
+        let mut flags = 0;
+        if p.temperature != 0.0 || p.tint != 0.0 {
+            flags |= flag::WHITE;
+            let m = white::balance_matrix(gamut, p.temperature as f64, p.tint as f64);
+            self.put_matrix(at + node::WHITE, &m);
+        }
+        let levels = p.levels();
+        for (c, l) in levels[..3].iter().enumerate() {
+            self.params[at + node::OFFSET + c] = l.offset;
+            self.params[at + node::LIFT + c] = l.lift;
+            self.params[at + node::GAIN + c] = l.gain;
+            self.params[at + node::INV_GAMMA + c] = l.power;
+        }
+        let y = levels[3];
+        self.put(
+            at + node::Y_OFFSET,
+            &[y.offset, y.lift, y.gain, y.power, p.lum_mix.max(0.0)],
+        );
+        if levels != Primaries::default().levels() {
+            flags |= flag::PRIMARY;
+        }
+        if p.contrast != 1.0 {
+            flags |= flag::CONTRAST;
+            let k = p.contrast.clamp(0.0, 1.95);
+            let slope = if k > 1.0 { 1.0 / (2.0 - k) } else { k };
+            self.put(at + node::CONTRAST, &[slope, p.pivot.clamp(0.01, 0.99)]);
+            if p.contrast_s_curve && k > 1.0 {
+                flags |= flag::S_CURVE;
+                self.put(at + node::S_CURVE, &s_curve(k));
+            }
+        }
+        if p.shadows != 0.0 || p.highlights != 0.0 {
+            flags |= flag::TONE;
+            let (s, h) = (p.shadows, p.highlights);
+            let bent = if h > 0.0 {
+                0.547 - 0.098 * h
+            } else {
+                0.543 + 0.064 * h
+            };
+            let knee = 1.5 * (h * (0.53 + 0.11 * h)).exp();
+            self.put(at + node::SHADOWS, &[s * (1.26 - 0.26 * s), h * bent, knee]);
+        }
+        if p.color_boost != 0.0 {
+            flags |= flag::BOOST;
+            // Taking color away works faster than adding it.
+            let v = p.color_boost;
+            self.params[at + node::BOOST] = if v > 0.0 { 0.425 * v } else { 0.425 / 0.7 * v };
+        }
+        if p.hue != 0.0 || p.saturation != 1.0 {
+            flags |= flag::SATURATION;
+            let m = saturation_matrix(p.saturation.max(0.0), p.hue);
+            self.put(at + node::SATURATION, m.as_flattened());
+        }
+        flags
+    }
+
+    fn pack_log_wheels(&mut self, at: usize, w: &LogWheels) -> u32 {
+        let low = w.low_range.clamp(0.01, 0.98);
+        let high = w.high_range.clamp(low + 0.01, 0.99);
+        // Upward, a wheel moves the end of the range by the share of the scale
+        // that the range covers; downward, by its full value.
+        let width = high - low + super::point::LOG_REACH[0] + super::point::LOG_REACH[1];
+        for (slot, z, f) in [
+            (
+                node::LOG_SHADOW,
+                &w.shadow,
+                &(|v: f32| if v > 0.0 { v } else { v / low }) as &dyn Fn(f32) -> f32,
+            ),
+            (node::LOG_MID, &w.midtone, &|v| v * 0.42 * width),
+            (node::LOG_MID_SKEW, &w.midtone, &|v| {
+                (1.3 - 0.73 * v).clamp(0.5, 2.0)
+            }),
+            (node::LOG_HIGH, &w.highlight, &|v| {
+                if v > 0.0 { v / (1.0 - high) } else { v }
+            }),
+        ] {
+            self.put(at + slot, &[z.r, z.g, z.b].map(|v| f(v + z.master)));
+        }
+        self.put(at + node::LOG_LOW_RANGE, &[low, high]);
+        let none = LogWheel::default();
+        if (w.shadow, w.midtone, w.highlight) == (none, none, none) {
+            0
+        } else {
+            flag::LOG_WHEELS
+        }
+    }
+
+    fn pack_hdr(&mut self, at: usize, h: &HdrWheels, gamut: Gamut) -> u32 {
+        // Cone responses in which saturation and balance work, from XYZ.
+        const CONES: Mat3 = [
+            [0.6904, 0.3960, -0.0479],
+            [0.1555, 0.7595, 0.0852],
+            [0.0773, 0.1803, 0.6852],
+        ];
+        let to_xyz = gamut.to_xyz_visible();
+        // Scaled to leave grey alone.
+        let even = |row: [f64; 3]| {
+            let sum: f64 = row.iter().sum();
+            row.map(|v| v / sum)
+        };
+        self.put(at + node::HDR_LUMA, &even(to_xyz[1]).map(|v| v as f32));
+        let cones = math::mul(&CONES, &to_xyz).map(even);
+        self.put_matrix(at + node::HDR_CONES, &cones);
+        self.put_matrix(at + node::HDR_FROM_CONES, &math::inverse(&cones));
+        let cones = math::mul(&super::point::BALANCE_CONES, &to_xyz).map(even);
+        self.put_matrix(at + node::HDR_CAT, &cones);
+        let back = math::mul(&to_xyz, &math::inverse(&cones));
+        self.put_matrix(at + node::HDR_CAT_XYZ, &back);
+        self.put_matrix(at + node::HDR_FROM_XYZ, &math::inverse(&to_xyz));
+        let gains = |z: &HdrZone| -> [f32; 3] {
+            let far = (z.x.hypot(z.y) / HdrZone::MOST_BALANCE).max(1.0);
+            [z.exposure, z.x / far, z.y / far]
+        };
+        self.put(at + node::HDR_GLOBAL, &gains(&h.global));
+        self.params[at + node::HDR_SAT] = h.global.saturation;
+        self.put(
+            at + node::HDR_CONTRAST,
+            &[h.contrast.max(0.0) - 1.0, h.pivot],
+        );
+        self.params[at + node::HDR_BLACK] = h.black_offset * BLACK_OFFSET;
+        let zones = h.zones();
+        let mut ramps = [[0.0; 2]; 6];
+        // From the middle outward, so that a steep zone can push the next one.
+        for (order, above) in [([2, 1, 0], false), ([3, 4, 5], true)] {
+            let mut end = None;
+            for i in order {
+                ramps[i] = ramp_of(zones[i], above, &mut end);
+            }
+        }
+        for (i, (z, ramp)) in zones.into_iter().zip(ramps).enumerate() {
+            let [e, x, y] = gains(z);
+            let values = [e, x, y, z.saturation, ramp[0], ramp[1]];
+            self.put(at + node::HDR_ZONES + i * 6, &values);
+        }
+        let more = self.params.len();
+        for e in &h.extra {
+            let ([stops, x, y], z) = (gains(&e.zone), &e.zone);
+            let [start, width] = ramp_of(z, e.above, &mut None);
+            let above = e.above as u32 as f32;
+            self.params
+                .extend([stops, x, y, z.saturation, start, width, above]);
+        }
+        self.put(at + node::HDR_MORE, &[more as f32, h.extra.len() as f32]);
+        let idle = h.black_offset == 0.0
+            && h.contrast == 1.0
+            && h.extra.iter().all(|e| e.zone.is_neutral())
+            && h.global.is_neutral()
+            && h.zones().iter().all(|z| z.is_neutral());
+        if idle { 0 } else { flag::HDR }
+    }
+
+    fn pack_mixer(&mut self, at: usize, m: &RgbMixer) -> u32 {
+        let rows = if m.monochrome {
+            [m.red; 3]
+        } else {
+            [m.red, m.green, m.blue]
+        };
+        self.put(at + node::MIXER, rows.as_flattened());
+        if rows == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            0
+        } else if m.preserve_luminance {
+            flag::MIXER | flag::PRESERVE_LUM
+        } else {
+            flag::MIXER
+        }
+    }
+
+    fn pack_curves(&mut self, at: usize, c: &Curves) -> u32 {
+        let mut flags = 0;
+        for (i, curve) in [&c.master, &c.y, &c.r, &c.g, &c.b].into_iter().enumerate() {
+            let mut slot = -1.0;
+            let mirror = i.checked_sub(1).map_or(1.0, |i| c.mirror[i]);
+            let idle = curve.is_neutral(|x| x) && mirror == 1.0;
+            if !idle && c.intensity > 0.0 {
+                flags |= flag::CURVES;
+                slot = self.params.len() as f32;
+                let values = curve.sample(CURVE_SIZE, Domain::Open);
+                let values = values.into_iter().map(|v| 0.5 + (v - 0.5) * mirror);
+                self.params.extend(values);
+            }
+            self.params[at + node::CURVES + i] = slot;
+        }
+        self.params[at + node::CURVE_MIX] = c.intensity;
+        if let Some(s) = c.soft_clip {
+            flags |= flag::SOFT_CLIP;
+            let soft = |v: f32| v.clamp(1e-5, 1.0) * 0.25;
+            self.put(
+                at + node::CLIP,
+                &[s.low, s.high, soft(s.low_soft), soft(s.high_soft)],
+            );
+        }
+        flags
+    }
+
+    /// Bake every hue-, luminance- and saturation-keyed tool into tables.
+    fn pack_perceptual(&mut self, at: usize, c: &Corrector, gamut: Gamut) -> u32 {
+        self.put_matrix(at + node::TO_LMS, &perceptual::rgb_to_lms(gamut));
+        self.put_matrix(at + node::FROM_LMS, &perceptual::lms_to_rgb(gamut));
+        self.put(
+            at + node::HUE_LUT,
+            &[-1.0, -1.0, -1.0, -1.0, c.slice.density],
+        );
+        let h = &c.hue_curves;
+        let mut active = c.slice.density != 0.0;
+        let or_one = |curve: &Curve, n: usize, d: Domain| {
+            if curve.is_empty() {
+                vec![1.0; n]
+            } else {
+                curve.sample(n, d)
+            }
+        };
+        let stops = |gain: f32| gain.max(1e-3).log2();
+
+        let slice_idle = c.slice.saturation == 1.0
+            && c.slice
+                .vectors()
+                .iter()
+                .all(|v| v.hue == 0.0 && v.saturation == 1.0 && v.density == 0.0);
+        let hue_idle = h.hue_vs_hue.is_neutral(|_| 0.0)
+            && h.hue_vs_sat.is_neutral(|_| 1.0)
+            && h.hue_vs_lum.is_neutral(|_| 1.0);
+        if !(slice_idle && hue_idle) {
+            active = true;
+            let shift = if h.hue_vs_hue.is_empty() {
+                vec![0.0; HUE_TABLE]
+            } else {
+                h.hue_vs_hue.sample(HUE_TABLE, Domain::Periodic)
+            };
+            let sat = or_one(&h.hue_vs_sat, HUE_TABLE, Domain::Periodic);
+            let lum = or_one(&h.hue_vs_lum, HUE_TABLE, Domain::Periodic);
+            self.params[at + node::HUE_LUT] = self.params.len() as f32;
+            for i in 0..HUE_TABLE {
+                let hue = i as f32 / (HUE_TABLE - 1) as f32;
+                let (dh, s, d) = slice_at(&c.slice, hue);
+                self.params
+                    .extend([shift[i] + dh, sat[i].max(0.0) * s, stops(lum[i]), d]);
+            }
+        }
+        if !h.lum_vs_sat.is_neutral(|_| 1.0) {
+            active = true;
+            self.params[at + node::LUM_LUT] = self.params.len() as f32;
+            self.params.extend(
+                h.lum_vs_sat
+                    .sample(AXIS_TABLE, Domain::Open)
+                    .iter()
+                    .map(|v| v.max(0.0)),
+            );
+        }
+        if !(h.sat_vs_sat.is_neutral(|_| 1.0) && h.sat_vs_lum.is_neutral(|_| 1.0)) {
+            active = true;
+            let sat = or_one(&h.sat_vs_sat, AXIS_TABLE, Domain::Open);
+            let lum = or_one(&h.sat_vs_lum, AXIS_TABLE, Domain::Open);
+            self.params[at + node::SAT_LUT] = self.params.len() as f32;
+            for i in 0..AXIS_TABLE {
+                self.params.extend([sat[i].max(0.0), stops(lum[i])]);
+            }
+        }
+        if c.warper
+            .points
+            .iter()
+            .any(|p| p.dx != 0.0 || p.dy != 0.0 || p.lum != 0.0)
+        {
+            active = true;
+            self.params[at + node::WARP] = self.params.len() as f32;
+            let table = bake_warp(&c.warper);
+            self.params.extend(table);
+        }
+        for (i, w) in c.warper.chroma_luma.iter().enumerate() {
+            self.params[at + node::AXIS + i] = -1.0;
+            if w.points.iter().any(|p| p.dx != 0.0 || p.dy != 0.0) {
+                active = true;
+                self.params[at + node::AXIS + i] = self.params.len() as f32;
+                let (sn, cs) = w.axis.to_radians().sin_cos();
+                self.put(at + node::AXIS_DIR + i * 2, &[cs, sn]);
+                self.params.extend(bake_axis(w));
+            }
+        }
+        if active { flag::PERCEPTUAL } else { 0 }
+    }
+
+    fn pack_key(&mut self, at: usize, c: &Corrector, linked: bool) -> u32 {
+        let mut flags = 0;
+        let q = &c.qualifier;
+        if q.enabled {
+            flags |= flag::QUALIFIER | flag::KEYED;
+            let mode = match q.mode {
+                QualifierMode::Hsl => 0.0,
+                QualifierMode::Rgb => 1.0,
+                QualifierMode::Luma => 2.0,
+                QualifierMode::ThreeD => 3.0,
+            };
+            self.put(at + node::Q_MODE, &[mode, q.invert as u32 as f32]);
+            self.put(
+                at + node::Q_HUE,
+                &[q.hue_center.rem_euclid(1.0), q.hue_width * 0.5, q.hue_soft],
+            );
+            let band = |b: &Band| [b.low, b.high, b.low_soft, b.high_soft];
+            self.put(at + node::Q_SAT, &band(&q.saturation));
+            self.put(at + node::Q_LUM, &band(&q.luminance));
+            for (i, b) in [&q.red, &q.green, &q.blue].into_iter().enumerate() {
+                self.put(at + node::Q_RGB + i * 4, &band(b));
+            }
+            let samples = self.params.len() as f32;
+            let kept = q.samples.len().min(64);
+            self.params.extend(q.samples[..kept].iter().flatten());
+            self.put(
+                at + node::Q_SAMPLES,
+                &[samples, kept as f32, q.tolerance, q.softness],
+            );
+            let f = &q.finesse;
+            self.put(
+                at + node::Q_LEVELS,
+                &[f.black_clip, f.white_clip, f.clean_black, f.clean_white],
+            );
+            self.params[at + node::Q_IN_OUT] = f.in_out;
+        }
+        let windows: Vec<&Window> = c.windows.iter().filter(|w| w.enabled).collect();
+        if !windows.is_empty() {
+            flags |= flag::KEYED;
+            let first = self.block(window::LEN * windows.len());
+            self.put(at + node::WINDOWS, &[first as f32, windows.len() as f32]);
+            for (i, w) in windows.iter().enumerate() {
+                self.pack_window(first + i * window::LEN, w);
+            }
+        }
+        let k = &c.key;
+        if linked || !k.is_neutral() {
+            flags |= flag::KEYED;
+        }
+        self.put(
+            at + node::KEY_GAIN,
+            &[k.gain, k.offset, k.invert as u32 as f32],
+        );
+        flags
+    }
+
+    fn pack_window(&mut self, at: usize, w: &Window) {
+        let [width, height] = self.size().map(|v| v as f32);
+        let aspect = width / height;
+        let (center, size, rotation) = w.placed(self.frame);
+        let size = size.map(|s| s.max(1e-4));
+        let (kind, soft, outline) = match &w.shape {
+            WindowShape::Linear { softness } => (0.0, *softness, Vec::new()),
+            WindowShape::Circle { softness } => (1.0, [*softness; 4], Vec::new()),
+            WindowShape::Polygon { points, softness } => (2.0, [*softness; 4], points.clone()),
+            WindowShape::Curve { points, softness } => (2.0, [*softness; 4], flatten(points)),
+            WindowShape::Gradient { softness } => (3.0, [*softness; 4], Vec::new()),
+        };
+        // An outline that encloses nothing selects nothing.
+        let hollow = kind == 2.0 && outline.len() < 3;
+        let mode = match w.mode {
+            WindowMode::Add => 0.0,
+            WindowMode::Subtract => 1.0,
+            WindowMode::Intersect => 2.0,
+        };
+        let opacity = if hollow {
+            0.0
+        } else {
+            w.opacity.clamp(0.0, 1.0)
+        };
+        let kind = if hollow { 1.0 } else { kind };
+        self.put(
+            at + window::KIND,
+            &[kind, mode, w.invert as u32 as f32, opacity],
+        );
+        self.put(at + window::CENTER, &[center[0] * aspect, center[1]]);
+        let (sn, cs) = rotation.to_radians().sin_cos();
+        self.put(at + window::COS, &[cs, sn]);
+        self.put(at + window::SIZE, &size);
+        self.put(at + window::SOFT, &soft);
+        self.put(
+            at + window::POINTS,
+            &[self.params.len() as f32, outline.len() as f32],
+        );
+        self.params.extend(
+            outline
+                .iter()
+                .flat_map(|p| [p[0] * size[0], p[1] * size[1]]),
+        );
+    }
+}
+
+impl Lazy {
+    fn raw(source: TexId) -> Self {
+        Self {
+            raw: true,
+            ..Self::texture(source)
+        }
+    }
+    fn texture(source: TexId) -> Self {
+        Self {
+            source,
+            raw: false,
+            key_from: None,
+            nodes: Vec::new(),
+        }
+    }
+    fn then(mut self, block: usize) -> Self {
+        self.nodes.push(block);
+        self
+    }
+}
+
+fn uses_time(nr: &NoiseReduction) -> bool {
+    nr.temporal_frames > 0 && (nr.temporal_luma > 0.0 || nr.temporal_chroma > 0.0) && nr.blend > 0.0
+}
+
+fn is_spatial(c: &Corrector) -> bool {
+    let nr = &c.noise_reduction;
+    c.primaries.midtone_detail != 0.0
+        || !c.sizing.is_neutral()
+        || c.repair.dirt > 0.0
+        || c.blur.sharpen > 0.0
+        || c.blur.blur.iter().any(|&r| r > 0.0)
+        || c.glow.amount > 0.0
+        || c.mist.amount > 0.0
+        || c.motion_blur.shutter > 0.0
+        || c.relight.enabled
+        || ((nr.luma > 0.0 || nr.chroma > 0.0) && nr.blend > 0.0)
+        || uses_time(nr)
+        || (c.qualifier.enabled && c.qualifier.finesse.is_spatial())
+}
+
+/// Hue shift (turns), saturation gain and density of the slice at a hue.
+fn slice_at(s: &ColorSlice, hue: f32) -> (f32, f32, f32) {
+    let vectors = s.vectors();
+    let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-15.0, 15.0) / 360.0;
+    let n = vectors.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, mut b) = (center(i), center(j));
+        let mut h = hue;
+        if j == 0 {
+            b += 1.0;
+            if h < a {
+                h += 1.0;
+            }
+        }
+        if h >= a && h < b {
+            let w = math::ramp(a, b, h);
+            let m = |f: fn(&SliceVector) -> f32| math::mix(f(vectors[i]), f(vectors[j]), w);
+            return (
+                m(|v| v.hue) / 360.0,
+                m(|v| v.saturation).max(0.0) * s.saturation,
+                m(|v| v.density),
+            );
+        }
+    }
+    (0.0, s.saturation, 0.0)
+}
+
+/// Catmull–Rom surface through the values of a grid.
+fn smooth(at: impl Fn(i64, i64) -> f32, x: f32, y: f32) -> f32 {
+    let cubic = |p: [f32; 4], t: f32| {
+        p[1] + 0.5
+            * t
+            * (p[2] - p[0]
+                + t * (2.0 * p[0] - 5.0 * p[1] + 4.0 * p[2] - p[3]
+                    + t * (3.0 * (p[1] - p[2]) + p[3] - p[0])))
+    };
+    let (x0, y0) = (x.floor() as i64, y.floor() as i64);
+    let rows = std::array::from_fn(|r| {
+        let row = std::array::from_fn(|c| at(x0 - 1 + c as i64, y0 - 1 + r as i64));
+        cubic(row, x - x0 as f32)
+    });
+    cubic(rows, y - y0 as f32)
+}
+
+/// Movement of chroma and luma over a fine table, luma running fastest.
+fn bake_axis(w: &AxisWarp) -> Vec<f32> {
+    let (cn, ln) = (AxisWarp::COLUMNS as i64 - 1, AxisWarp::ROWS as i64 - 1);
+    let mut grid = vec![[0.0f32; 2]; ((cn + 1) * (ln + 1)) as usize];
+    for p in &w.points {
+        if p.chroma as i64 <= cn && p.luma as i64 <= ln {
+            grid[p.chroma as usize * (ln as usize + 1) + p.luma as usize] = [p.dx, p.dy];
+        }
+    }
+    let at = |c: i64, l: i64| grid[(c.clamp(0, cn) * (ln + 1) + l.clamp(0, ln)) as usize];
+    let step = |i: usize, n: i64| i as f32 / (AXIS_GRID - 1) as f32 * n as f32;
+    let mut out = Vec::with_capacity(AXIS_GRID * AXIS_GRID * 2);
+    for i in 0..AXIS_GRID {
+        for j in 0..AXIS_GRID {
+            for k in 0..2 {
+                out.push(smooth(|c, l| at(c, l)[k], step(i, cn), step(j, ln)));
+            }
+        }
+    }
+    out
+}
+
+/// Spread the moved grid points over a fine polar table with a smooth surface.
+fn bake_warp(w: &ColorWarper) -> Vec<f32> {
+    let (hn, sn) = (
+        w.hue_steps.clamp(3, 64) as usize,
+        w.sat_steps.clamp(1, 32) as usize,
+    );
+    let mut grid = vec![[0.0f32; 3]; hn * (sn + 1)];
+    for p in &w.points {
+        // The center is shared by every hue and stays put.
+        if (p.hue as usize) < hn && (1..=sn).contains(&(p.sat as usize)) {
+            grid[p.hue as usize * (sn + 1) + p.sat as usize] = [p.dx, p.dy, p.lum];
+        }
+    }
+    let at = |h: i64, s: i64| {
+        let h = h.rem_euclid(hn as i64) as usize;
+        grid[h * (sn + 1) + s.clamp(0, sn as i64) as usize]
+    };
+    let mut out = Vec::with_capacity(WARP_HUES * WARP_SATS * 3);
+    for i in 0..WARP_HUES {
+        let h = i as f32 / WARP_HUES as f32 * hn as f32;
+        for j in 0..WARP_SATS {
+            let s = j as f32 / (WARP_SATS - 1) as f32 * sn as f32;
+            for k in 0..3 {
+                out.push(smooth(|h, s| at(h, s)[k], h, s));
+            }
+        }
+    }
+    out
+}
+
+/// Closed Bézier outline to line segments.
+fn flatten(points: &[[f32; 6]]) -> Vec<[f32; 2]> {
+    const STEPS: usize = 12;
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n * STEPS);
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        for s in 0..STEPS {
+            let t = s as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            out.push(std::array::from_fn(|k| {
+                u * u * u * a[k]
+                    + 3.0 * u * u * t * (a[k] + a[k + 4])
+                    + 3.0 * u * t * t * (b[k] + b[k + 2])
+                    + t * t * t * b[k]
+            }));
+        }
+    }
+    out
+}
+
+/// Offsets must be exactly representable in the `f32` parameter buffer.
+const _: () = assert!(block::node::LEN * 1024 < 1 << 24);

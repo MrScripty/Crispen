@@ -1,0 +1,1065 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crispen_core::cdl::Cdl;
+use crispen_core::color::ColorSpace;
+use crispen_core::engine::plan::RenderRequest;
+use crispen_core::grade::animate::{merge_params, node_param};
+use crispen_core::grade::limits;
+use crispen_core::grade::*;
+use crispen_core::scopes::Scopes;
+use crispen_core::{Image, Lens, Lut, LutLibrary, NoMasks, Sizing, View};
+use crispen_io::{MediaInfo, RawSettings, StillFormat};
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{Engine, FrameOptions, Rendered, Shot};
+use crate::export::{ExportJob, ExportRequest};
+use crate::masks::{ClipMasks, MaskLibrary, SavedDepth, SavedObject};
+use crate::project::*;
+use crate::{Error, Result, not_found, shared};
+
+const HISTORY: usize = 200;
+
+/// Where a new node goes, relative to an existing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NodePlacement {
+    #[default]
+    After,
+    Before,
+    /// Beside the node, averaged with it.
+    Parallel,
+    /// On top of the node, blended by its key.
+    Layer,
+    /// Affects what the node's key leaves out.
+    Outside,
+    /// Three nodes that grade red, green and blue separately.
+    SplitterCombiner,
+}
+
+/// The project file: the project plus its lookup tables as `.cube` text.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectFile {
+    project: Project,
+    #[serde(default)]
+    luts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    objects: Vec<SavedObject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depths: Vec<SavedDepth>,
+}
+
+/// A project being worked on.
+pub struct Session {
+    project: Arc<Project>,
+    luts: Arc<LutLibrary>,
+    pub(crate) masks: Arc<MaskLibrary>,
+    /// [`MaskLibrary::changes`] when the project was saved.
+    saved_masks: u64,
+    undo: Vec<Arc<Project>>,
+    redo: Vec<Arc<Project>>,
+    /// Consecutive edits with the same key become one undo step.
+    merging: Option<String>,
+    revision: u64,
+    saved: Arc<Project>,
+    path: Option<PathBuf>,
+    pub(crate) engine: Engine,
+    exports: Vec<Arc<ExportJob>>,
+    #[cfg(feature = "objects")]
+    pub(crate) finder: Arc<crate::objects::Finder>,
+    #[cfg(feature = "objects")]
+    pub(crate) objects: Vec<Arc<crate::objects::ObjectJob>>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Background work ends with its session.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop_work();
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self::with_engine(Engine::new())
+    }
+
+    pub fn with_engine(engine: Engine) -> Self {
+        let project = Arc::new(Project::default());
+        Self {
+            saved: project.clone(),
+            project,
+            luts: Arc::default(),
+            masks: Arc::default(),
+            saved_masks: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            merging: None,
+            revision: 1,
+            path: None,
+            engine,
+            exports: Vec::new(),
+            #[cfg(feature = "objects")]
+            finder: Arc::default(),
+            #[cfg(feature = "objects")]
+            objects: Vec::new(),
+        }
+    }
+
+    // ── Project ─────────────────────────────────────────────────────────────
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// The project as it is now, unaffected by later edits.
+    pub fn snapshot(&self) -> Arc<Project> {
+        self.project.clone()
+    }
+
+    pub fn luts(&self) -> &LutLibrary {
+        &self.luts
+    }
+
+    /// Outlines of the objects that nodes are limited to.
+    pub fn masks(&self) -> &MaskLibrary {
+        &self.masks
+    }
+
+    pub fn device_name(&self) -> String {
+        self.engine.device_name()
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Changes whenever a render could look different.
+    pub fn revision(&self) -> u64 {
+        self.revision + self.masks.changes()
+    }
+
+    pub fn is_modified(&self) -> bool {
+        !Arc::ptr_eq(&self.project, &self.saved) || self.masks.changes() != self.saved_masks
+    }
+
+    fn replace(
+        &mut self,
+        project: Project,
+        luts: LutLibrary,
+        masks: MaskLibrary,
+        path: Option<PathBuf>,
+    ) {
+        #[cfg(feature = "objects")]
+        self.objects.iter().for_each(|j| j.cancel());
+        // The revision must not fall when the new library counts from zero.
+        self.revision += self.masks.changes();
+        self.saved_masks = masks.changes();
+        self.masks = Arc::new(masks);
+        self.project = Arc::new(project);
+        self.saved = self.project.clone();
+        self.luts = Arc::new(luts);
+        self.undo.clear();
+        self.redo.clear();
+        self.merging = None;
+        self.revision += 1;
+        self.path = path;
+    }
+
+    /// Start over with an empty project.
+    pub fn reset(&mut self) {
+        self.replace(
+            Project::default(),
+            LutLibrary::default(),
+            MaskLibrary::default(),
+            None,
+        );
+    }
+
+    pub fn open(&mut self, path: &Path) -> Result<()> {
+        let (project, luts, masks) = read_project(path)?;
+        self.replace(project, luts, masks, Some(path.to_owned()));
+        Ok(())
+    }
+
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        let fail = |message: String| Error::Project {
+            path: path.display().to_string(),
+            message,
+        };
+        let luts = self.luts.names().map(|n| {
+            (
+                n.to_owned(),
+                self.luts.get(n).expect("listed by the library").to_cube(),
+            )
+        });
+        // Counted first, so that outlines found meanwhile stay unsaved changes.
+        let changes = self.masks.changes();
+        let file = ProjectFile {
+            project: (*self.project).clone(),
+            luts: luts.collect(),
+            objects: self.masks.save(&self.project),
+            depths: self.masks.save_depths(&self.project),
+        };
+        let text = serde_json::to_string_pretty(&file).map_err(|e| fail(e.to_string()))?;
+        let partial = path.with_extension(format!("partial-{}", std::process::id()));
+        let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&partial);
+            return Err(fail(e.to_string()));
+        }
+        self.saved = self.project.clone();
+        self.saved_masks = changes;
+        self.path = Some(path.to_owned());
+        Ok(())
+    }
+
+    /// Change the project as one undo step. Nothing changes when `f` or the
+    /// checks afterwards fail. Pass the same `merge` key for every step of a
+    /// drag to make the whole drag one step.
+    pub fn edit<T>(
+        &mut self,
+        merge: Option<&str>,
+        f: impl FnOnce(&mut Project) -> Result<T>,
+    ) -> Result<T> {
+        let mut next = (*self.project).clone();
+        let result = f(&mut next)?;
+        next.check(Some(&self.project))?;
+        if next == *self.project {
+            return Ok(result);
+        }
+        let continues = merge.is_some() && self.merging.as_deref() == merge;
+        let before = std::mem::replace(&mut self.project, Arc::new(next));
+        if !continues {
+            self.undo.push(before);
+            if self.undo.len() > HISTORY {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.merging = merge.map(str::to_owned);
+        self.revision += 1;
+        Ok(result)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(p) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.project, p));
+        self.merging = None;
+        self.revision += 1;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(p) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.project, p));
+        self.merging = None;
+        self.revision += 1;
+        true
+    }
+
+    // ── Clips ───────────────────────────────────────────────────────────────
+
+    /// Add a still, numbered sequence (`shot.####.exr`) or video. Without a
+    /// `space`, the file's own tag or the convention for its type is used.
+    pub fn import(&mut self, path: &Path, space: Option<ColorSpace>) -> Result<ClipId> {
+        let path = std::path::absolute(path)
+            .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+        self.engine.forget(&path);
+        let info = self.engine.info(&path)?.clone();
+        self.edit(None, |p| {
+            let clip = new_clip(p, &info, space);
+            let id = clip.id;
+            p.clips.push(Arc::new(clip));
+            Ok(id)
+        })
+    }
+
+    pub fn remove_clip(&mut self, id: ClipId) -> Result<()> {
+        self.edit(None, |p| {
+            p.clip(id)?;
+            p.clips.retain(|c| c.id != id);
+            Ok(())
+        })
+    }
+
+    pub fn media_info(&mut self, id: ClipId) -> Result<MediaInfo> {
+        let path = self.project.clip(id)?.path.clone();
+        Ok(self.engine.info(&path)?.clone())
+    }
+
+    /// Whether a clip can be developed with these settings.
+    pub fn check_raw(&mut self, id: ClipId, raw: &RawSettings) -> Result<()> {
+        raw.check().map_err(|e| Error::Invalid(e.to_string()))?;
+        let info = self.media_info(id)?;
+        let Some(shot) = info.raw else {
+            return Err(Error::Invalid(format!(
+                "{} has no raw settings; only Blackmagic RAW does",
+                info.path.display()
+            )));
+        };
+        match raw.iso {
+            Some(iso) if iso != shot.iso && !shot.isos.contains(&iso) => Err(Error::Invalid(
+                format!("this clip offers ISO {:?}", shot.isos),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Develop a camera raw clip differently. Settings left out are as the
+    /// camera recorded them.
+    pub fn set_raw(&mut self, id: ClipId, raw: RawSettings, merge: Option<&str>) -> Result<()> {
+        self.check_raw(id, &raw)?;
+        self.edit(merge, |p| {
+            p.clip_mut(id)?.raw = raw;
+            Ok(())
+        })
+    }
+
+    /// Put a clip into a group, creating the group, or take it out.
+    pub fn set_group(&mut self, id: ClipId, group: Option<&str>) -> Result<()> {
+        self.edit(None, |p| {
+            if let Some(g) = group {
+                if g.trim().is_empty() {
+                    return Err(Error::Invalid("a group needs a name".into()));
+                }
+                p.groups.entry(g.to_owned()).or_default();
+            }
+            p.clip_mut(id)?.group = group.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    /// Start a new version from the current grade, or a fresh one.
+    pub fn add_version(&mut self, id: ClipId, name: Option<&str>, fresh: bool) -> Result<usize> {
+        self.edit(None, |p| {
+            let c = p.clip_mut(id)?;
+            let grade = if fresh {
+                Grade::default()
+            } else {
+                c.grade().clone()
+            };
+            let name = name.map_or_else(
+                || format!("Version {}", c.versions.len() + 1),
+                str::to_owned,
+            );
+            c.versions.push(Version { name, grade });
+            c.active_version = c.versions.len() - 1;
+            Ok(c.active_version)
+        })
+    }
+
+    pub fn select_version(&mut self, id: ClipId, index: usize) -> Result<()> {
+        self.edit(None, |p| {
+            let c = p.clip_mut(id)?;
+            if index >= c.versions.len() {
+                return Err(not_found("version", index));
+            }
+            c.active_version = index;
+            Ok(())
+        })
+    }
+
+    // ── Grades ──────────────────────────────────────────────────────────────
+
+    pub fn add_node(
+        &mut self,
+        t: Target,
+        beside: Option<NodeId>,
+        at: NodePlacement,
+    ) -> Result<NodeId> {
+        self.edit(None, |p| {
+            let g = &mut p.grade_mut(t)?.graph;
+            let beside = beside.unwrap_or(g.output);
+            if beside == INPUT {
+                return Ok(g.append(Corrector::default()));
+            }
+            Ok(match at {
+                NodePlacement::After => g.insert_after(beside, Corrector::default())?,
+                NodePlacement::Before => g.insert_before(beside, Corrector::default())?,
+                NodePlacement::Parallel => g.add_parallel(beside)?,
+                NodePlacement::Layer => g.add_layer(beside)?,
+                NodePlacement::Outside => g.add_outside(beside)?,
+                NodePlacement::SplitterCombiner => g.add_splitter_combiner(beside)?[0],
+            })
+        })
+    }
+
+    /// Edit a graph's structure directly.
+    pub fn edit_graph<T>(
+        &mut self,
+        t: Target,
+        f: impl FnOnce(&mut NodeGraph) -> std::result::Result<T, GraphError>,
+    ) -> Result<T> {
+        self.edit(None, |p| Ok(f(&mut p.grade_mut(t)?.graph)?))
+    }
+
+    /// Change a node's parameters in place.
+    pub fn edit_node(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        merge: Option<&str>,
+        f: impl FnOnce(&mut Corrector),
+    ) -> Result<()> {
+        self.edit(merge, |p| {
+            f(p.grade_mut(t)?.graph.corrector_mut(node)?);
+            Ok(())
+        })
+    }
+
+    /// Merge a partial JSON object into a node's parameters (RFC 7386).
+    /// Unknown names and values out of range are refused. On an effect, null
+    /// restores a default.
+    pub fn set_params(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        patch: &serde_json::Value,
+        merge: Option<&str>,
+    ) -> Result<()> {
+        self.change_params(t, node, patch, None, merge)
+    }
+
+    /// Like [`Self::set_params`], but where a changed parameter is animated,
+    /// its value is keyed at `frame`.
+    pub fn set_params_at(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        patch: &serde_json::Value,
+        frame: u32,
+        merge: Option<&str>,
+    ) -> Result<()> {
+        self.change_params(t, node, patch, Some(frame), merge)
+    }
+
+    fn change_params(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        patch: &serde_json::Value,
+        frame: Option<u32>,
+        merge: Option<&str>,
+    ) -> Result<()> {
+        #[cfg(feature = "ofx")]
+        if self.project.grade(t)?.graph.node(node)?.effect().is_some() {
+            return self.set_effect_params(t, node, patch, frame, merge);
+        }
+        let mut next = self.project.grade(t)?.graph.corrector(node)?.clone();
+        let before = next.matte.file();
+        merge_params(&mut next, patch)?;
+        let file = next.matte.file();
+        if file != before && !file.path.is_empty() {
+            self.engine.matte_info(&file)?;
+        }
+        self.edit(merge, |p| {
+            p.grade_mut(t)?.change_node(node, frame, |kind| {
+                if let NodeKind::Corrector { corrector } = kind {
+                    merge_params(corrector, patch)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Layers of an OpenEXR file that a node's matte can be read from.
+    pub fn matte_layers(&self, file: &Path) -> Result<Vec<String>> {
+        Ok(crispen_io::Media::layers(file)?)
+    }
+
+    /// Limit a node with a matte from another file.
+    pub fn use_matte(&mut self, t: Target, node: NodeId, file: &Path) -> Result<()> {
+        self.engine.info(file)?;
+        let path = file.to_string_lossy().into_owned();
+        self.edit_node(t, node, None, |c| {
+            (c.matte.path, c.matte.enabled) = (path, true);
+            c.matte.layer.clear();
+        })
+    }
+
+    /// Make a clip the left eye of a stereoscopic shot, change how its eyes line
+    /// up, or with `None` make it an ordinary one.
+    pub fn set_stereo(
+        &mut self,
+        clip: ClipId,
+        stereo: Option<Stereo>,
+        merge: Option<&str>,
+    ) -> Result<()> {
+        if let Some(s) = &stereo {
+            self.engine.info(&s.right)?;
+        }
+        self.edit(merge, |p| {
+            p.clip_mut(clip)?.stereo = stereo;
+            Ok(())
+        })
+    }
+
+    /// Replace a whole grade, for example with one from another clip.
+    pub fn set_grade(&mut self, t: Target, grade: Grade) -> Result<()> {
+        self.edit(None, |p| {
+            *p.grade_mut(t)? = grade;
+            Ok(())
+        })
+    }
+
+    /// Put a grade behind the one that is there, keyframes included.
+    pub fn append_grade(&mut self, t: Target, grade: &Grade) -> Result<()> {
+        self.edit(None, |p| {
+            let own = p.grade_mut(t)?;
+            let ids = own.graph.append_graph(&grade.graph);
+            for a in &grade.animation {
+                if let Some(node) = ids.get(&a.node) {
+                    own.animation.push(Animation {
+                        node: *node,
+                        ..a.clone()
+                    });
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Share a node under a name, or no longer. Nodes of one name have the same
+    /// settings in every grade of the project; editing one edits all. A node
+    /// that takes a name already in use takes over its settings.
+    pub fn share_node(&mut self, t: Target, node: NodeId, name: Option<&str>) -> Result<()> {
+        if name.is_some_and(|n| n.trim().is_empty()) {
+            return Err(Error::Invalid("a shared node needs a name".into()));
+        }
+        self.edit(None, |p| {
+            let graph = &mut p.grade_mut(t)?.graph;
+            graph.corrector(node)?;
+            graph.node_mut(node)?.shared = name.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    /// Names of the project's shared nodes.
+    pub fn shared_nodes(&self) -> Vec<String> {
+        shared::names(&self.project)
+    }
+
+    /// Key a numeric parameter such as `primaries.gain.master`. Without a
+    /// value, its present value is keyed.
+    pub fn set_keyframe(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        path: &str,
+        frame: u32,
+        value: Option<f32>,
+        interpolation: Interpolation,
+    ) -> Result<()> {
+        #[cfg(feature = "ofx")]
+        let effect = self.keyable_effect(t, node, path)?;
+        #[cfg(not(feature = "ofx"))]
+        let effect = None;
+        self.edit(None, |p| {
+            let grade = p.grade_mut(t)?;
+            let slot = grade.graph.node_mut(node)?;
+            if let Some(effect) = effect {
+                slot.kind = NodeKind::Effect { effect };
+            }
+            let now = node_param(&slot.kind, path)?;
+            if let (NodeKind::Corrector { .. }, Some(v)) = (&slot.kind, value) {
+                limits::check(path, v.into())?;
+            }
+            let track = grade
+                .animation
+                .iter()
+                .position(|a| a.node == node && a.path == path);
+            let i = track.unwrap_or_else(|| {
+                grade.animation.push(Animation {
+                    node,
+                    path: path.into(),
+                    keys: Vec::new(),
+                });
+                grade.animation.len() - 1
+            });
+            let track = &mut grade.animation[i];
+            let value = value.or_else(|| track.value_at(frame)).unwrap_or(now);
+            if !value.is_finite() {
+                return Err(Error::Invalid("a keyframe needs a finite value".into()));
+            }
+            track.set_key(Keyframe {
+                frame,
+                value,
+                interpolation,
+            });
+            Ok(())
+        })
+    }
+
+    /// Remove one key, or the whole track.
+    pub fn remove_keyframe(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        path: &str,
+        frame: Option<u32>,
+    ) -> Result<()> {
+        self.edit(None, |p| {
+            let a = &mut p.grade_mut(t)?.animation;
+            let track = a.iter_mut().find(|a| a.node == node && a.path == path);
+            let track = track.ok_or_else(|| not_found("keyframe track", path))?;
+            let before = track.keys.len();
+            track.keys.retain(|k| frame.is_some_and(|f| f != k.frame));
+            if track.keys.len() == before {
+                return Err(not_found("keyframe", frame.unwrap_or_default()));
+            }
+            Ok(())
+        })
+    }
+
+    // ── Stills, tables and CDL ──────────────────────────────────────────────
+
+    pub fn grab_still(&mut self, clip: ClipId, frame: u32, name: Option<&str>) -> Result<StillId> {
+        self.edit(None, |p| {
+            let c = p.clip(clip)?.clone();
+            let id = p.stills.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+            let still = Still {
+                id,
+                name: name.map_or_else(|| format!("{} {id}", c.name), str::to_owned),
+                frame,
+                group: c.group.as_ref().and_then(|g| p.groups.get(g)).cloned(),
+                clip: c,
+                timeline: p.timeline.clone(),
+            };
+            p.stills.push(Arc::new(still));
+            Ok(id)
+        })
+    }
+
+    pub fn remove_still(&mut self, id: StillId) -> Result<()> {
+        self.edit(None, |p| {
+            p.still(id)?;
+            p.stills.retain(|s| s.id != id);
+            Ok(())
+        })
+    }
+
+    /// Give a clip the grade that a still was made with.
+    pub fn apply_still(&mut self, id: StillId, clip: ClipId) -> Result<()> {
+        let grade = self.project.still(id)?.clip.grade().clone();
+        self.set_grade(Target::clip(clip), grade)
+    }
+
+    pub fn add_lut(&mut self, name: &str, lut: Lut) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("a LUT needs a name".into()));
+        }
+        Arc::make_mut(&mut self.luts).insert(name, lut);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Read a `.cube` file into the library under its file name.
+    pub fn import_lut(&mut self, path: &Path) -> Result<String> {
+        let fail = |m: String| Error::Lut(format!("{}: {m}", path.display()));
+        let text = std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))?;
+        let lut = Lut::parse_cube(&text).map_err(|e| fail(e.to_string()))?;
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.add_lut(&name, lut)?;
+        Ok(name)
+    }
+
+    /// Remove a table that no grade uses any more.
+    pub fn remove_lut(&mut self, name: &str) -> Result<()> {
+        if self.luts.get(name).is_none() {
+            return Err(not_found("LUT", name));
+        }
+        let uses = |g: &Grade| {
+            g.graph
+                .nodes
+                .iter()
+                .filter_map(Node::corrector)
+                .any(|c| c.lut.as_ref().is_some_and(|l| l.name == name))
+        };
+        let group = |g: &Group| uses(&g.pre) || uses(&g.post);
+        let p = &self.project;
+        let used = p.color.output_lut.as_deref() == Some(name)
+            || uses(&p.timeline)
+            || p.groups.values().any(group)
+            || p.clips
+                .iter()
+                .any(|c| c.versions.iter().any(|v| uses(&v.grade)))
+            || p.stills.iter().any(|s| {
+                uses(s.clip.grade()) || uses(&s.timeline) || s.group.as_ref().is_some_and(group)
+            });
+        if used {
+            return Err(Error::Invalid(format!(
+                "LUT `{name}` is still used by a grade"
+            )));
+        }
+        Arc::make_mut(&mut self.luts).remove(name);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Bake a clip's grade into a table from `input` code values to the
+    /// project's output. Also returns the tools a table cannot represent.
+    pub fn bake_lut(
+        &mut self,
+        clip: ClipId,
+        frame: u32,
+        size: usize,
+        input: Option<ColorSpace>,
+    ) -> Result<(Lut, Vec<&'static str>)> {
+        if !(2..=129).contains(&size) {
+            return Err(Error::Invalid("the table size must be 2 to 129".into()));
+        }
+        let project = self.project.clone();
+        let luts = self.luts.clone();
+        let masks = self.masks.clone();
+        let shot = shot(&project, &luts, &masks, clip, frame)?;
+        let mut dropped = Vec::new();
+        let mut graphs = shot.graphs();
+        for n in graphs.iter_mut().flat_map(|(_, g)| &mut g.nodes) {
+            if n.effect().is_some() && n.enabled {
+                n.enabled = false;
+                dropped.push("effects");
+            }
+            if let Some(c) = n.corrector_mut() {
+                strip_spatial(c, &mut dropped);
+            }
+        }
+        if shot.clip.sizing != Sizing::default() {
+            dropped.push("sizing");
+        }
+        if shot.clip.lens != Lens::default() {
+            dropped.push("lens correction");
+        }
+        if shot.clip.stabilizer.is_active() {
+            dropped.push("stabilizer");
+        }
+        dropped.sort_unstable();
+        dropped.dedup();
+        let step = 1.0 / (size - 1) as f32;
+        let (n, w) = (size as u32, (size * size) as u32);
+        let lattice = Image::from_fn(w, n, |x, y| {
+            [
+                (x % n) as f32 * step,
+                (x / n) as f32 * step,
+                y as f32 * step,
+                1.0,
+            ]
+        });
+        let request = RenderRequest {
+            graphs: &graphs.iter().map(|(_, g)| g).collect::<Vec<_>>(),
+            luts: &luts,
+            source_size: [w, n],
+            output_size: [w, n],
+            source_space: input.unwrap_or(shot.clip.source_space),
+            timeline: project.color.timeline,
+            output: &project.color.output,
+            output_lut: project.color.output_lut.as_deref(),
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &NoMasks,
+            frame,
+            view: View::Final,
+            frames: 1,
+            keep_timeline: false,
+        };
+        let out = self.engine.render_image(lattice, &request)?;
+        let out = self.engine.read(&out)?;
+        // Red varies fastest in both layouts; rows of the picture are blue
+        // slices with green running along them.
+        let lut = Lut::from_fn_3d(&shot.clip.name, size, |c| {
+            let i = |v: f32| (v / step).round() as u32;
+            let p = out.at(i(c[1]) * n + i(c[0]), i(c[2]));
+            [p[0], p[1], p[2]]
+        });
+        Ok((lut, dropped))
+    }
+
+    /// The part of a node's primaries that an ASC CDL carries.
+    pub fn cdl(&self, t: Target, node: NodeId) -> Result<Cdl> {
+        let c = self.project.grade(t)?.graph.corrector(node)?;
+        let mut cdl = Cdl::from_primaries(&c.primaries);
+        cdl.id = self.project.clip(t.clip)?.name.clone();
+        Ok(cdl)
+    }
+
+    pub fn apply_cdl(&mut self, t: Target, node: NodeId, cdl: &Cdl) -> Result<()> {
+        self.edit_node(t, node, None, |c| cdl.apply_to(&mut c.primaries))
+    }
+
+    // ── Rendering ───────────────────────────────────────────────────────────
+
+    pub fn render(&mut self, clip: ClipId, frame: u32, o: &FrameOptions) -> Result<Rendered> {
+        let (project, luts, masks) = self.parts();
+        self.engine
+            .render(&shot(&project, &luts, &masks, clip, frame)?, o)
+    }
+
+    pub fn render_still(&mut self, id: StillId, o: &FrameOptions) -> Result<Rendered> {
+        let (project, luts, masks) = self.parts();
+        let s = project.still(id)?;
+        let shot = Shot {
+            clip: &s.clip,
+            group: s.group.as_ref(),
+            timeline: &s.timeline,
+            color: &project.color,
+            blanking: project.blanking,
+            luts: &luts,
+            masks: ClipMasks {
+                library: &masks,
+                clip: s.clip.id,
+                file: &s.clip.path,
+            },
+            frame: s.frame,
+        };
+        self.engine.render(&shot, o)
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn read(&self, frame: &Rendered) -> Result<Arc<Image>> {
+        self.engine.read(frame)
+    }
+
+    pub fn read_rgba8(&self, frame: &Rendered) -> Result<Vec<u8>> {
+        self.engine.read_rgba8(frame)
+    }
+
+    /// Measure a frame rendered for the project's output.
+    pub fn scopes(&self, frame: &Rendered) -> Result<Scopes> {
+        self.engine.scopes(frame, self.project.color.output.space)
+    }
+
+    /// Write one finished frame, by default in the format its name implies.
+    pub fn export_frame(
+        &mut self,
+        clip: ClipId,
+        frame: u32,
+        path: &Path,
+        format: Option<StillFormat>,
+        overwrite: bool,
+    ) -> Result<()> {
+        let format = format
+            .or_else(|| StillFormat::for_path(path))
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "{}: choose a format or use a known extension",
+                    path.display()
+                ))
+            })?;
+        self.guard_output(path, overwrite)?;
+        let out = self.render(clip, frame, &FrameOptions::default())?;
+        crate::export::write_still(
+            &self.engine,
+            &out,
+            path,
+            format,
+            self.project.color.output.space,
+        )
+    }
+
+    /// Refuse paths that hold a source of this project, and existing files
+    /// unless replacing them was asked for.
+    pub(crate) fn guard_output(&self, path: &Path, overwrite: bool) -> Result<()> {
+        let real = std::fs::canonicalize(path).ok();
+        let is_source = |c: &Clip| {
+            let right = c.stereo.as_ref().map(|s| &s.right);
+            std::iter::once(&c.path)
+                .chain(right)
+                .any(|p| p == path || (real.is_some() && std::fs::canonicalize(p).ok() == real))
+        };
+        if self.project.clips.iter().any(|c| is_source(c)) {
+            return Err(Error::Invalid(format!(
+                "{} is source media of this project",
+                path.display()
+            )));
+        }
+        if !overwrite && path.exists() {
+            return Err(Error::Exists(path.display().to_string()));
+        }
+        Ok(())
+    }
+
+    /// Render a range of a clip to files on a background thread.
+    pub fn start_export(&mut self, request: ExportRequest) -> Result<Arc<ExportJob>> {
+        let id = self.exports.last().map_or(1, |j| j.id + 1);
+        let info = self.media_info(request.clip)?;
+        let job = ExportJob::start(id, request, info, self)?;
+        self.exports.push(job.clone());
+        Ok(job)
+    }
+
+    pub fn exports(&self) -> &[Arc<ExportJob>] {
+        &self.exports
+    }
+
+    /// Cancel exports and searches, and wait until their threads are gone. A
+    /// program that exits without dropping its session must call this first:
+    /// graphics drivers crash when a thread still uses them at that point.
+    pub fn stop_work(&mut self) {
+        #[cfg(feature = "objects")]
+        self.objects.iter().for_each(|j| j.cancel());
+        self.exports.iter().for_each(|j| j.cancel());
+        #[cfg(feature = "objects")]
+        self.objects.iter().for_each(|j| j.worker.join());
+        self.exports.iter().for_each(|j| j.worker.join());
+    }
+
+    pub(crate) fn parts(&self) -> (Arc<Project>, Arc<LutLibrary>, Arc<MaskLibrary>) {
+        (self.project.clone(), self.luts.clone(), self.masks.clone())
+    }
+}
+
+/// Read a project file with its tables and outlines.
+pub(crate) fn read_project(path: &Path) -> Result<(Project, LutLibrary, MaskLibrary)> {
+    let fail = |message: String| Error::Project {
+        path: path.display().to_string(),
+        message,
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| fail(e.to_string()))?;
+    match value["project"]["version"].as_u64() {
+        Some(v) if v == PROJECT_VERSION as u64 => {}
+        Some(v) => return Err(fail(format!("project version {v} is not supported"))),
+        None => return Err(fail("this is not a Crispen project".into())),
+    }
+    let mut file: ProjectFile = serde_json::from_value(value).map_err(|e| fail(e.to_string()))?;
+    file.project.check(None).map_err(|e| fail(e.to_string()))?;
+    let mut luts = LutLibrary::default();
+    for (name, text) in file.luts {
+        let lut = Lut::parse_cube(&text).map_err(|e| fail(format!("LUT `{name}`: {e}")))?;
+        luts.insert(name, lut);
+    }
+    // Media that moved together with the project is found next to it.
+    let folder = path.parent().unwrap_or(Path::new("."));
+    for c in &mut file.project.clips {
+        let moved = |p: &Path| {
+            let beside = p.file_name().map(|n| folder.join(n));
+            beside.filter(|b| !p.exists() && b.exists())
+        };
+        if let Some(b) = moved(&c.path) {
+            Arc::make_mut(c).path = b;
+        }
+        if let Some(b) = c.stereo.as_ref().and_then(|s| moved(&s.right))
+            && let Some(s) = &mut Arc::make_mut(c).stereo
+        {
+            s.right = b;
+        }
+    }
+    let masks = MaskLibrary::load(file.objects, file.depths, &file.project).map_err(fail)?;
+    Ok((file.project, luts, masks))
+}
+
+/// An ungraded clip with the next free id, not yet part of the project.
+pub(crate) fn new_clip(p: &Project, info: &MediaInfo, space: Option<ColorSpace>) -> Clip {
+    Clip {
+        id: p.clips.iter().map(|c| c.id).max().unwrap_or(0) + 1,
+        name: info
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        source_space: space.unwrap_or_else(|| info.assumed_space()),
+        path: info.path.clone(),
+        versions: vec![Version {
+            name: "Version 1".into(),
+            grade: Grade::default(),
+        }],
+        active_version: 0,
+        group: None,
+        sizing: Sizing::default(),
+        lens: Default::default(),
+        range: None,
+        placement: Default::default(),
+        stabilizer: Default::default(),
+        stereo: None,
+        raw: Default::default(),
+    }
+}
+
+pub(crate) fn shot<'a>(
+    p: &'a Project,
+    luts: &'a LutLibrary,
+    masks: &'a MaskLibrary,
+    clip: ClipId,
+    frame: u32,
+) -> Result<Shot<'a>> {
+    let clip = p.clip(clip)?;
+    Ok(Shot {
+        clip,
+        group: clip.group.as_ref().and_then(|g| p.groups.get(g)),
+        timeline: &p.timeline,
+        color: &p.color,
+        blanking: p.blanking,
+        luts,
+        masks: ClipMasks {
+            library: masks,
+            clip: clip.id,
+            file: &clip.path,
+        },
+        frame,
+    })
+}
+
+/// Reset everything that depends on position or neighbouring pixels.
+fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
+    let d = Corrector::default();
+    let mut drop = |name, active: bool| {
+        if active {
+            dropped.push(name);
+        }
+    };
+    drop("windows", c.windows.iter().any(|w| w.enabled));
+    drop("noise reduction", c.noise_reduction != d.noise_reduction);
+    drop("blur and sharpening", c.blur != d.blur);
+    drop("glow", c.glow.amount > 0.0);
+    drop("mist", c.mist.amount > 0.0);
+    drop("motion blur", c.motion_blur.shutter > 0.0);
+    drop("dirt removal", c.repair != d.repair);
+    drop("grain", c.grain.amount > 0.0);
+    drop("midtone detail", c.primaries.midtone_detail != 0.0);
+    drop(
+        "matte blur",
+        c.qualifier.enabled && c.qualifier.finesse.is_spatial(),
+    );
+    drop("object mask", c.object.is_active());
+    drop("external matte", c.matte.is_active());
+    drop("depth key", c.depth.enabled);
+    drop("relighting", c.relight.enabled);
+    drop("node sizing", !c.sizing.is_neutral());
+    c.windows.clear();
+    (c.object, c.matte, c.sizing) = (d.object, d.matte, d.sizing);
+    (c.depth, c.relight) = (d.depth, d.relight);
+    (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);
+    (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
+    c.primaries.midtone_detail = 0.0;
+    (c.qualifier.finesse.blur, c.qualifier.finesse.shrink_grow) = (0.0, 0.0);
+}

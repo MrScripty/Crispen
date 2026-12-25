@@ -1,0 +1,266 @@
+//! The values a parameter may take when it is set from outside.
+//!
+//! They are at least as wide as the controls of the application, and end where
+//! a tool stops doing anything sensible.
+
+use serde_json::Value;
+
+use super::animate::ParamError;
+
+/// Paths of parameters and their lowest and highest value. `*` stands for one or
+/// more names, and positions in lists are left out. The first match counts.
+const LIMITS: &[(&str, f64, f64)] = &[
+    ("sizing.pan", -4.0, 4.0),
+    ("sizing.tilt", -4.0, 4.0),
+    ("sizing.zoom", 0.05, 16.0),
+    ("sizing.rotation", -360.0, 360.0),
+    ("repair.dirt", 0.0, 1.0),
+    ("noise_reduction.temporal_frames", 0.0, 5.0),
+    ("noise_reduction.radius", 1.0, 5.0),
+    ("noise_reduction.*", 0.0, 1.0),
+    ("motion_blur.shutter", 0.0, 2.0),
+    ("despill.amount", 0.0, 1.0),
+    ("despill.hue", -1.0, 2.0),
+    ("primaries.temperature", -4000.0, 4000.0),
+    ("primaries.tint", -100.0, 100.0),
+    ("primaries.lift.*", -4.0, 4.0),
+    ("primaries.offset.*", -4.0, 4.0),
+    ("primaries.gamma.*", 0.0, 8.0),
+    ("primaries.gain.*", 0.0, 16.0),
+    ("primaries.contrast", 0.0, 2.0),
+    ("primaries.pivot", 0.0, 1.0),
+    ("primaries.saturation", 0.0, 2.0),
+    ("primaries.hue", -360.0, 360.0),
+    ("primaries.lum_mix", 0.0, 1.0),
+    ("primaries.*", -1.0, 1.0),
+    ("log_wheels.low_range", 0.0, 1.0),
+    ("log_wheels.high_range", 0.0, 1.0),
+    ("log_wheels.*", -4.0, 4.0),
+    ("hdr.black_offset", -1.0, 1.0),
+    ("hdr.contrast", 0.0, 3.0),
+    ("hdr.pivot", -8.0, 8.0),
+    ("hdr.*.exposure", -10.0, 10.0),
+    ("hdr.*.x", -1.0, 1.0),
+    ("hdr.*.y", -1.0, 1.0),
+    ("hdr.*.saturation", 0.0, 2.0),
+    ("hdr.*.range", -8.0, 8.0),
+    ("hdr.*.falloff", 0.0, 1.0),
+    ("mixer.*", -4.0, 4.0),
+    ("curves.intensity", 0.0, 1.0),
+    ("curves.mirror", -1.0, 1.0),
+    ("curves.soft_clip.low_soft", 0.0, 1.0),
+    ("curves.soft_clip.high_soft", 0.0, 1.0),
+    ("curves.*", -4.0, 4.0),
+    ("hue_curves.*", -10.0, 10.0),
+    ("warper.hue_steps", 3.0, 64.0),
+    ("warper.sat_steps", 1.0, 32.0),
+    ("warper.chroma_luma.axis", -360.0, 360.0),
+    ("warper.points.hue", 0.0, 63.0),
+    ("warper.points.sat", 0.0, 32.0),
+    ("warper.points.lum", -6.0, 6.0),
+    ("warper.chroma_luma.points.chroma", 0.0, 8.0),
+    ("warper.chroma_luma.points.luma", 0.0, 6.0),
+    ("warper.*", -2.0, 2.0),
+    ("slice.*.center", -180.0, 180.0),
+    ("slice.*.hue", -180.0, 180.0),
+    ("slice.*.saturation", 0.0, 2.0),
+    ("slice.saturation", 0.0, 2.0),
+    ("slice.*", -1.0, 1.0),
+    ("qualifier.hue_center", -1.0, 2.0),
+    ("qualifier.finesse.shrink_grow", -0.25, 0.25),
+    ("qualifier.finesse.blur", 0.0, 0.25),
+    ("qualifier.finesse.in_out", -1.0, 1.0),
+    ("qualifier.finesse.*", 0.0, 1.0),
+    ("qualifier.hue_width", 0.0, 1.0),
+    ("qualifier.hue_soft", 0.0, 1.0),
+    ("qualifier.tolerance", 0.0, 4.0),
+    ("qualifier.softness", 0.0, 4.0),
+    ("qualifier.*", -4.0, 4.0),
+    ("windows.opacity", 0.0, 1.0),
+    ("windows.size", 0.0, 16.0),
+    ("windows.center", -16.0, 16.0),
+    ("windows.shape.softness", 0.0, 16.0),
+    ("windows.shape.points", -100.0, 100.0),
+    ("windows.track.scale", 0.0, 1000.0),
+    ("object.shrink_grow", -0.25, 0.25),
+    ("object.blur", 0.0, 0.25),
+    ("depth.shrink_grow", -0.25, 0.25),
+    ("depth.blur", 0.0, 0.25),
+    ("depth.*", 0.0, 1.0),
+    ("relight.position", -10.0, 10.0),
+    ("relight.height", -10.0, 10.0),
+    ("relight.color", 0.0, 16.0),
+    ("relight.strength", 0.0, 100.0),
+    ("relight.ambient", 0.0, 16.0),
+    ("relight.reach", 0.01, 100.0),
+    ("relight.shine", 0.0, 16.0),
+    ("relight.relief", 0.0, 10.0),
+    ("relight.smoothness", 0.0, 0.25),
+    ("key.gain", 0.0, 16.0),
+    ("key.offset", -1.0, 1.0),
+    ("blur.sharpen", 0.0, 2.0),
+    ("blur.sharpen_radius", 0.0001, 0.05),
+    ("blur.coring", 0.0, 1.0),
+    ("blur.blur", 0.0, 0.25),
+    ("glow.threshold", -10.0, 10.0),
+    ("glow.radius", 0.0, 0.25),
+    ("glow.*", 0.0, 16.0),
+    ("mist.amount", 0.0, 1.0),
+    ("mist.radius", 0.0, 0.25),
+    ("grain.size", 0.0001, 0.05),
+    ("grain.amount", 0.0, 2.0),
+    ("grain.saturation", 0.0, 1.0),
+    ("lut.intensity", 0.0, 1.0),
+];
+
+/// For numbers without a limit of their own, such as frame numbers.
+const ANY: (f64, f64) = (-4294967295.0, 4294967295.0);
+
+fn matches(pattern: &[&str], path: &[&str]) -> bool {
+    match (pattern, path) {
+        ([], []) => true,
+        (["*", rest @ ..], [_, tail @ ..]) => {
+            matches(rest, tail) || (!tail.is_empty() && matches(pattern, tail))
+        }
+        ([a, rest @ ..], [b, tail @ ..]) => a == b && matches(rest, tail),
+        _ => false,
+    }
+}
+
+/// Lowest and highest value of the parameter at `path`, where it has any.
+pub fn limits(path: &str) -> Option<(f64, f64)> {
+    let path: Vec<_> = path
+        .split('.')
+        .filter(|p| p.parse::<usize>().is_err())
+        .collect();
+    LIMITS
+        .iter()
+        .find(|(p, ..)| matches(&p.split('.').collect::<Vec<_>>(), &path))
+        .map(|(_, low, high)| (*low, *high))
+}
+
+/// The limits of one tool, by path within it.
+pub fn tool_limits(tool: &str) -> impl Iterator<Item = (&'static str, [f64; 2])> {
+    LIMITS.iter().filter_map(move |(path, low, high)| {
+        let (t, rest) = path.split_once('.')?;
+        (t == tool).then_some((rest, [*low, *high]))
+    })
+}
+
+/// Refuse a value outside the limits of the parameter at `path`.
+pub fn check(path: &str, value: f64) -> Result<(), ParamError> {
+    let (low, high) = limits(path).unwrap_or(ANY);
+    // 32-bit numbers lie next to their limit when they are written out.
+    let slack = 1e-6 * low.abs().max(high.abs());
+    if (low - slack..=high + slack).contains(&value) {
+        Ok(())
+    } else {
+        Err(ParamError::OutOfRange {
+            path: path.to_owned(),
+            value,
+            low,
+            high,
+        })
+    }
+}
+
+/// [`check`] every number in a partial object of parameters.
+pub(super) fn check_all(patch: &Value) -> Result<(), ParamError> {
+    fn walk(v: &Value, path: &mut String) -> Result<(), ParamError> {
+        let mut each = |name: &str, v: &Value| {
+            let len = path.len();
+            if len > 0 {
+                path.push('.');
+            }
+            path.push_str(name);
+            walk(v, path)?;
+            path.truncate(len);
+            Ok(())
+        };
+        match v {
+            Value::Object(o) => o.iter().try_for_each(|(k, v)| each(k, v)),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, v)| each(&i.to_string(), v)),
+            Value::Number(n) => check(path, n.as_f64().unwrap_or(f64::NAN)),
+            _ => Ok(()),
+        }
+    }
+    walk(patch, &mut String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grade::{Corrector, Window, animate::merge_params};
+    use serde_json::json;
+
+    #[test]
+    fn defaults_are_within_the_limits() {
+        let c = Corrector {
+            windows: vec![Window::default()],
+            lut: Some(Default::default()),
+            ..Default::default()
+        };
+        check_all(&serde_json::to_value(c).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn every_limit_belongs_to_a_parameter() {
+        fn paths(v: &Value, at: &str, out: &mut Vec<String>) {
+            out.push(at.to_owned());
+            if let Value::Object(o) = v {
+                for (k, v) in o {
+                    paths(v, &format!("{at}.{k}"), out);
+                }
+            }
+        }
+        let mut c = Corrector::default();
+        merge_params(
+            &mut c,
+            &json!({"curves": {"soft_clip": {"low": 0.0, "high": 1.0, "low_soft": 0.0, "high_soft": 0.0}}}),
+        )
+        .unwrap();
+        let mut known = Vec::new();
+        paths(&serde_json::to_value(c).unwrap(), "", &mut known);
+        // Within lists, only the list itself is known here.
+        for (p, ..) in LIMITS {
+            let list = ["windows", "lut", "warper.points", "warper.chroma_luma"];
+            if list.iter().any(|l| p.starts_with(l)) {
+                continue;
+            }
+            let found = known.iter().any(|k| {
+                let k = k.trim_start_matches('.');
+                matches(
+                    &p.split('.').collect::<Vec<_>>(),
+                    &k.split('.').collect::<Vec<_>>(),
+                )
+            });
+            assert!(found, "{p}");
+        }
+    }
+
+    #[test]
+    fn values_out_of_range_are_refused_and_change_nothing() {
+        for patch in [
+            json!({"hdr": {"contrast": -5}}),
+            json!({"hdr": {"shadow": {"falloff": 2.0}}}),
+            json!({"primaries": {"gain": {"r": 1e39}}}),
+            json!({"windows": [{"center": [0.5, 1e9]}]}),
+            json!({"curves": {"master": [[0, 0], [0.5, 99], [1, 1]]}}),
+        ] {
+            let mut c = Corrector::default();
+            let e = merge_params(&mut c, &patch).unwrap_err();
+            assert!(matches!(e, ParamError::OutOfRange { .. }), "{patch}: {e}");
+            assert!(c.is_neutral());
+        }
+        let mut c = Corrector::default();
+        merge_params(
+            &mut c,
+            &json!({"hdr": {"contrast": 1.1, "shadow": {"exposure": -6}}}),
+        )
+        .unwrap();
+        assert_eq!(c.hdr.shadow.exposure, -6.0);
+    }
+}

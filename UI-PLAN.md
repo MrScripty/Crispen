@@ -1,3 +1,6 @@
+> **Superseded.** This describes the first version, built on Bevy, CEF and Svelte.
+> The present design is in [docs/architecture.md](docs/architecture.md).
+
 # Native Bevy UI — Image Viewer + Primaries Panel
 
 ## Context

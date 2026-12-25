@@ -1,55 +1,70 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# What `cargo build` produces with no native C++ libraries installed. The OCIO
+# and OIIO bridges are opt-in: `cargo build -p crispen-ocio`.
+default-members = [
+    "crates/crispen-braw",
+    "crates/crispen-core",
+    "crates/crispen-gpu",
+    "crates/crispen-io",
+    "crates/crispen-ofx",
+    "crates/crispen-segment",
+    "crates/crispen",
+    "crates/crispen-rpc",
+    "crates/crispen-ui",
+]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
+rust-version = "1.92"
 
 [workspace.dependencies]
-# Core
-bevy = { version = "0.18", default-features = false }
+crispen-braw = { path = "crates/crispen-braw" }
+crispen-core = { path = "crates/crispen-core" }
+crispen-gpu = { path = "crates/crispen-gpu" }
+crispen-io = { path = "crates/crispen-io" }
+crispen = { path = "crates/crispen" }
+crispen-rpc = { path = "crates/crispen-rpc" }
+crispen-ocio = { path = "crates/crispen-ocio" }
+crispen-ofx = { path = "crates/crispen-ofx" }
+crispen-oiio = { path = "crates/crispen-oiio" }
+crispen-segment = { path = "crates/crispen-segment" }
+
 wgpu = "27"
-glam = "0.30"
+pollster = "0.4"
+bytemuck = { version = "1.21", features = ["derive", "extern_crate_alloc"] }
+rayon = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+flate2 = "1.1"
+roxmltree = "0.21"
+cfb = "0.17"
 base64 = "0.22"
-bytemuck = { version = "1.21", features = ["derive"] }
-parking_lot = "0.12"
-
-# Image handling
-image = "0.25"
-palette = "0.7"
-
-# OpenFX
-openfx-sys = "0.1"
-
-# File dialog
-rfd = "0.15"
-
-# Webview / CEF
-wry = "0.53"
-cef = "143.7"
-urlencoding = "2.1"
-
-# Networking
-tokio = { version = "1.44", features = ["sync", "rt-multi-thread", "macros"] }
-tokio-tungstenite = "0.26"
-futures-util = "0.3"
+half = "2.7"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
 
-# ── Build profiles ──────────────────────────────────────────────
+[workspace.lints.clippy]
+# Published constants are kept as published.
+excessive_precision = "allow"
+# Index loops mirror the shaders they must agree with.
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
 
-# Optimize dependencies in dev builds so wgpu/bytemuck/glam don't crawl.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 3
 
 [profile.release]
-lto = true
-codegen-units = 1
-strip = true
+lto = "thin"
+codegen-units = 4

@@ -2,8 +2,6 @@ use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr::NonNull;
 
-use crispen_core::image::BitDepth;
-
 use crate::error::{OiioError, ffi_error};
 use crate::sys;
 
@@ -15,6 +13,15 @@ mod basetype {
     pub const HALF: i32 = 10;
     pub const FLOAT: i32 = 11;
     pub const DOUBLE: i32 = 12;
+}
+
+/// Sample format of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitDepth {
+    U8,
+    U16,
+    F16,
+    F32,
 }
 
 /// A loaded image file opened via OpenImageIO.
@@ -86,7 +93,11 @@ impl OiioImageInput {
         }
         // SAFETY: FFI contract returns valid NUL-terminated strings.
         let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
-        if s.is_empty() { None } else { Some(s.into_owned()) }
+        if s.is_empty() {
+            None
+        } else {
+            Some(s.into_owned())
+        }
     }
 
     /// Read the full image as RGBA f32 pixels.

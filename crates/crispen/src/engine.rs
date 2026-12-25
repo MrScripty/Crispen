@@ -1,0 +1,653 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crispen_core::color::{ColorSpace, OutputTransform};
+use crispen_core::engine::cpu;
+use crispen_core::engine::plan::{Eyes, Plan, join_eyes, plan};
+use crispen_core::grade::MatteFile;
+use crispen_core::grade::NodeId;
+use crispen_core::grade::animate::at_frame;
+use crispen_core::scopes::{self, Scopes};
+use crispen_core::yuv::YuvFormat;
+use crispen_core::{Image, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizing, View};
+use crispen_io::{Media, MediaInfo, Picture, PixelBuffer, RawSettings};
+
+use crate::masks::ClipMasks;
+use crate::project::{Clip, ColorSettings, Grade, Group, Scope};
+use crate::{Error, Result};
+
+/// Which picture of a clip to render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameView {
+    #[default]
+    Final,
+    /// Color management only.
+    Ungraded,
+    /// The image after one node; node 0 is the image entering the grade.
+    Node { scope: Scope, node: NodeId },
+    /// A node's key in grey.
+    Matte { scope: Scope, node: NodeId },
+    /// What a node affects, in color over grey.
+    Highlight { scope: Scope, node: NodeId },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FrameOptions {
+    pub view: FrameView,
+    /// What to show of a stereoscopic shot.
+    pub eyes: Eyes,
+    /// Largest output size; smaller sources are not enlarged.
+    pub fit: Option<[u32; 2]>,
+    /// Exact output size instead of `fit`. The picture is centered in it as
+    /// large as it goes, with black around.
+    pub canvas: Option<[u32; 2]>,
+    /// Leave the result in the timeline's space.
+    pub timeline_signal: bool,
+    /// Show the whole source: no sizing, steadying or blanking.
+    pub unframed: bool,
+    /// Render for another display than the project's.
+    pub output: Option<OutputTransform>,
+}
+
+impl FrameOptions {
+    pub fn fit(width: u32, height: u32) -> Self {
+        Self {
+            fit: Some([width, height]),
+            ..Self::default()
+        }
+    }
+    pub fn view(mut self, view: FrameView) -> Self {
+        self.view = view;
+        self
+    }
+}
+
+/// A finished frame, wherever it was computed.
+#[derive(Clone)]
+pub enum Rendered {
+    #[cfg(feature = "gpu")]
+    Gpu(crispen_gpu::Frame),
+    Cpu(Arc<Image>),
+}
+
+impl Rendered {
+    pub fn size(&self) -> [u32; 2] {
+        match self {
+            #[cfg(feature = "gpu")]
+            Self::Gpu(f) => [f.width, f.height],
+            Self::Cpu(i) => [i.width, i.height],
+        }
+    }
+}
+
+enum Backend {
+    #[cfg(feature = "gpu")]
+    Gpu(Box<crispen_gpu::Renderer>),
+    Cpu,
+}
+
+#[derive(Clone)]
+enum Loaded {
+    #[cfg(feature = "gpu")]
+    Gpu(crispen_gpu::Source),
+    Cpu(Arc<Image>),
+}
+
+struct Cached {
+    path: PathBuf,
+    layer: String,
+    frame: u32,
+    raw: RawSettings,
+    size: [u32; 2],
+    bytes: usize,
+    data: Loaded,
+}
+
+/// Decoded frames are kept up to this many bytes.
+const CACHE_BYTES: usize = 2 << 30;
+
+/// Decodes and renders. Holds open files and recently used frames.
+pub struct Engine {
+    backend: Backend,
+    /// By path and layer.
+    media: HashMap<(PathBuf, String), Media>,
+    /// Most recently used last.
+    cache: Vec<Cached>,
+    #[cfg(feature = "ofx")]
+    effects: crispen_ofx::Effects,
+}
+
+/// The grades and settings that turn one source frame into a picture.
+#[derive(Clone, Copy)]
+pub(crate) struct Shot<'a> {
+    pub clip: &'a Clip,
+    pub group: Option<&'a Group>,
+    pub timeline: &'a Grade,
+    pub color: &'a ColorSettings,
+    pub blanking: Option<f32>,
+    pub luts: &'a LutLibrary,
+    pub masks: ClipMasks<'a>,
+    pub frame: u32,
+}
+
+impl Shot<'_> {
+    /// Graphs in processing order, evaluated at the shot's frame.
+    pub fn graphs(&self) -> Vec<(Scope, NodeGraph)> {
+        let all = [
+            (Scope::GroupPre, self.group.map(|g| &g.pre)),
+            (Scope::Clip, Some(self.clip.grade())),
+            (Scope::GroupPost, self.group.map(|g| &g.post)),
+            (Scope::Timeline, Some(self.timeline)),
+        ];
+        all.into_iter()
+            .filter_map(|(s, g)| g.map(|g| (s, at_frame(&g.graph, &g.animation, self.frame))))
+            .collect()
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    /// Use the GPU if there is one, otherwise the CPU.
+    pub fn new() -> Self {
+        #[cfg(feature = "gpu")]
+        match crispen_gpu::Context::headless() {
+            Ok(ctx) => return Self::on_gpu(&ctx),
+            Err(e) => tracing::warn!("rendering on the CPU: {e}"),
+        }
+        Self::on_cpu()
+    }
+
+    pub fn on_cpu() -> Self {
+        Self::with_backend(Backend::Cpu)
+    }
+
+    fn with_backend(backend: Backend) -> Self {
+        Self {
+            backend,
+            media: HashMap::new(),
+            cache: Vec::new(),
+            #[cfg(feature = "ofx")]
+            effects: crispen_ofx::Effects::default(),
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn on_gpu(ctx: &crispen_gpu::Context) -> Self {
+        Self::with_backend(Backend::Gpu(Box::new(crispen_gpu::Renderer::new(ctx))))
+    }
+
+    /// Another engine on the same device, for work on another thread.
+    pub fn sibling(&self) -> Self {
+        let new = match &self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => Self::on_gpu(r.context()),
+            Backend::Cpu => Self::on_cpu(),
+        };
+        #[cfg(feature = "ofx")]
+        let new = new.with_plugins(self.plugins().clone());
+        new
+    }
+
+    /// Use other OpenFX plug-ins than the ones installed on the machine.
+    #[cfg(feature = "ofx")]
+    pub fn with_plugins(mut self, registry: Arc<crispen_ofx::Registry>) -> Self {
+        self.effects = crispen_ofx::Effects::new(registry);
+        self
+    }
+
+    /// OpenFX plug-ins that can be added as nodes.
+    #[cfg(feature = "ofx")]
+    pub fn plugins(&self) -> &Arc<crispen_ofx::Registry> {
+        self.effects.registry()
+    }
+
+    pub fn device_name(&self) -> String {
+        match &self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => r.context().name(),
+            Backend::Cpu => "CPU".into(),
+        }
+    }
+
+    pub fn info(&mut self, path: &Path) -> Result<&MediaInfo> {
+        Ok(self.media(path, "")?.info())
+    }
+
+    /// About a file used as a matte.
+    pub fn matte_info(&mut self, file: &MatteFile) -> Result<&MediaInfo> {
+        Ok(self.media(Path::new(&file.path), &file.layer)?.info())
+    }
+
+    fn media(&mut self, path: &Path, layer: &str) -> Result<&mut Media> {
+        let key = (path.to_owned(), layer.to_owned());
+        if !self.media.contains_key(&key) {
+            // Every open video keeps a decoder process alive.
+            if self.media.len() >= 32 {
+                self.media.clear();
+            }
+            let media = Media::open_layer(path, layer)?;
+            self.media.insert(key.clone(), media);
+        }
+        Ok(self.media.get_mut(&key).expect("just inserted"))
+    }
+
+    /// Forget a file, for example because it changed on disk.
+    pub fn forget(&mut self, path: &Path) {
+        self.media.retain(|(p, _), _| p != path);
+        self.cache.retain(|c| c.path != path);
+    }
+
+    fn load(
+        &mut self,
+        path: &Path,
+        layer: &str,
+        frame: u32,
+        raw: &RawSettings,
+    ) -> Result<(Loaded, [u32; 2])> {
+        if let Some(i) = self
+            .cache
+            .iter()
+            .position(|c| c.frame == frame && c.raw == *raw && c.path == path && c.layer == layer)
+        {
+            let hit = self.cache.remove(i);
+            let found = (hit.data.clone(), hit.size);
+            self.cache.push(hit);
+            return Ok(found);
+        }
+        let (data, size, bits) = self.decode(path, layer, frame, raw)?;
+        let bytes = size[0] as usize * size[1] as usize * bits / 2;
+        self.cache.push(Cached {
+            path: path.to_owned(),
+            layer: layer.to_owned(),
+            frame,
+            raw: *raw,
+            size,
+            bytes,
+            data: data.clone(),
+        });
+        while self.cache.len() > 1
+            && self.cache.iter().map(|c| c.bytes).sum::<usize>() > CACHE_BYTES
+        {
+            self.cache.remove(0);
+        }
+        Ok((data, size))
+    }
+
+    /// A frame with its size, and the bits of a channel it takes once placed.
+    fn decode(
+        &mut self,
+        path: &Path,
+        layer: &str,
+        frame: u32,
+        raw: &RawSettings,
+    ) -> Result<(Loaded, [u32; 2], usize)> {
+        #[cfg(feature = "gpu")]
+        if matches!(self.backend, Backend::Gpu(_))
+            && let Some((layout, code)) = self.media(path, layer)?.coded(frame)
+            && let Backend::Gpu(r) = &self.backend
+            && let Some(s) = r.upload_prores(&code, &layout)?
+        {
+            let size = [s.width, s.height];
+            return Ok((Loaded::Gpu(s), size, 32));
+        }
+        let picture = self.media(path, layer)?.develop(frame, raw)?;
+        let size = [picture.width, picture.height];
+        let bits = match &picture.pixels {
+            PixelBuffer::Yuv(..) => 32,
+            p => p.bits() as usize,
+        };
+        Ok((self.place(picture)?, size, bits))
+    }
+
+    fn place(&self, p: Picture) -> Result<Loaded> {
+        Ok(match &self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => {
+                let pixels = match &p.pixels {
+                    PixelBuffer::U8(v) => crispen_gpu::Pixels::U8(v),
+                    PixelBuffer::U16(v) => crispen_gpu::Pixels::U16(v),
+                    PixelBuffer::Braw(v) => crispen_gpu::Pixels::U16(v),
+                    PixelBuffer::F32(v) => crispen_gpu::Pixels::F32(v),
+                    PixelBuffer::Yuv(f, v) => crispen_gpu::Pixels::Yuv(*f, v),
+                };
+                let loaded = Loaded::Gpu(r.upload(p.width, p.height, pixels)?);
+                if let PixelBuffer::Yuv(_, bytes) = p.pixels {
+                    crispen_core::spare::give(bytes);
+                }
+                loaded
+            }
+            Backend::Cpu => Loaded::Cpu(Arc::new(match p.pixels {
+                PixelBuffer::F32(pixels) => Image {
+                    width: p.width,
+                    height: p.height,
+                    pixels,
+                },
+                _ => p.to_image(),
+            })),
+        })
+    }
+
+    pub(crate) fn render(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
+        let Some(stereo) = &shot.clip.stereo else {
+            return self.render_eye(shot, o);
+        };
+        let left = shot.clip.eye(false);
+        let left = Shot {
+            clip: &left,
+            ..*shot
+        };
+        if o.eyes == Eyes::Left {
+            return self.render_eye(&left, o);
+        }
+        let last = self.info(&stereo.right)?.frames.max(1) - 1;
+        let right = shot.clip.eye(true);
+        let right = Shot {
+            clip: &right,
+            frame: shot.frame.min(last),
+            ..*shot
+        };
+        if o.eyes == Eyes::Right {
+            return self.render_eye(&right, o);
+        }
+        let left = self.render_eye(&left, o)?;
+        // The eyes may have been recorded at different sizes.
+        let o = FrameOptions {
+            canvas: Some(left.size()),
+            ..o.clone()
+        };
+        let right = self.render_eye(&right, &o)?;
+        let Some(plan) = join_eyes(o.eyes, left.size()) else {
+            return Ok(left);
+        };
+        let sources = [&left, &right].map(|r| match r {
+            #[cfg(feature = "gpu")]
+            Rendered::Gpu(f) => Loaded::Gpu(f.source()),
+            Rendered::Cpu(i) => Loaded::Cpu(i.clone()),
+        });
+        self.run(&plan, &sources, 1, 24.0)
+    }
+
+    fn render_eye(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
+        let (path, raw) = (&shot.clip.path, &shot.clip.raw);
+        let (data, size) = self.load(path, "", shot.frame, raw)?;
+        let info = self.info(path)?;
+        let (frames, fps) = (info.frames, info.fps);
+        let graphs = shot.graphs();
+        let find = |scope: Scope| {
+            let i = graphs.iter().position(|(s, _)| *s == scope);
+            i.ok_or_else(|| Error::Invalid("the clip is not in a group".into()))
+        };
+        let view = match o.view {
+            FrameView::Final => View::Final,
+            FrameView::Ungraded => View::Ungraded,
+            FrameView::Node { scope, node } => View::Node {
+                graph: find(scope)?,
+                node,
+            },
+            FrameView::Matte { scope, node } => View::Matte {
+                graph: find(scope)?,
+                node,
+            },
+            FrameView::Highlight { scope, node } => View::Highlight {
+                graph: find(scope)?,
+                node,
+            },
+        };
+        let output = o.output.as_ref().unwrap_or(&shot.color.output);
+        // The table was made for the project's own output.
+        let table = if o.output.is_some() {
+            None
+        } else {
+            shot.color.output_lut.as_deref()
+        };
+        let mut mattes = HashMap::new();
+        for (_, g) in &graphs {
+            for m in g
+                .nodes
+                .iter()
+                .filter_map(|n| n.corrector().map(|c| &c.matte))
+            {
+                let file = m.file();
+                if m.is_active() && !mattes.contains_key(&file) {
+                    let info = self.matte_info(&file)?;
+                    let (size, frames) = ([info.width, info.height], info.frames);
+                    mattes.insert(file, MatteInfo { size, frames });
+                }
+            }
+        }
+        let sizing = if o.unframed {
+            Sizing::default()
+        } else {
+            shot.clip.sizing
+        };
+        let request = RenderRequest {
+            graphs: &graphs.iter().map(|(_, g)| g).collect::<Vec<_>>(),
+            luts: shot.luts,
+            source_size: size,
+            output_size: match o.canvas {
+                Some(c) => c,
+                None => o.fit.map_or(size, |f| fit(size, f)),
+            },
+            source_space: shot.clip.source_space,
+            timeline: shot.color.timeline,
+            output,
+            output_lut: table,
+            lens: shot.clip.lens,
+            sizing,
+            stabilizer: (!o.unframed).then_some(&shot.clip.stabilizer),
+            blanking: shot.blanking.filter(|_| !o.unframed && !o.timeline_signal),
+            mattes: &mattes,
+            masks: &shot.masks,
+            frame: shot.frame,
+            view,
+            frames,
+            keep_timeline: o.timeline_signal,
+        };
+        let plan = plan(&request)?;
+        // In order of time, so a video decoder never has to go back.
+        let mut wanted: Vec<_> = plan.sources.iter().enumerate().skip(1).collect();
+        wanted.sort_by_key(|(_, s)| s.frame);
+        let mut sources = vec![data; plan.sources.len()];
+        for (i, s) in wanted {
+            sources[i] = match &s.matte {
+                None => self.load(path, "", s.frame, raw)?.0,
+                Some(m) => {
+                    let raw = RawSettings::default();
+                    self.load(Path::new(&m.path), &m.layer, s.frame, &raw)?.0
+                }
+            };
+        }
+        self.run(&plan, &sources, frames, fps)
+    }
+
+    /// Render a picture that is already in memory.
+    pub fn render_image(&mut self, image: Image, request: &RenderRequest) -> Result<Rendered> {
+        let (width, height) = (image.width, image.height);
+        let data = self.place(Picture {
+            width,
+            height,
+            pixels: PixelBuffer::F32(image.pixels),
+            space: None,
+        })?;
+        self.run(&plan(request)?, &[data], 1, 24.0)
+    }
+
+    fn run(&mut self, p: &Plan, sources: &[Loaded], frames: u32, fps: f64) -> Result<Rendered> {
+        #[cfg(feature = "ofx")]
+        let mut host = crate::ofx::Host {
+            effects: &mut self.effects,
+            frames,
+            fps,
+        };
+        #[cfg(not(feature = "ofx"))]
+        let (mut host, _) = (crispen_core::engine::plan::NoEffects, (frames, fps));
+        // Sources are placed by the same engine, so all are of one kind.
+        match &mut self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => {
+                let sources: Vec<_> = sources
+                    .iter()
+                    .filter_map(|s| match s {
+                        Loaded::Gpu(s) => Some(s),
+                        Loaded::Cpu(_) => None,
+                    })
+                    .collect();
+                match r.render_with(p, &sources, &mut host) {
+                    Err(crispen_gpu::GpuError::Effect(e)) => Err(e.into()),
+                    r => Ok(Rendered::Gpu(r?)),
+                }
+            }
+            Backend::Cpu => {
+                let images: Vec<_> = sources
+                    .iter()
+                    .filter_map(|s| match s {
+                        Loaded::Cpu(i) => Some(&**i),
+                        #[cfg(feature = "gpu")]
+                        Loaded::Gpu(_) => None,
+                    })
+                    .collect();
+                let image = cpu::render_with(p, &images, &mut host)?;
+                Ok(Rendered::Cpu(Arc::new(image)))
+            }
+        }
+    }
+
+    pub fn read(&self, frame: &Rendered) -> Result<Arc<Image>> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(f)) => Ok(Arc::new(r.read(f)?)),
+            (_, Rendered::Cpu(i)) => Ok(i.clone()),
+            #[cfg(feature = "gpu")]
+            _ => Err(foreign()),
+        }
+    }
+
+    pub fn read_rgba8(&self, frame: &Rendered) -> Result<Vec<u8>> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(f)) => Ok(r.read_rgba8(f)?),
+            (_, Rendered::Cpu(i)) => Ok(quantize(i, 255.0).map(|v| v as u8).collect()),
+            #[cfg(feature = "gpu")]
+            _ => Err(foreign()),
+        }
+    }
+
+    pub fn read_rgba16(&self, frame: &Rendered) -> Result<Vec<u16>> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(f)) => Ok(r.read_rgba16(f)?),
+            (_, Rendered::Cpu(i)) => Ok(quantize(i, 65535.0).map(|v| v as u16).collect()),
+            #[cfg(feature = "gpu")]
+            _ => Err(foreign()),
+        }
+    }
+
+    /// A frame as planes for a video encoder. `None` for sizes that the GPU does
+    /// not pack; read those as RGBA.
+    #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
+    pub(crate) fn start_yuv(&self, frame: &Rendered, f: &YuvFormat) -> Result<Option<Pending>> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(frame)) => {
+                Ok(r.start_yuv(&frame.source(), f)?.map(pending))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// A frame as ProRes 422 HQ. `None` where FFmpeg has to encode it.
+    #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
+    pub(crate) fn start_prores(
+        &self,
+        frame: &Rendered,
+        layout: &YuvFormat,
+        colors: [u8; 3],
+    ) -> Result<Option<Pending>> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(f)) => {
+                Ok(r.start_prores(&f.source(), layout, colors)?.map(pending))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The same for finished pixels.
+    #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
+    pub(crate) fn encode_pixels(
+        &self,
+        [width, height]: [u32; 2],
+        pixels: &[[u16; 4]],
+        layout: &YuvFormat,
+        colors: [u8; 3],
+    ) -> Result<Option<Vec<u8>>> {
+        match &self.backend {
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(r) => {
+                let picture = r.upload(width, height, crispen_gpu::Pixels::U16(pixels))?;
+                Ok(r.encode_prores(&picture, layout, colors)?)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Scope counts of a frame whose values are encoded in `space`.
+    pub fn scopes(&self, frame: &Rendered, space: ColorSpace) -> Result<Scopes> {
+        match (&self.backend, frame) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(f)) => Ok(r.read_scopes(&r.measure(f, space))?),
+            (_, Rendered::Cpu(i)) => Ok(scopes::measure(i, space)),
+            #[cfg(feature = "gpu")]
+            _ => Err(foreign()),
+        }
+    }
+
+    /// Start measuring without waiting; the counts stay on the GPU.
+    #[cfg(feature = "gpu")]
+    pub fn measure_on_gpu(
+        &self,
+        frame: &Rendered,
+        space: ColorSpace,
+    ) -> Option<crispen_gpu::ScopeData> {
+        match (&self.backend, frame) {
+            (Backend::Gpu(r), Rendered::Gpu(f)) => Some(r.measure(f, space)),
+            _ => None,
+        }
+    }
+}
+
+/// Bytes the GPU is still working on: wait for them, then copy them, which can
+/// happen on another thread.
+pub(crate) type Pending = Box<dyn FnOnce() -> Result<Arrived> + Send>;
+pub(crate) type Arrived = Box<dyn FnOnce() -> Result<Vec<u8>> + Send>;
+
+#[cfg(feature = "gpu")]
+fn pending(p: crispen_gpu::Pending) -> Pending {
+    Box::new(|| {
+        let arrived = p.wait()?;
+        Ok(Box::new(|| Ok(arrived.copy()?)))
+    })
+}
+
+#[cfg(feature = "gpu")]
+fn foreign() -> Error {
+    Error::Invalid("the frame belongs to another engine".into())
+}
+
+fn quantize(i: &Image, scale: f32) -> impl Iterator<Item = f32> + '_ {
+    i.pixels
+        .iter()
+        .flatten()
+        .map(move |v| (v.clamp(0.0, 1.0) * scale).round())
+}
+
+pub(crate) fn fit([w, h]: [u32; 2], [mw, mh]: [u32; 2]) -> [u32; 2] {
+    let k = (mw as f64 / w as f64).min(mh as f64 / h as f64).min(1.0);
+    [w, h].map(|v| ((v as f64 * k).round() as u32).max(1))
+}

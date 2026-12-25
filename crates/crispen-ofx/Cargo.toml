@@ -2,14 +2,20 @@
 name = "crispen-ofx"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "Runs OpenFX image effect plug-ins"
 
 [dependencies]
-crispen-core = { path = "../crispen-core" }
 libloading = "0.8"
-openfx-sys = { workspace = true, optional = true }
-thiserror = { workspace = true }
-tracing = { workspace = true }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+cc = "1"
 
 [lints]
 workspace = true

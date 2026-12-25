@@ -1,0 +1,80 @@
+# Using Crispen from an agent or another program
+
+```bash
+crispen-rpc serve            # JSON-RPC and MCP on http://127.0.0.1:7340
+crispen --rpc                # the same API on the project open in the window
+crispen-rpc mcp              # MCP over standard input and output
+```
+
+**MCP** Point the client at `http://127.0.0.1:7340/mcp`, or have it start
+`crispen-rpc mcp`. For Claude Code: `claude mcp add crispen -- crispen-rpc mcp`.
+Pictures arrive as images the model can see.
+
+**JSON-RPC 2.0** POST to `/rpc`:
+
+```bash
+curl -s localhost:7340/rpc -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"import_media","params":{"path":"/shots/a.mov"}}'
+```
+
+**Command line** `crispen-rpc call METHOD [JSON]` does the same and can save
+pictures with `--out`. `crispen-rpc methods` lists all methods, and
+`crispen-rpc methods NAME` prints one's JSON Schema.
+
+## A grading session
+
+```bash
+crispen-rpc call import_media '{"path":"/shots/a.mov","color_space":"arri-logc4"}'
+crispen-rpc call view_frame   '{"clip":1}' --out before.png
+crispen-rpc call measure_frame '{"clip":1}'
+crispen-rpc call describe_tools '{"tool":"primaries"}'
+crispen-rpc call auto_balance '{"clip":1}'
+crispen-rpc call adjust_node  '{"clip":1,"params":{"primaries":{"contrast":1.15}}}'
+crispen-rpc call view_frame   '{"clip":1,"compare":true}' --out after.png
+crispen-rpc call start_export '{"clip":1,"path":"/out/a.mov","format":"prores-422-hq"}'
+crispen-rpc call get_exports
+```
+
+- `adjust_node` merges: name only what changes. Unknown names and values out of
+  range are refused, and the node stays as it was. `describe_tools` lists the
+  `limits`.
+- Look with `view_frame` (final, ungraded, one node's output, its matte, or
+  highlighted), judge with `measure_frame` and `view_scope`.
+- `select_object` limits a node to the person or thing at a point, and
+  `track_object` follows it through the shot. A long track goes on in the
+  background; `get_object` reports on it. View `highlight` to check.
+- `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
+  shot. Smooth skin with `midtone_detail` below 0; keep it subtle.
+- `find_depth` works out how near everything in a clip is; `get_depth` reports on
+  it. After that `depth` in `adjust_node` limits a node to a range of distances
+  (`low` 0 and `high` 0.4 is the background) and `relight` adds a light.
+- `stabilize_clip` steadies a shaky clip; repeat it until `complete` is true.
+  Track windows after that, since steadying moves the picture under them.
+- To give several clips one adjustment that stays common, share a node:
+  `update_node` or `add_node` with the same `shared` name. For a one-time copy use
+  `copy_node`, or `copy_grade`, which with `append` keeps what is there.
+- For a cut-out, `connect_nodes` with `to` 0 and `key` true makes a node's key the
+  picture's alpha. Export to PNG, TIFF, OpenEXR or ProRes 4444.
+- `import_edit` turns an EDL, AAF or Final Cut XML into trimmed clips; read `missing`
+  and `notes` in its answer. `placement` in `update_clip` holds a clip's speed,
+  gap and dissolve, which count in a joined export. `color_trace` brings the grades of the same shots from another
+  project file. Frame numbers always count from the start of the file, also in
+  trimmed clips, whose used frames `range` shows.
+- `pick_black_point`, `pick_white_point` and `pick_white` (neutral) set a node
+  from a place in the picture. Each keeps what the others set.
+- `update_clip` with `raw` develops Blackmagic RAW again: white balance, exposure
+  and ISO, before any grading.
+- `match_chart` corrects a camera from a ColorChecker in the picture;
+  `list_plugins`, `describe_plugin` and `add_effect` give access to the OpenFX
+  plug-ins on the machine.
+- Every change can be undone with `undo`, and appears in an open window at once.
+- `start_export` with `followed_by` writes several clips, such as a whole edit,
+  into one file.
+- Exports run in the background and never replace a file unless `overwrite` is
+  true.
+
+## Access
+
+The server listens on this machine only and refuses requests from web pages and
+for other host names. It has no password: any program running on this computer can
+use it, and with it read media and write exports wherever you can.

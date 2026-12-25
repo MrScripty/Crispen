@@ -1,53 +1,271 @@
 # Crispen
 
-A Rust color-grading toolkit with a desktop demo. Load an image, shape its grade with wheels and curves, and check the result against video scopes. Embed the grading engine in another application, or explore it through the Bevy + Svelte interface.
+Color grading for film and images, in the manner of the DaVinci Resolve(TM)
+color page. Crispen is a library first: other programs embed it, agents drive it
+over JSON-RPC or MCP, and the desktop application is optional.
 
-Crispen is being developed as the color module for Studio Whip. It brings together grading math, GPU LUT processing, OpenColorIO color management, and OpenImageIO image loading. OpenFX integration currently covers plugin discovery and descriptor loading.
+Serves as the color module for Studio Whip.
 
-## Run the desktop demo
+| Crate | What it is |
+|---|---|
+| `crispen` | **The library to embed.** Projects, undo, media, analysis, tracking, rendering, export. |
+| `crispen-core` | Color science, grading tools, node graphs, scopes and the CPU reference renderer. |
+| `crispen-gpu` | The same renderer as wgpu compute shaders, tested against the CPU one. |
+| `crispen-braw` | Blackmagic RAW, through Blackmagic's own library if it is installed. |
+| `crispen-segment` | Finds the outline of a clicked object, and the depth of a picture, with small neural networks. |
+| `crispen-io` | OpenEXR, DPX, TIFF, PNG, JPEG, sequences, and video through FFmpeg. |
+| `crispen-rpc` | Library and program: JSON-RPC, MCP and a command line. |
+| `crispen-ui` | The desktop application `crispen`. Nothing else depends on it. |
+| `crispen-ocio`, `crispen-oiio` | Optional bridges to OpenColorIO and OpenImageIO (camera raw). |
+| `crispen-ofx` | Runs OpenFX plug-ins as nodes. On by default in the programs. |
 
-The launcher builds the Svelte interface, Rust application, and CEF helper, then starts the app. The setup below follows its Linux path.
+[docs/architecture.md](docs/architecture.md) explains the color pipeline and how
+the parts fit; [docs/agents.md](docs/agents.md) is the guide to the API.
 
-Install Rust stable and Node.js with npm. On Ubuntu/Debian, install the native color libraries and their discovery tool:
+## Run
 
-```bash
-sudo apt install pkg-config libopencolorio-dev libopenimageio-dev
-git clone https://github.com/MrScripty/Crispen.git
-cd Crispen
-./launcher.sh
-```
-
-You also need a working desktop graphics environment and the platform build dependencies for Bevy and CEF. The default demo enables both CEF and OCIO/OIIO.
-
-To work on the interface with hot reload, start Vite in one terminal:
-
-```bash
-cd crates/crispen-demo/ui
-npm install
-npm run dev
-```
-
-Then, from the repository root in another terminal:
-
-```bash
-./launcher.sh --dev
-```
-
-## Use the engine
-
-- [crispen-core](crates/crispen-core/src/lib.rs): grading math, color transforms, LUTs, and scope calculations without GPU or framework dependencies
-- [crispen-gpu](crates/crispen-gpu/src/README.md): GPU LUT baking and image processing
-- [crispen-bevy](crates/crispen-bevy/src/README.md): the Bevy plugin and ECS integration
-- [crispen-ocio](crates/crispen-ocio/README.md): OpenColorIO integration
-
-## Development
+You need [Rust](https://rustup.rs/) 1.92 or later, a Vulkan, Metal or DirectX 12
+GPU (without one, rendering falls back to the much slower CPU engine), a C
+compiler, and `ffmpeg` with `ffprobe` on the `PATH` for video.
 
 ```bash
-make ci-lint
-make ci-build
+git clone https://github.com/MrScripty/Crispen.git && cd Crispen
+./launcher.sh                    # build and open the application
+./launcher.sh -- --rpc shot.mov  # … with the agent API on, and a file loaded
+cargo run --release -p crispen-rpc -- serve   # no window at all
 ```
 
-These check the full workspace with native color-library support. See [build options and troubleshooting](docs/building.md) for release builds, the native-UI fallback, and custom library paths.
+## Embed
+
+```rust
+use crispen::{FrameOptions, Session, Target};
+
+let mut session = Session::new();
+let clip = session.import("shot.exr".as_ref(), None)?;
+let look = serde_json::json!({"primaries": {"contrast": 1.15, "saturation": 1.1}});
+session.set_params(Target::clip(clip), 1, &look, None)?;
+let frame = session.render(clip, 0, &FrameOptions::fit(1920, 1080))?;
+let rgba8 = session.read_rgba8(&frame)?;
+```
+
+`cargo run -p crispen --example grade -- in.exr out.tif` is a complete program.
+A host with its own wgpu device can share it and use frames as textures without
+copying (`Engine::on_gpu`). With `default-features = false` there is no GPU code
+and everything runs on the CPU.
+
+## Tools
+
+- **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
+  color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
+- **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
+  curves; color warper for hue and saturation or chroma and luma; color slice;
+  LUTs
+- **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
+  curve and gradient windows with tracking; objects selected with a click and
+  followed through the shot; the skin, eyes or lips of a
+  face; mattes from other files and OpenEXR layers; keys and
+  matte finesse; a key as the transparency of the finished picture; a range of
+  depth
+- **Relighting** a sun or a lamp that follows the shapes in the picture
+- **Framing** lens correction (distortion, color fringes, vignette); stabilizer
+  (smooth or locked); pan, zoom and rotation for a clip or inside one node;
+  blanking
+- **Detail** noise reduction, spatial and over time with motion compensation;
+  dirt removal; motion blur; sharpening, blur, glow and halation, mist, grain
+- **Keying cleanup** despill for green, blue and other screens
+- **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
+  as one eye, side by side, top and bottom, anaglyph or difference
+- **Lightbox** all clips at once, graded or not, next to the live viewer
+- **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
+  recovery; DNG and other stills
+- **Nodes** serial, parallel, layer, outside, splitter-combiner and OpenFX
+  plug-ins; per-node channels and blend modes; nodes shared between clips; groups
+  and a timeline grade; versions, stills, keyframes
+- **Analysis** waveform, parade, vectorscope, histogram, CIE; auto balance, auto
+  color, black, white and neutral pickers, shot match, 24-patch color chart match
+- **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
+  old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
+  joined export;
+  grades copied to the same shots of another project; export shot by shot or as
+  one file
+- **Interchange** `.cube` import and export, ASC CDL (`.cc`, `.ccc`, `.cdl`, EDL)
+- **Color management** camera log spaces, ACES 2.0 and 1.3 output transforms for
+  SDR and HDR, or views from an OpenColorIO config
+- **HDR** PQ and HLG output and export. The viewer shows them at their real
+  brightness where the system gives windows an HDR (scRGB) surface: Windows, and
+  Linux desktops that support it. Elsewhere it shows them converted to sRGB.
+
+### Objects, faces and depth
+
+Selecting objects needs [EfficientSAM](https://github.com/yformer/EfficientSAM)
+(Apache 2.0, 41 MB). Depth and relighting need
+[Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
+(Apache 2.0, 95 MB). Face parts need
+[YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
+part of this repository. `make models` downloads all to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
+set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
+
+They run on the CPU. On a 24-core machine that was also doing other work, a click
+took about two seconds, following one to two a frame, depth about one and a
+half a frame, and a face a tenth of a second a frame.
+
+### Blackmagic RAW
+
+Clips open when Blackmagic's library is installed, which comes with DaVinci
+Resolve and with Blackmagic RAW Player. Crispen looks in their usual folders on
+Linux; `CRISPEN_BRAW` names another one.
+
+### Limits worth knowing
+
+- OpenFX plug-ins run on the CPU inside the program, one frame at a time, and
+  see only the frame they are given. Those that need OpenGL, CUDA or a second
+  picture are listed as unusable.
+- Blackmagic RAW works on Linux only. R3D is not supported.
+- Other camera raw means what LibRaw reads (DNG, CR2, NEF, ARW …), one file per
+  frame, in builds with the `oiio` feature.
+- An object is followed frame by frame. Where it is hidden, or merges with
+  something similar, following stops or errs; go there, click again and continue.
+- Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
+  the picture. They hold while both eyes can be seen, and there is no automatic
+  retouching: grade them with the ordinary tools.
+- Depth is an estimate from single pictures. It has no unit, can be wrong, and
+  misses thin things such as hair. Relighting casts no shadows, and a bright
+  light can show marks along outlines.
+- Speeds in an edit are constant and repeat or skip
+  whole frames; wipes and other transitions become dissolves; compound clips and
+  titles are left out. A joined export takes the first sound track of clips at
+  their natural speed, in stereo.
+- Dirt removal compares three frames. It leaves the first and last frame of a
+  file, and dirt that stays in place for longer, as they are.
+- There is no HDR viewer on macOS or X11.
+- The HDR viewer has not been checked on a real HDR display yet.
+- Motion blur cannot tell which of two things is nearer, so a still person in
+  front of a moving background gets a soft edge. In very dark, noisy areas the
+  movement is a guess and can leave specks.
+- Both eyes of a stereoscopic shot share one grade. Object outlines and depth come
+  from the left eye. Pick colors while a single eye is shown.
+- H.264 and H.265 are encoded on NVIDIA graphics cards, and otherwise on the CPU,
+  which takes many times longer.
+- Transparent pictures are written with straight alpha: colors are not multiplied
+  by it. Choose that when a program asks.
+
+## Accuracy
+
+The controls were measured against DaVinci Resolve Studio 20.3.2 with a chart of
+about half a million colors, one node, float OpenEXR in and out. Differences are
+shares of the 0 to 1 signal range, for colors inside it.
+
+| | Typical | Largest |
+|---|---|---|
+| Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
+| Shadows, highlights, on even grey areas | 0.001 | 0.008 |
+| Log wheels, one at a time, up to ±0.4 | 0.0005 | 0.008 |
+| Contrast, up to 1.5 | 0.001 | 0.015 |
+| Contrast from 1.5 to 1.8 | 0.002 to 0.005 | 0.037 |
+| Color boost | 0.001 | 0.022 |
+| Several of these in one node | 0.002 | 0.038 |
+| HDR wheels: exposure and black offset | 0.0004 | 0.003 |
+| HDR wheels: contrast, saturation up to 1 | 0.0001 | 0.006 for 99 percent of colors |
+| HDR wheels: balance of 0.05 | 0.0004 | 0.004 for 90 percent of moderate colors |
+| HDR wheels: balance of 0.1 | 0.001 | 0.022 for 90 percent of moderate colors |
+| Soft clip | 0.002 | 0.002 |
+| Blur and sharpening, away from the border, with the radius converted | 0.0002 | 0.003 |
+
+Camera and display encodings agree to within 0.01 percent, apart from the choices
+below. The ACES 2.0 output matches OpenColorIO 2.6 with an average difference of 0.000003 or less;
+Resolve's own differs from both by 0.0001 to 0.0006 on average.
+`cargo test -p crispen-core --test resolve` repeats a sample of these comparisons.
+
+Crispen differs from Resolve on purpose here:
+
+- Temperature and tint work on linear light, as a filter on the lens would.
+  Resolve scales the encoded signal. Tint also reaches about three times as far.
+- A positive hue angle turns red toward yellow, as in the other hue tools.
+- Canon Log 2 and 3 put middle grey where Canon documents it; Resolve is 10
+  percent off.
+- ACES and P3-DCI whites are adapted with Bradford, as the Academy does. Resolve
+  uses CAT02.
+- Shadows and highlights judge each pixel by itself; Resolve looks at its
+  surroundings.
+- HDR saturation above 1 fades out toward strong colors on a curve of its own,
+  which leaves fewer of them outside the gamut. At 1.5, half of the moderate
+  colors are within 0.007 of Resolve and nine in ten within 0.032. Below 1, very
+  strong colors can differ by up to 0.07.
+- HDR balance was fitted to 64 renders of Resolve in 16 directions, not taken from
+  a formula. Greys are within 0.0015 up to a balance of 0.1. At the end of the
+  wheel, 0.2, half of the moderate colors are within 0.006, but one in ten is off
+  by more than 0.5. Those have a channel near or below zero, where the log
+  encoding magnifies small differences; in linear light nine in ten are within 5
+  percent.
+- HDR contrast matches except for colors far brighter than white in one channel
+  and almost black in another, up to 0.14.
+- The hue curves work on perceptual lightness, chroma and hue. Resolve's shift
+  hue, saturation and lightness of the encoded signal, so the same curve gives
+  different numbers.
+
+- Near the border of the picture, blur and sharpening repeat the outermost pixel.
+  Resolve treats borders differently, which can change them by 0.13.
+
+Custom curves, the warper, color slice, qualifiers, mist, motion blur, despill and
+noise reduction were not compared: Resolve offers scripts no way to set most of
+them. They do the same jobs but need not give the same numbers.
+
+## Speed
+
+A frame takes this long on an RTX 5090 Laptop GPU, measured while other programs
+kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
+
+| | 1080p | UHD | 8K |
+|---|---|---|---|
+| Color management alone | 0.3 ms | 0.8 ms | 3.1 ms |
+| 3 nodes: primaries, curves and HDR wheels, a keyed window | 0.8 ms | 2.7 ms | 9.6 ms |
+| 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
+| 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
+| Mist | 1.5 ms | 5.6 ms | 20 ms |
+| Motion blur | 5.9 ms | 13 ms | 71 ms |
+
+Exports of the same 12 seconds of UHD ProRes 422 HQ, with one node of primaries
+and HDR wheels, one program right after the other, twice each. Other programs kept
+all 24 cores of the machine busy, which slows both down and varies the results:
+
+| Frames per second | Crispen | Resolve Studio 20.3.2 |
+|---|---|---|
+| To ProRes 422 HQ | 58 to 66 | 16 to 18 |
+| To ProRes 422 HQ, also blurred | 59 to 71 | 22 to 25 |
+| To H.264 | 67 to 84 | 26 to 31 |
+| To H.265 | 50 to 61 | 28 to 33 |
+
+With less going on, Resolve reached 33, 54, 54 and 77 on a similar clip, and
+Crispen 77, 67, 106 and 103. File sizes depend on the clip, since Crispen aims at
+a fixed high quality: here its H.264 was less than half the size of Resolve's and
+its H.265 a tenth smaller, but on a noisier clip they were three and twelve times
+as large.
+
+ProRes 422 is decoded and encoded on the graphics card. ProRes 4444, interlaced
+files and files with transparency go through FFmpeg, which is slower.
+
+## Develop
+
+```bash
+cargo test                  # library, API and application
+make ci-lint ci-build       # everything, including the optional bridges
+cargo run --release -p crispen-gpu --example bench
+cargo run --release -p crispen --example playback -- clip.mov
+```
+
+The bridges need C++ libraries: `sudo apt install libopencolorio-dev
+libopenimageio-dev`. Enable them with `--features ocio,oiio` on `crispen-ui` or
+`crispen-rpc`. To use other builds of the libraries set
+`CRISPEN_OCIO_PREBUILT_DIR` or `CRISPEN_OIIO_PREBUILT_DIR` to their install
+prefix; see [Building Crispen](docs/building.md).
+
+Three sets of tests need files that are not in the repository: `CRISPEN_MODELS`
+for the neural networks, `CRISPEN_BRAW_CLIP` for a Blackmagic RAW clip, and
+`CRISPEN_RESOLVE_LUTS` for the tables installed with DaVinci Resolve
+(`/opt/resolve/LUT` on Linux), which the color encodings are compared with.
+
+GPU tests are skipped on machines without a GPU; `CRISPEN_REQUIRE_GPU=1` makes
+them fail instead.
 
 ## License
 

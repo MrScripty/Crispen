@@ -1,0 +1,1097 @@
+//! Parameters of every tool in a corrector node.
+//!
+//! Each `Default` is the tool's neutral position: a default node returns its
+//! input. Field names are the public vocabulary of the RPC interface.
+
+use serde::{Deserialize, Serialize};
+
+use super::curve::Curve;
+use super::graph::BlendMode;
+use crate::color::ColorSpace;
+use crate::engine::point::LUMA;
+use crate::math::dot;
+
+macro_rules! params {
+    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $fdoc:literal])* $field:ident : $ty:ty = $default:expr,)* }) => {
+        $(#[doc = $doc])*
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name { $($(#[doc = $fdoc])* pub $field: $ty,)* }
+
+        impl Default for $name {
+            fn default() -> Self { Self { $($field: $default,)* } }
+        }
+
+        impl $name {
+            /// The documentation above, for interfaces that explain the tools.
+            pub const SUMMARY: &str = concat!($($doc,)*);
+            pub const FIELDS: &[(&str, &str)] =
+                &[$((stringify!($field), concat!($($fdoc,)*)),)*];
+
+            pub fn is_neutral(&self) -> bool { *self == Self::default() }
+        }
+    };
+}
+
+/// A primary control: `master` drives all channels, `r`/`g`/`b` balance them
+/// and `y` moves luminance alone, to the extent of `lum_mix`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wheel {
+    pub master: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub y: f32,
+}
+
+impl Wheel {
+    pub const fn neutral(v: f32) -> Self {
+        Self {
+            master: v,
+            r: v,
+            g: v,
+            b: v,
+            y: v,
+        }
+    }
+    pub fn rgb(&self) -> [f32; 3] {
+        [self.r, self.g, self.b]
+    }
+}
+
+params! {
+    /// Lift, gamma, gain, offset and the global sliders, applied to the
+    /// log-encoded timeline signal. Wheels have `master`, `r`, `g`, `b` and `y`.
+    Primaries {
+        /// Kelvin offset, −4000..4000. Positive warms.
+        temperature: f32 = 0.0,
+        /// −100..100. Positive adds magenta.
+        tint: f32 = 0.0,
+        /// Neutral 0. Raises blacks while holding 1.0.
+        lift: Wheel = Wheel::neutral(0.0),
+        /// Neutral 1. The exponent is `1/gamma` above 1 and `2 - gamma` below.
+        gamma: Wheel = Wheel::neutral(1.0),
+        /// Neutral 1. Multiplies the signal, holding 0.
+        gain: Wheel = Wheel::neutral(1.0),
+        /// Neutral 0. Adds to the signal after lift and gain, before gamma.
+        offset: Wheel = Wheel::neutral(0.0),
+        /// 0..2, neutral 1. Above 1 the slope at the pivot is `1/(2 - contrast)`.
+        contrast: f32 = 1.0,
+        pivot: f32 = 0.435,
+        /// Roll contrast off toward 0 and 1 instead of extending in a line.
+        contrast_s_curve: bool = true,
+        /// −1..1 local contrast in the midtones.
+        midtone_detail: f32 = 0.0,
+        /// −1..1 saturation of weakly saturated colors.
+        color_boost: f32 = 0.0,
+        /// −1..1. Brightens or darkens dark colors and keeps their hue.
+        shadows: f32 = 0.0,
+        /// −1..1. Brightens or darkens bright colors and keeps their hue.
+        highlights: f32 = 0.0,
+        /// 0..2, neutral 1.
+        saturation: f32 = 1.0,
+        /// Rotation in degrees; positive turns red toward yellow.
+        hue: f32 = 0.0,
+        /// 0..1. At 1, channel balance leaves luminance unchanged.
+        lum_mix: f32 = 1.0,
+    }
+}
+
+/// `max(0, gain·(x + lift·(1 − x)) + offset) ^ power`, the form in which lift,
+/// gamma, gain and offset are applied to one channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    pub offset: f32,
+    pub lift: f32,
+    pub gain: f32,
+    pub power: f32,
+}
+
+impl Primaries {
+    /// Levels of red, green, blue and luminance.
+    pub fn levels(&self) -> [Levels; 4] {
+        let level = |offset: f32, lift: f32, gain: f32, gamma: f32| Levels {
+            offset,
+            lift,
+            // Lift holds white and gain holds black, also when both are set.
+            gain: gain / (1.0 + lift * (gain - 1.0)).max(0.05),
+            power: if gamma > 1.0 {
+                1.0 / gamma
+            } else {
+                2.0 - gamma
+            },
+        };
+        let (o, l, g, m) = (&self.offset, &self.lift, &self.gain, &self.gamma);
+        let channel = |i: usize| {
+            level(
+                o.rgb()[i] + o.master,
+                l.rgb()[i] + l.master,
+                g.rgb()[i] * g.master,
+                m.rgb()[i] * m.master,
+            )
+        };
+        let [r, g_, b] = [channel(0), channel(1), channel(2)];
+        // Offset does not take part in keeping the luminance.
+        let shift = dot(LUMA, [r.offset, g_.offset, b.offset]);
+        let y = level(shift + o.y, l.y + l.master, g.y * g.master, m.y * m.master);
+        [r, g_, b, y]
+    }
+}
+
+/// An RGB offset plus a master for the log wheels.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogWheel {
+    pub master: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+params! {
+    /// Shadow, midtone and highlight wheels with narrow overlap.
+    LogWheels {
+        shadow: LogWheel = LogWheel::default(),
+        midtone: LogWheel = LogWheel::default(),
+        highlight: LogWheel = LogWheel::default(),
+        /// Boundary between shadows and midtones.
+        low_range: f32 = 0.333,
+        /// Boundary between midtones and highlights.
+        high_range: f32 = 0.55,
+    }
+}
+
+/// One zone of the HDR wheels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HdrZone {
+    /// Stops.
+    pub exposure: f32,
+    /// Balance toward red (`x`) and yellow (`y`) at constant luminance, or away
+    /// from them. It grows up to a length of 0.2, a very strong tint.
+    pub x: f32,
+    pub y: f32,
+    /// Neutral 1.
+    pub saturation: f32,
+    /// Zone boundary in stops from mid grey.
+    pub range: f32,
+    /// 0..1. Width of the transition as a share of the stops between the range
+    /// and the far end of the scale, 8 stops from mid grey.
+    pub falloff: f32,
+}
+
+impl HdrZone {
+    /// Length of the balance vector with the strongest effect.
+    pub const MOST_BALANCE: f32 = 0.2;
+
+    pub const fn at(range: f32, falloff: f32) -> Self {
+        Self {
+            exposure: 0.0,
+            x: 0.0,
+            y: 0.0,
+            saturation: 1.0,
+            range,
+            falloff,
+        }
+    }
+    pub fn is_neutral(&self) -> bool {
+        self.exposure == 0.0 && self.x == 0.0 && self.y == 0.0 && self.saturation == 1.0
+    }
+}
+
+/// A zone of the HDR wheels added by the user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraZone {
+    #[serde(default)]
+    pub name: String,
+    /// Act above the zone's range instead of below it.
+    #[serde(default)]
+    pub above: bool,
+    pub zone: HdrZone,
+}
+
+params! {
+    /// Zone-based exposure and balance in scene-linear light. `black`, `dark`
+    /// and `shadow` act below their range; the other zones act above it. Each
+    /// zone has `exposure` in stops, a balance `x` toward red and `y` toward
+    /// yellow (up to 0.2, luminance stays), `saturation` (neutral 1), and its
+    /// boundary as `range` in stops from mid grey with a `falloff` of 0..1. Strong
+    /// lifts of dark tones are spread further so that tones keep their order.
+    HdrWheels {
+        /// Multiplies the distance in stops from `pivot`. Neutral 1.
+        contrast: f32 = 1.0,
+        /// Stops from mid grey that `contrast` leaves alone.
+        pivot: f32 = 0.0,
+        /// Positive lifts the darkest tones like flare in a lens, by about 1% of
+        /// white at 1; negative deepens them. It fades out a stop above mid grey.
+        black_offset: f32 = 0.0,
+        global: HdrZone = HdrZone::at(0.0, 0.2),
+        black: HdrZone = HdrZone::at(-4.0, 0.1),
+        dark: HdrZone = HdrZone::at(-1.5, 0.2),
+        shadow: HdrZone = HdrZone::at(1.0, 0.22),
+        light: HdrZone = HdrZone::at(-1.0, 0.22),
+        highlight: HdrZone = HdrZone::at(1.5, 0.2),
+        specular: HdrZone = HdrZone::at(4.0, 0.1),
+        /// More zones, each `{"name", "above", "zone"}`. `above` tells whether
+        /// it acts above its range or below.
+        extra: Vec<ExtraZone> = Vec::new(),
+    }
+}
+
+impl HdrWheels {
+    /// Low zones first, then high zones; the order used by the renderers.
+    pub fn zones(&self) -> [&HdrZone; 6] {
+        [
+            &self.black,
+            &self.dark,
+            &self.shadow,
+            &self.light,
+            &self.highlight,
+            &self.specular,
+        ]
+    }
+}
+
+params! {
+    /// Channel mixer. Each row lists how much R, G and B feed that output.
+    RgbMixer {
+        red: [f32; 3] = [1.0, 0.0, 0.0],
+        green: [f32; 3] = [0.0, 1.0, 0.0],
+        blue: [f32; 3] = [0.0, 0.0, 1.0],
+        /// Use the red row for every output.
+        monochrome: bool = false,
+        preserve_luminance: bool = true,
+    }
+}
+
+/// Soft clipping of one channel.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SoftClip {
+    pub low: f32,
+    pub high: f32,
+    /// 0..1: how far the limit is rounded, up to a quarter of the signal.
+    pub low_soft: f32,
+    pub high_soft: f32,
+}
+
+impl Default for SoftClip {
+    fn default() -> Self {
+        Self {
+            low: 0.0,
+            high: 1.0,
+            low_soft: 0.0,
+            high_soft: 0.0,
+        }
+    }
+}
+
+params! {
+    /// Custom curves. `master` shapes all three channels; `y` luminance alone.
+    Curves {
+        master: Curve = Curve::default(),
+        y: Curve = Curve::default(),
+        r: Curve = Curve::default(),
+        g: Curve = Curve::default(),
+        b: Curve = Curve::default(),
+        /// 0..1 strength of the custom curves.
+        /// Scales the curves for luminance, red, green and blue around the
+        /// middle: 1 as drawn, 0 flat grey, −1 upside down.
+        mirror: [f32; 4] = [1.0; 4],
+        intensity: f32 = 1.0,
+        soft_clip: Option<SoftClip> = None,
+    }
+}
+
+params! {
+    /// Secondary curves. Hue runs 0..1 around the wheel from red; values are a
+    /// hue shift in turns (neutral 0) or a multiplier (neutral 1).
+    HueCurves {
+        hue_vs_hue: Curve = Curve::default(),
+        hue_vs_sat: Curve = Curve::default(),
+        hue_vs_lum: Curve = Curve::default(),
+        lum_vs_sat: Curve = Curve::default(),
+        sat_vs_sat: Curve = Curve::default(),
+        sat_vs_lum: Curve = Curve::default(),
+    }
+}
+
+/// A moved vertex of the color warper grid.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WarpPoint {
+    /// Column around the hue wheel, `0..hue_steps`.
+    pub hue: u32,
+    /// Ring from the center, `0..=sat_steps`.
+    pub sat: u32,
+    /// Displacement in the hue/saturation plane; the plane's radius is 1.
+    pub dx: f32,
+    pub dy: f32,
+    /// Stops of brightness.
+    #[serde(default)]
+    pub lum: f32,
+}
+
+/// A moved vertex of a chroma/luma grid, which has 9 columns and 7 rows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisPoint {
+    /// Column: 0 is the full opposite color, 4 neutral, 8 the full color.
+    pub chroma: u32,
+    /// Row: 0 is black, 6 white.
+    pub luma: u32,
+    /// Movement toward the color; the full color is 1 away from neutral.
+    pub dx: f32,
+    /// Movement toward white, which is 1 away from black.
+    pub dy: f32,
+}
+
+/// Moves the chroma and brightness of colors near one hue and its opposite.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AxisWarp {
+    /// Hue in degrees, on the wheel of the warper.
+    pub axis: f32,
+    pub points: Vec<AxisPoint>,
+}
+
+impl AxisWarp {
+    pub const COLUMNS: u32 = 9;
+    pub const ROWS: u32 = 7;
+
+    fn at(axis: f32) -> Self {
+        Self {
+            axis,
+            points: Vec::new(),
+        }
+    }
+}
+
+params! {
+    /// Hue/saturation mesh warp. Each point names a grid vertex by `hue` column
+    /// and `sat` ring and moves it by `dx`/`dy` (radius of the plane is 1) and
+    /// `lum` stops.
+    ColorWarper {
+        hue_steps: u32 = 12,
+        sat_steps: u32 = 6,
+        points: Vec<WarpPoint> = Vec::new(),
+        /// Two grids of chroma against luma. Each has an `axis` in degrees and
+        /// `points` with `chroma` column 0 to 8 (4 is neutral), `luma` row 0 to
+        /// 6, and the movement `dx` toward the color and `dy` toward white.
+        chroma_luma: [AxisWarp; 2] = [AxisWarp::at(50.0), AxisWarp::at(145.0)],
+    }
+}
+
+/// Adjustment of one color vector.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SliceVector {
+    /// Degrees added to the vector's nominal hue center.
+    pub center: f32,
+    /// Hue shift in degrees.
+    pub hue: f32,
+    pub saturation: f32,
+    /// Positive deepens saturated colors the way dye does.
+    pub density: f32,
+}
+
+impl Default for SliceVector {
+    fn default() -> Self {
+        Self {
+            center: 0.0,
+            hue: 0.0,
+            saturation: 1.0,
+            density: 0.0,
+        }
+    }
+}
+
+params! {
+    /// Seven-vector subtractive color control. Each vector has `center` and
+    /// `hue` in degrees, `saturation` (neutral 1) and `density` (positive
+    /// deepens saturated colors the way dye does).
+    ColorSlice {
+        red: SliceVector = SliceVector::default(),
+        skin: SliceVector = SliceVector::default(),
+        yellow: SliceVector = SliceVector::default(),
+        green: SliceVector = SliceVector::default(),
+        cyan: SliceVector = SliceVector::default(),
+        blue: SliceVector = SliceVector::default(),
+        magenta: SliceVector = SliceVector::default(),
+        saturation: f32 = 1.0,
+        density: f32 = 0.0,
+    }
+}
+
+/// Hue centers of the slice vectors in turns of Oklab hue.
+pub const SLICE_CENTERS: [f32; 7] = [0.081, 0.155, 0.305, 0.396, 0.541, 0.733, 0.912];
+
+impl ColorSlice {
+    pub fn vectors(&self) -> [&SliceVector; 7] {
+        [
+            &self.red,
+            &self.skin,
+            &self.yellow,
+            &self.green,
+            &self.cyan,
+            &self.blue,
+            &self.magenta,
+        ]
+    }
+}
+
+/// A soft-edged range along one axis.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Band {
+    pub low: f32,
+    pub high: f32,
+    pub low_soft: f32,
+    pub high_soft: f32,
+}
+
+impl Default for Band {
+    fn default() -> Self {
+        Self {
+            low: 0.0,
+            high: 1.0,
+            low_soft: 0.0,
+            high_soft: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualifierMode {
+    Hsl,
+    Rgb,
+    Luma,
+    /// Distance from sampled colors.
+    #[serde(rename = "3d")]
+    ThreeD,
+}
+
+params! {
+    /// Keys a region by color, limiting the node to it. Hue is in turns;
+    /// saturation, luminance and RGB use the values reported when sampling a
+    /// color. Bands have `low`, `high`, `low_soft` and `high_soft`.
+    Qualifier {
+        enabled: bool = false,
+        mode: QualifierMode = QualifierMode::Hsl,
+        invert: bool = false,
+        hue_center: f32 = 0.0,
+        /// Full width in turns; 1 selects every hue.
+        hue_width: f32 = 1.0,
+        hue_soft: f32 = 0.0,
+        saturation: Band = Band::default(),
+        luminance: Band = Band::default(),
+        red: Band = Band::default(),
+        green: Band = Band::default(),
+        blue: Band = Band::default(),
+        /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
+        samples: Vec<[f32; 3]> = Vec::new(),
+        tolerance: f32 = 0.05,
+        softness: f32 = 0.05,
+        finesse: MatteFinesse = MatteFinesse::default(),
+    }
+}
+
+params! {
+    /// Cleanup of the qualifier's matte. Radii are fractions of image height.
+    MatteFinesse {
+        black_clip: f32 = 0.0,
+        white_clip: f32 = 1.0,
+        /// 0..1 removes stray low values.
+        clean_black: f32 = 0.0,
+        /// 0..1 fills holes.
+        clean_white: f32 = 0.0,
+        /// Negative shrinks, positive grows.
+        shrink_grow: f32 = 0.0,
+        blur: f32 = 0.0,
+        /// −1..1 moves the blurred edge inward or outward.
+        in_out: f32 = 0.0,
+    }
+}
+
+impl MatteFinesse {
+    /// Whether the matte needs neighbouring pixels.
+    pub fn is_spatial(&self) -> bool {
+        self.blur > 0.0 || self.shrink_grow != 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMode {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+/// Outline of a power window in its own space, before the window transform.
+/// The unit box spans −1..1; polygon points use the same units.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum WindowShape {
+    /// Softness for the left, right, top and bottom edges.
+    Linear {
+        softness: [f32; 4],
+    },
+    Circle {
+        softness: f32,
+    },
+    Polygon {
+        points: Vec<[f32; 2]>,
+        softness: f32,
+    },
+    /// Closed Bézier; each vertex is `[x, y, in_dx, in_dy, out_dx, out_dy]`.
+    Curve {
+        points: Vec<[f32; 6]>,
+        softness: f32,
+    },
+    /// Full strength at the center line, fading along the window's −y axis.
+    Gradient {
+        softness: f32,
+    },
+}
+
+/// Movement of a window at one frame, relative to its untracked placement.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSample {
+    pub frame: u32,
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: f32,
+    /// Degrees.
+    pub rotation: f32,
+}
+
+params! {
+    /// A power window, limiting the node to an area. Positions are fractions of
+    /// image width and height. `shape` is one of `{"kind":"circle","softness":s}`,
+    /// `{"kind":"linear","softness":[left,right,top,bottom]}`,
+    /// `{"kind":"polygon","points":[[x,y],…],"softness":s}`,
+    /// `{"kind":"curve","points":[[x,y,in_dx,in_dy,out_dx,out_dy],…],"softness":s}`
+    /// or `{"kind":"gradient","softness":s}`, with points spanning −1..1.
+    Window {
+        enabled: bool = true,
+        name: String = String::new(),
+        shape: WindowShape = WindowShape::Circle { softness: 0.15 },
+        center: [f32; 2] = [0.5, 0.5],
+        /// Half extents as fractions of image height.
+        size: [f32; 2] = [0.25, 0.25],
+        /// Degrees, clockwise.
+        rotation: f32 = 0.0,
+        opacity: f32 = 1.0,
+        invert: bool = false,
+        /// `add`, `subtract` or `intersect`, applied in list order.
+        mode: WindowMode = WindowMode::Add,
+        track: Vec<TrackSample> = Vec::new(),
+    }
+}
+
+impl Window {
+    /// Placement at a frame: center, size and rotation with tracking applied.
+    pub fn placed(&self, frame: u32) -> ([f32; 2], [f32; 2], f32) {
+        let Some(t) = self.track_at(frame) else {
+            return (self.center, self.size, self.rotation);
+        };
+        (
+            [self.center[0] + t.dx, self.center[1] + t.dy],
+            self.size.map(|s| s * t.scale),
+            self.rotation + t.rotation,
+        )
+    }
+
+    fn track_at(&self, frame: u32) -> Option<TrackSample> {
+        let i = self.track.partition_point(|s| s.frame <= frame);
+        let after = self.track.get(i);
+        let before = i.checked_sub(1).map(|j| &self.track[j]);
+        match (before, after) {
+            (Some(a), Some(b)) => {
+                let t = (frame - a.frame) as f32 / (b.frame - a.frame) as f32;
+                let m = |x: f32, y: f32| x + (y - x) * t;
+                Some(TrackSample {
+                    frame,
+                    dx: m(a.dx, b.dx),
+                    dy: m(a.dy, b.dy),
+                    scale: m(a.scale, b.scale),
+                    rotation: m(a.rotation, b.rotation),
+                })
+            }
+            (Some(s), None) | (None, Some(s)) => Some(*s),
+            (None, None) => None,
+        }
+    }
+}
+
+/// A place in a frame that is on the object, or that must stay off it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectPoint {
+    /// Fractions of the source frame's width and height.
+    pub x: f32,
+    pub y: f32,
+    #[serde(default)]
+    pub exclude: bool,
+}
+
+params! {
+    /// Limits the node to an object that was recognised in the picture. Frames
+    /// without an outline of the object are left as they are.
+    ObjectMask {
+        enabled: bool = true,
+        /// Names the outlines; set by selecting an object. Empty for none.
+        mask: String = String::new(),
+        /// The points the object was selected with.
+        points: Vec<ObjectPoint> = Vec::new(),
+        /// The frame that `points` belong to.
+        frame: u32 = 0,
+        invert: bool = false,
+        /// Fraction of image height; positive grows the object.
+        shrink_grow: f32 = 0.0,
+        /// Edge softness as a fraction of image height.
+        blur: f32 = 0.0,
+    }
+}
+
+impl ObjectMask {
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.mask.is_empty()
+    }
+}
+
+params! {
+    /// Limits the node to things at a distance from the camera. Needs the clip's
+    /// depth map; frames without one are left as they are. Distances run from 0,
+    /// the farthest thing in the picture, to 1, the nearest.
+    DepthKey {
+        enabled: bool = false,
+        low: f32 = 0.5,
+        high: f32 = 1.0,
+        /// How gradually the selection fades below `low`.
+        low_soft: f32 = 0.25,
+        /// How gradually the selection fades above `high`.
+        high_soft: f32 = 0.25,
+        invert: bool = false,
+        /// Fraction of image height; positive grows the selection.
+        shrink_grow: f32 = 0.0,
+        /// Edge softness as a fraction of image height.
+        blur: f32 = 0.0,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightKind {
+    /// Shines on everything from one side.
+    #[default]
+    Sun,
+    /// Shines from a place in the scene and fades with distance.
+    Lamp,
+}
+
+params! {
+    /// Adds a light to the scene, which falls on surfaces according to their
+    /// shape. Needs the clip's depth map; frames without one are left as they
+    /// are. It casts no shadows.
+    Relight {
+        enabled: bool = false,
+        /// `sun` shines from a direction, `lamp` from a place.
+        kind: LightKind = LightKind::Sun,
+        /// Where the light is, as fractions of the picture. A sun shines from
+        /// there towards the middle.
+        position: [f32; 2] = [0.2, 0.2],
+        /// Towards the camera: 0 at the farthest thing, 1 at the nearest. A lamp
+        /// behind a person lights their edge.
+        height: f32 = 1.5,
+        color: [f32; 3] = [1.0; 3],
+        strength: f32 = 1.0,
+        /// How much of the light that is already there remains.
+        ambient: f32 = 0.6,
+        /// Distance at which a lamp has half its strength, in picture heights.
+        reach: f32 = 0.5,
+        /// Highlights on surfaces that face the light.
+        shine: f32 = 0.0,
+        /// How deep the scene is, in picture heights.
+        relief: f32 = 0.4,
+        /// Evens out small shapes, as a fraction of image height.
+        smoothness: f32 = 0.01,
+    }
+}
+
+/// The part of a matte picture that forms the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MatteChannel {
+    #[default]
+    Luma,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+params! {
+    /// Limits the node with a matte from another file, such as a rendered
+    /// alpha or a hand-drawn mask. It is framed like the clip. A matte shorter
+    /// than the clip holds its last frame.
+    ExternalMatte {
+        enabled: bool = true,
+        /// The picture or video to read. Empty for none.
+        path: String = String::new(),
+        /// Layer or single channel of an OpenEXR file, such as `beauty` or
+        /// `mask.hero`. Empty for the main picture.
+        layer: String = String::new(),
+        channel: MatteChannel = MatteChannel::Luma,
+        invert: bool = false,
+        /// Frames by which the matte starts later than the clip.
+        delay: i32 = 0,
+    }
+}
+
+/// A picture that mattes are read from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct MatteFile {
+    pub path: String,
+    pub layer: String,
+}
+
+impl std::fmt::Display for MatteFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.path)?;
+        match self.layer.as_str() {
+            "" => Ok(()),
+            l => write!(f, " ({l})"),
+        }
+    }
+}
+
+impl ExternalMatte {
+    pub fn file(&self) -> MatteFile {
+        MatteFile {
+            path: self.path.clone(),
+            layer: self.layer.clone(),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.path.is_empty()
+    }
+}
+
+params! {
+    /// Moves the picture within the node, before its tools. With a window it
+    /// covers one part of the picture with another.
+    NodeSizing {
+        /// Fractions of the frame.
+        pan: f32 = 0.0,
+        tilt: f32 = 0.0,
+        /// Neutral 1.
+        zoom: f32 = 1.0,
+        /// Degrees, clockwise.
+        rotation: f32 = 0.0,
+        flip_x: bool = false,
+        flip_y: bool = false,
+    }
+}
+
+params! {
+    /// The node's key: how strongly the correction applies at each pixel.
+    KeyOutput {
+        gain: f32 = 1.0,
+        offset: f32 = 0.0,
+        invert: bool = false,
+    }
+}
+
+params! {
+    /// Blur and sharpening. Radii are fractions of image height.
+    BlurSharpen {
+        blur: [f32; 3] = [0.0; 3],
+        /// 0..2.
+        sharpen: f32 = 0.0,
+        sharpen_radius: f32 = 0.0015,
+        /// Differences below this level are left alone.
+        coring: f32 = 0.0,
+    }
+}
+
+params! {
+    /// Noise reduction. The temporal part averages neighbouring frames along the
+    /// motion in the picture and comes first; it keeps detail that the
+    /// edge-preserving spatial part would soften. Stills have no neighbours.
+    NoiseReduction {
+        /// 0..5 frames to use on each side.
+        temporal_frames: u32 = 0,
+        /// 0..1 difference that still counts as noise between frames.
+        temporal_luma: f32 = 0.5,
+        /// 0..1.
+        temporal_chroma: f32 = 0.5,
+        /// Follow moving content. Without it, only still areas are cleaned.
+        temporal_motion: bool = true,
+        /// 0..1.
+        luma: f32 = 0.0,
+        /// 0..1.
+        chroma: f32 = 0.0,
+        /// 1..5 wavelet scales.
+        radius: u32 = 3,
+        blend: f32 = 1.0,
+    }
+}
+
+params! {
+    /// Removes dirt, scratches and dropouts that appear in a single frame, by
+    /// comparing it with its neighbours along the motion in the picture.
+    Repair {
+        /// 0..1. Higher finds fainter dirt, and at some point fine detail.
+        dirt: f32 = 0.0,
+    }
+}
+
+params! {
+    /// Highlight bloom in linear light; a red-orange tint gives halation.
+    Glow {
+        amount: f32 = 0.0,
+        /// Stops above mid grey where the glow starts.
+        threshold: f32 = 2.0,
+        radius: f32 = 0.02,
+        tint: [f32; 3] = [1.0, 1.0, 1.0],
+    }
+}
+
+params! {
+    /// A diffusion filter in front of the lens: part of the light spreads around
+    /// where it belongs, which softens contrast and gives highlights a halo.
+    Mist {
+        /// 0..1 share of the light that spreads.
+        amount: f32 = 0.0,
+        radius: f32 = 0.02,
+    }
+}
+
+params! {
+    /// Blurs moving content along its path, as a longer exposure would have. It
+    /// follows the movement to the next frame, so stills are left alone.
+    MotionBlur {
+        /// Exposure in frames, added to that of the camera: 0.5 is a 180° shutter.
+        shutter: f32 = 0.0,
+    }
+}
+
+params! {
+    /// Takes the light of a colored screen off what stands in front of it, before
+    /// the node's other tools. Colors near the screen's hue lose what they have
+    /// too much of and keep their lightness; others stay as they are.
+    Despill {
+        /// 0..1.
+        amount: f32 = 0.0,
+        /// The screen's hue in turns, as in the qualifier: 0.396 is green and
+        /// 0.733 blue.
+        hue: f32 = 0.396,
+    }
+}
+
+params! {
+    /// Film grain, strongest in the midtones.
+    Grain {
+        amount: f32 = 0.0,
+        /// Grain size as a fraction of image height.
+        size: f32 = 0.0015,
+        saturation: f32 = 0.3,
+        seed: u32 = 0,
+    }
+}
+
+params! {
+    /// A lookup table from the project's library, applied after the tools.
+    LutRef {
+        name: String = String::new(),
+        /// 0..1.
+        intensity: f32 = 1.0,
+    }
+}
+
+params! {
+    /// Everything one corrector node can do.
+    Corrector {
+        /// Grade in this space instead of the timeline's.
+        color_space: Option<ColorSpace> = None,
+        /// Whether the node changes red, green and blue.
+        channels: [bool; 3] = [true; 3],
+        /// How the graded picture is put over what came into the node: `normal`,
+        /// `add`, `multiply`, `screen`, `soft-light` and so on.
+        blend: BlendMode = BlendMode::Normal,
+        sizing: NodeSizing = NodeSizing::default(),
+        repair: Repair = Repair::default(),
+        noise_reduction: NoiseReduction = NoiseReduction::default(),
+        motion_blur: MotionBlur = MotionBlur::default(),
+        despill: Despill = Despill::default(),
+        primaries: Primaries = Primaries::default(),
+        log_wheels: LogWheels = LogWheels::default(),
+        hdr: HdrWheels = HdrWheels::default(),
+        mixer: RgbMixer = RgbMixer::default(),
+        curves: Curves = Curves::default(),
+        hue_curves: HueCurves = HueCurves::default(),
+        warper: ColorWarper = ColorWarper::default(),
+        slice: ColorSlice = ColorSlice::default(),
+        qualifier: Qualifier = Qualifier::default(),
+        windows: Vec<Window> = Vec::new(),
+        object: ObjectMask = ObjectMask::default(),
+        matte: ExternalMatte = ExternalMatte::default(),
+        depth: DepthKey = DepthKey::default(),
+        relight: Relight = Relight::default(),
+        key: KeyOutput = KeyOutput::default(),
+        blur: BlurSharpen = BlurSharpen::default(),
+        glow: Glow = Glow::default(),
+        mist: Mist = Mist::default(),
+        grain: Grain = Grain::default(),
+        lut: Option<LutRef> = None,
+    }
+}
+
+/// Bounds on list sizes, so that a hostile or mistaken grade cannot stall a
+/// renderer whose cost grows with them.
+pub const MAX_WINDOWS: usize = 64;
+pub const MAX_WINDOW_POINTS: usize = 512;
+pub const MAX_CURVE_POINTS: usize = 256;
+pub const MAX_SAMPLES: usize = 64;
+pub const MAX_OBJECT_POINTS: usize = 16;
+pub const MAX_EXTRA_ZONES: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{what} is limited to {limit} entries")]
+pub struct TooMany {
+    pub what: &'static str,
+    pub limit: usize,
+}
+
+impl Corrector {
+    /// Make red, green and blue brighter by printer points, as film labs count
+    /// them: twelve take mid grey up one stop. `timeline` is the project's space.
+    pub fn add_printer_points(&mut self, timeline: ColorSpace, points: [f32; 3]) {
+        let t = self.color_space.unwrap_or(timeline).transfer;
+        let step = (t.encode(0.36) - t.encode(0.18)) / 12.0;
+        let o = &mut self.primaries.offset;
+        let common = points[0].min(points[1]).min(points[2]);
+        // What all three share belongs to the master.
+        let common = if points.iter().all(|p| *p == common) {
+            common
+        } else {
+            0.0
+        };
+        o.master += common * step;
+        for (v, p) in [&mut o.r, &mut o.g, &mut o.b].into_iter().zip(points) {
+            *v += (p - common) * step;
+        }
+    }
+
+    /// Put lists in the order the renderers expect and enforce their bounds.
+    pub fn normalize(&mut self) -> Result<(), TooMany> {
+        let check = |what, len: usize, limit| {
+            if len > limit {
+                Err(TooMany { what, limit })
+            } else {
+                Ok(())
+            }
+        };
+        let (c, h) = (&mut self.curves, &mut self.hue_curves);
+        for curve in [
+            &mut c.master,
+            &mut c.y,
+            &mut c.r,
+            &mut c.g,
+            &mut c.b,
+            &mut h.hue_vs_hue,
+            &mut h.hue_vs_sat,
+            &mut h.hue_vs_lum,
+            &mut h.lum_vs_sat,
+            &mut h.sat_vs_sat,
+            &mut h.sat_vs_lum,
+        ] {
+            check("a curve", curve.points.len(), MAX_CURVE_POINTS)?;
+            curve.sort();
+        }
+        check(
+            "the 3D qualifier's sample list",
+            self.qualifier.samples.len(),
+            MAX_SAMPLES,
+        )?;
+        check("the color warper", self.warper.points.len(), 64 * 33)?;
+        let cells = (AxisWarp::COLUMNS * AxisWarp::ROWS) as usize;
+        for w in &self.warper.chroma_luma {
+            check("a chroma and luma grid", w.points.len(), cells)?;
+        }
+        check(
+            "an object's point list",
+            self.object.points.len(),
+            MAX_OBJECT_POINTS,
+        )?;
+        check("the list of zones", self.hdr.extra.len(), MAX_EXTRA_ZONES)?;
+        check("the window list", self.windows.len(), MAX_WINDOWS)?;
+        for w in &mut self.windows {
+            let points = match &w.shape {
+                WindowShape::Polygon { points, .. } => points.len(),
+                WindowShape::Curve { points, .. } => points.len(),
+                _ => 0,
+            };
+            check("a window outline", points, MAX_WINDOW_POINTS)?;
+            w.track.sort_by_key(|s| s.frame);
+            w.track.dedup_by_key(|s| s.frame);
+        }
+        Ok(())
+    }
+}
+
+/// Name, purpose and fields of one tool, taken from its definition.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolDoc {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub fields: Vec<(&'static str, &'static str)>,
+    pub defaults: serde_json::Value,
+}
+
+/// Every tool of a corrector, in the order of its fields.
+pub fn tool_docs() -> Vec<ToolDoc> {
+    macro_rules! docs {
+        ($($name:literal: $ty:ident,)*) => { vec![$(ToolDoc {
+            name: $name,
+            summary: $ty::SUMMARY.trim(),
+            fields: $ty::FIELDS.iter().map(|(n, d)| (*n, d.trim())).collect(),
+            defaults: serde_json::to_value($ty::default()).expect("plain data"),
+        },)*] };
+    }
+    docs! {
+        "sizing": NodeSizing,
+        "repair": Repair,
+        "noise_reduction": NoiseReduction,
+        "motion_blur": MotionBlur,
+        "despill": Despill,
+        "primaries": Primaries,
+        "log_wheels": LogWheels,
+        "hdr": HdrWheels,
+        "mixer": RgbMixer,
+        "curves": Curves,
+        "hue_curves": HueCurves,
+        "warper": ColorWarper,
+        "slice": ColorSlice,
+        "qualifier": Qualifier,
+        "windows[]": Window,
+        "object": ObjectMask,
+        "matte": ExternalMatte,
+        "depth": DepthKey,
+        "relight": Relight,
+        "key": KeyOutput,
+        "blur": BlurSharpen,
+        "glow": Glow,
+        "mist": Mist,
+        "grain": Grain,
+        "lut": LutRef,
+    }
+}

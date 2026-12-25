@@ -1,0 +1,910 @@
+// Entry points, one per plan::Op. Semantics match crispen-core/src/engine/cpu.rs.
+
+struct Pass { size: vec4<u32>, u0: vec4<u32>, u1: vec4<u32>, f0: vec4<f32>, f1: vec4<f32> }
+
+@group(0) @binding(0) var<uniform> A: Pass;
+@group(0) @binding(3) var t0: texture_2d<f32>;
+@group(0) @binding(4) var t1: texture_2d<f32>;
+@group(0) @binding(5) var t2: texture_2d<f32>;
+@group(0) @binding(6) var t3: texture_2d<f32>;
+@group(0) @binding(7) var dst: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(8) var<storage, read_write> bins: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read_write> quantized: array<u32>;
+@group(0) @binding(10) var<storage, read> planes: array<u32>;
+
+fn load(t: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
+    return textureLoad(t, clamp(p, vec2<i32>(0), vec2<i32>(textureDimensions(t)) - 1), 0);
+}
+
+// Catmull–Rom interpolation at a position in pixels.
+fn sharp(tex: texture_2d<f32>, at: vec2<f32>) -> vec4<f32> {
+    let i = floor(at - 0.5);
+    let t = at - 0.5 - i;
+    var w: array<vec2<f32>, 4>;
+    w[0] = t * (-0.5 + t * (1.0 - 0.5 * t));
+    w[1] = 1.0 + t * t * (-2.5 + 1.5 * t);
+    w[2] = t * (0.5 + t * (2.0 - 1.5 * t));
+    w[3] = t * t * (-0.5 + 0.5 * t);
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += load(tex, vec2<i32>(i) + vec2<i32>(x - 1, y - 1)) * w[x].x * w[y].y;
+        }
+    }
+    return sum;
+}
+
+fn bilinear(t: texture_2d<f32>, at: vec2<f32>) -> vec4<f32> {
+    let p = at - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let c = vec2<i32>(i);
+    return mix(
+        mix(load(t, c), load(t, c + vec2<i32>(1, 0)), f.x),
+        mix(load(t, c + vec2<i32>(0, 1)), load(t, c + vec2<i32>(1, 1)), f.x),
+        f.y,
+    );
+}
+
+fn site(id: vec3<u32>) -> vec2<f32> { return vec2<f32>(id.xy) + 0.5; }
+fn height() -> f32 { return f32(A.size.y); }
+fn outside(id: vec3<u32>) -> bool { return id.x >= A.size.x || id.y >= A.size.y; }
+fn put(id: vec3<u32>, v: vec4<f32>) { textureStore(dst, vec2<i32>(id.xy), v); }
+
+// Sample a possibly smaller image at this pixel's position.
+fn soft(t: texture_2d<f32>, id: vec3<u32>) -> vec4<f32> {
+    return bilinear(t, site(id) * vec2<f32>(textureDimensions(t)) / vec2<f32>(A.size.xy));
+}
+
+@compute @workgroup_size(8, 8)
+fn chain(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let src = textureLoad(t0, p, 0);
+    var c = src.rgb;
+    var k = 1.0;
+    if A.u0.x != 0u { c = input_transform(A.u0.x - 1u, c); }
+    let count = A.u0.w;
+    for (var i = 0u; i < count; i++) {
+        var linked = 1.0;
+        if i == 0u && A.u1.y != 0u { linked = textureLoad(t1, p, 0).a; }
+        let o = run_node(pu(A.u0.z + i), c, site(id), height(), linked);
+        c = o.rgb;
+        k = o.a;
+    }
+    if count == 0u && A.u0.x == 0u { k = src.a; }
+    if A.u0.y == 0u { put(id, vec4<f32>(c, k)); return; }
+    let bars = vec2<f32>(P[A.u0.y - 1u + O_BARS], P[A.u0.y + O_BARS]);
+    if any(min(site(id), vec2<f32>(A.size.xy) - site(id)) < bars) {
+        put(id, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    let e = A.u0.y - 1u + O_EDGE;
+    let size = vec2<f32>(P[e + 6u], P[e + 7u]);
+    if size.x > 0.0 {
+        let s = vec3<f32>(site(id), 1.0);
+        let at = vec2<f32>(dot(p3(e), s), dot(p3(e + 3u), s));
+        if any(at < vec2<f32>(0.0)) || any(at > size) {
+            put(id, vec4<f32>(0.0, 0.0, 0.0, textureLoad(t2, p, 0).a));
+            return;
+        }
+    }
+    if A.u1.x == 1u { put(id, vec4<f32>(k, k, k, 1.0)); return; }
+    var o = output_transform(A.u0.y - 1u, c);
+    if A.u1.x == 2u { o = mix(vec3<f32>(0.5), o, k); }
+    put(id, vec4<f32>(o, textureLoad(t2, p, 0).a));
+}
+
+@compute @workgroup_size(8, 8)
+fn resample(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let s = vec3<f32>(site(id), 1.0);
+    let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
+    let size = vec2<f32>(textureDimensions(t0));
+    if any(at < vec2<f32>(0.0)) || any(at > size) { put(id, vec4<f32>(0.0)); return; }
+    let reach = A.f1.z;
+    var sum = vec4<f32>(0.0);
+    if reach > 1.0 {
+        let n = min(i32(ceil(reach)), 16);
+        for (var j = 0; j < n; j++) {
+            for (var i = 0; i < n; i++) {
+                let o = ((vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5) * reach;
+                sum += bilinear(t0, at + o);
+            }
+        }
+        put(id, sum / f32(n * n));
+        return;
+    }
+    put(id, sharp(t0, at));
+}
+
+// Undo a lens: every point is fetched from where the lens put it.
+fn through_lens(from_center: vec2<f32>, far: f32, scale: f32) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(t0));
+    let k = (1.0 - A.f0.x * far * A.f0.y * A.f0.y) * A.f0.y * scale;
+    let at = size * 0.5 + from_center * k;
+    if any(at < vec2<f32>(0.0)) || any(at > size) { return vec4<f32>(0.0); }
+    return sharp(t0, at);
+}
+
+@compute @workgroup_size(8, 8)
+fn lens(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let size = vec2<f32>(textureDimensions(t0));
+    let d = site(id) - size * 0.5;
+    // Distance from the center, where a corner is at 1.
+    let far = 4.0 * dot(d, d) / dot(size, size);
+    var o = through_lens(d, far, 1.0);
+    if A.f0.z != 1.0 { o.r = through_lens(d, far, A.f0.z).r; }
+    if A.f0.w != 1.0 { o.b = through_lens(d, far, A.f0.w).b; }
+    if A.u0.x != 0u && A.f1.x > 0.0 {
+        let t = tf(A.u0.x - 1u + I_TF);
+        o = vec4<f32>(encode(t, decode(t, o.rgb) * (1.0 + A.f1.x * far)), o.a);
+    }
+    put(id, o);
+}
+
+@compute @workgroup_size(8, 8)
+fn qualify_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    put(id, vec4<f32>(qualify(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb))));
+}
+
+@compute @workgroup_size(8, 8)
+fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb)), 1.0));
+}
+
+fn axis() -> vec2<i32> { return select(vec2<i32>(0, 1), vec2<i32>(1, 0), A.u0.x == 0u); }
+
+@compute @workgroup_size(8, 8)
+fn morph(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.y);
+    var v = -1e30;
+    for (var i = -reach; i <= reach; i++) {
+        v = max(v, load(t0, vec2<i32>(id.xy) + axis() * i).x * A.f0.x);
+    }
+    put(id, vec4<f32>(v * A.f0.x));
+}
+
+@compute @workgroup_size(8, 8)
+fn down(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let n = i32(A.u0.x);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) { sum += load(t0, vec2<i32>(id.xy) * n + vec2<i32>(i, j)); }
+    }
+    put(id, sum / f32(n * n));
+}
+
+@compute @workgroup_size(8, 8)
+fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.y);
+    let rate = 1.0 / max(2.0 * A.f0.xyz * A.f0.xyz, vec3<f32>(1e-6));
+    var sum = vec3<f32>(0.0);
+    var total = vec3<f32>(0.0);
+    for (var i = -reach; i <= reach; i++) {
+        let w = exp(-f32(i * i) * rate);
+        sum += load(t0, vec2<i32>(id.xy) + axis() * i).rgb * w;
+        total += w;
+    }
+    put(id, vec4<f32>(sum / total, 1.0));
+}
+
+fn split(v: vec4<f32>) -> vec3<f32> {
+    let y = dot(LUMA, v.rgb);
+    return vec3<f32>(y, v.r - y, v.b - y);
+}
+
+@compute @workgroup_size(8, 8)
+fn atrous(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var taps = array<f32, 3>(0.375, 0.25, 0.0625);
+    let p = vec2<i32>(id.xy);
+    let center = textureLoad(t0, p, 0);
+    let c = split(center);
+    let n = 1.0 / max(A.f0.xy * A.f0.xy, vec2<f32>(1e-10));
+    var sum = vec3<f32>(0.0);
+    var total = vec2<f32>(0.0);
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let v = split(load(t0, p + vec2<i32>(i, j) * i32(A.u0.x)));
+            let d = v - c;
+            let w = taps[abs(i)] * taps[abs(j)] * exp(-vec2<f32>(d.x * d.x, dot(d.yz, d.yz)) * n);
+            sum += v * w.xyy;
+            total += w;
+        }
+    }
+    let v = sum / total.xyy;
+    let g = -(LUMA.x * v.y + LUMA.z * v.z) / LUMA.y;
+    put(id, vec4<f32>(v.x + v.y, v.x + g, v.x + v.z, center.a));
+}
+
+@compute @workgroup_size(8, 8)
+fn lerp(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    put(id, mix(soft(t0, id), soft(t1, id), A.f0.x));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let y = dot(LUMA, g);
+    let mid = clamp(4.0 * y * (1.0 - y), 0.0, 1.0);
+    put(id, vec4<f32>(g + (y - dot(LUMA, soft(t1, id).rgb)) * A.f0.x * mid, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let d = g - soft(t1, id).rgb;
+    put(id, vec4<f32>(g + sign(d) * max(abs(d) - A.f0.y, vec3<f32>(0.0)) * A.f0.x, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn glow_extract(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let lin = decode(tf(A.u0.x + N_TF), textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let peak = max(max(lin.r, lin.g), lin.b);
+    let k = max(peak - A.f0.x, 0.0) / max(peak, 1e-6);
+    put(id, vec4<f32>(max(lin, vec3<f32>(0.0)) * k, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn glow_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    put(id, vec4<f32>(encode(t, lin * (1.0 - A.f0.w) + soft(t1, id).rgb * A.f0.xyz), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn finish_node(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let b = A.u0.x;
+    let x = textureLoad(t0, p, 0).rgb;
+    var matte = -1.0;
+    var linked = 1.0;
+    if A.u0.y != 0u { matte = max(textureLoad(t2, p, 0).x, 0.0); }
+    if A.u0.z != 0u { linked = textureLoad(t3, p, 0).a; }
+    let k = key(b, to_node_space(b, x), site(id), height(), matte, linked);
+    let o = finish(b, textureLoad(t1, p, 0).rgb, site(id), height());
+    put(id, vec4<f32>(join(b, x, o, k), k));
+}
+
+@compute @workgroup_size(8, 8)
+fn parallel(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let next = textureLoad(t1, p, 0);
+    let k = next.a + 1e-4;
+    var sum = vec4<f32>(next.rgb * k, k);
+    if A.u0.x == 0u { sum += textureLoad(t0, p, 0); }
+    if A.u0.y != 0u { sum = vec4<f32>(sum.rgb / sum.a, 1.0); }
+    put(id, sum);
+}
+
+@compute @workgroup_size(8, 8)
+fn layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let base = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let top = textureLoad(t1, vec2<i32>(id.xy), 0);
+    put(id, vec4<f32>(mix(base, blend(A.u0.x, base, top.rgb), top.a), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn combine(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    put(id, vec4<f32>(textureLoad(t0, p, 0).r, textureLoad(t1, p, 0).g, textureLoad(t2, p, 0).b, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let a = textureLoad(t0, vec2<i32>(id.xy), 0);
+    put(id, vec4<f32>(a.rgb, a.a * textureLoad(t1, vec2<i32>(id.xy), 0).a));
+}
+
+// ── Object masks ────────────────────────────────────────────────────────────
+
+const MASK_SIZE: i32 = 256;
+
+@compute @workgroup_size(8, 8)
+fn object_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let s = vec3<f32>(site(id), 1.0);
+    let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
+    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE))) {
+        put(id, vec4<f32>(0.0));
+        return;
+    }
+    let p = at - 0.5;
+    let center = vec2<i32>(round(p));
+    var total = 0.0;
+    var on = vec4<f32>(0.0);
+    var off = vec4<f32>(0.0);
+    var squares = 0.0;
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let cell = center + vec2<i32>(i, j);
+            let d = vec2<f32>(cell) - p;
+            let w = exp(-0.5 * dot(d, d));
+            let g = load(t1, cell).rgb;
+            let c = clamp(cell, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
+            let m = P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
+            total += w;
+            on += vec4<f32>(g, 1.0) * (w * m);
+            off += vec4<f32>(g, 1.0) * (w * (1.0 - m));
+            squares += dot(g, g) * w;
+        }
+    }
+    let k = on.w / total;
+    let edge = min(min(k, 1.0 - k) * 20.0, 1.0);
+    if edge < 1e-3 { put(id, vec4<f32>(k)); return; }
+    let a = on.rgb / on.w;
+    let b = off.rgb / off.w;
+    let spread = max(squares - dot(a, a) * on.w - dot(b, b) * off.w, 0.0) / total;
+    let d = a - b;
+    let apart = dot(d, d);
+    var here = vec3<f32>(0.0);
+    var power = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j)).rgb;
+            here += v / 9.0;
+            power += dot(v, v) / 9.0;
+        }
+    }
+    let noise = max(power - dot(here, here), 0.0) / 9.0;
+    let t = dot(here - b, d) / max(apart, 1e-9);
+    let trust = ramp(0.2, 0.7, apart / (apart + spread + 8.0 * noise + 1e-6));
+    put(id, vec4<f32>(mix(k, ramp(0.15, 0.85, t), edge * trust)));
+}
+
+@compute @workgroup_size(8, 8)
+fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let s = vec3<f32>(site(id), 1.0);
+    let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
+    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE))) {
+        put(id, vec4<f32>(0.0));
+        return;
+    }
+    let p = at - 0.5;
+    let center = vec2<i32>(round(p));
+    var total = 0.0;
+    var squares = 0.0;
+    var mean = vec3<f32>(0.0);
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let cell = center + vec2<i32>(i, j);
+            let d = vec2<f32>(cell) - p;
+            let w = exp(-0.5 * dot(d, d));
+            let g = load(t1, cell).rgb;
+            total += w;
+            squares += w * dot(g, g);
+            mean += w * g;
+        }
+    }
+    mean /= total;
+    let spread = max(squares / total - dot(mean, mean), 0.0);
+    let here = load(t0, vec2<i32>(id.xy)).rgb;
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let cell = center + vec2<i32>(i, j);
+            let d = vec2<f32>(cell) - p;
+            let g = load(t1, cell).rgb - here;
+            let unlike = 1.0 + dot(g, g) / (0.1 * spread + 1e-5);
+            let w = exp(-0.5 * dot(d, d)) / (unlike * unlike);
+            let c = clamp(cell, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
+            sum += w * P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
+            weight += w;
+        }
+    }
+    put(id, vec4<f32>(sum / weight));
+}
+
+@compute @workgroup_size(8, 8)
+fn depth_range(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let d = textureLoad(t0, vec2<i32>(id.xy), 0).x;
+    let r = A.f0;
+    var k = 1.0;
+    if r.x > 0.0 { k = ramp(r.x - r.z, r.x, d); }
+    if r.y < 1.0 { k *= 1.0 - ramp(r.y, r.y + r.w, d); }
+    put(id, vec4<f32>(k));
+}
+
+// The gentler side, unless it is too steep for a surface.
+fn lean(before: f32, here: f32, after: f32) -> f32 {
+    let a = here - before;
+    let b = after - here;
+    let s = select(b, a, abs(a) < abs(b)) * A.f0.x * height() / f32(A.u0.x);
+    let k = s / 1.5;
+    return s / (1.0 + k * k * k * k);
+}
+
+@compute @workgroup_size(8, 8)
+fn find_slope(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let r = i32(A.u0.x);
+    let here = load(t0, p).x;
+    put(id, vec4<f32>(
+        lean(load(t0, p - vec2<i32>(r, 0)).x, here, load(t0, p + vec2<i32>(r, 0)).x),
+        lean(load(t0, p - vec2<i32>(0, r)).x, here, load(t0, p + vec2<i32>(0, r)).x),
+        here * A.f0.x,
+        1.0,
+    ));
+}
+
+// Direction and strength are computed as in `relight` of cpu.rs.
+@compute @workgroup_size(8, 8)
+fn relight(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    let light = p3(b + L_FROM);
+    let color = p3(b + L_COLOR);
+    let rest = p3(b + L_AMBIENT);
+    let k = vec2<f32>(textureDimensions(t1)) / vec2<f32>(A.size.xy);
+    let at = site(id) * k;
+    let slope = bilinear(t1, at);
+    let n = normalize(vec3<f32>(-slope.xy, 1.0));
+    var to = light;
+    var strength = 1.0;
+    if rest.y > 0.0 {
+        to = light - vec3<f32>(site(id) / height(), slope.z);
+        strength = 1.0 / (1.0 + dot(to, to) / (rest.y * rest.y));
+    }
+    to /= max(length(to), 1e-6);
+    let between = to + vec3<f32>(0.0, 0.0, 1.0);
+    let falls = max(dot(n, to), 0.0) * strength;
+    let gleam = pow(max(dot(n, between / max(length(between), 1e-6)), 0.0), 32.0) * strength * rest.z * 0.18;
+    let t = tf(b + L_TF);
+    let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    put(id, vec4<f32>(encode(t, lin * (rest.x + color * falls) + color * gleam), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn object_key(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let a = textureLoad(t0, vec2<i32>(id.xy), 0);
+    var k = textureLoad(t1, vec2<i32>(id.xy), 0).x;
+    if A.u0.x != 0u { k = 1.0 - k; }
+    if A.u0.y != 0u { k *= a.a; }
+    put(id, vec4<f32>(a.rgb, k));
+}
+
+@compute @workgroup_size(8, 8)
+fn matte_key(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let a = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let m = textureLoad(t1, vec2<i32>(id.xy), 0);
+    var k = dot(LUMA, m.rgb);
+    if A.u0.x != 0u { k = m[A.u0.x - 1u]; }
+    k = clamp(k, 0.0, 1.0);
+    if A.u0.y != 0u { k = 1.0 - k; }
+    if A.u0.z != 0u { k *= a.a; }
+    put(id, vec4<f32>(a.rgb, k));
+}
+
+// ── Temporal noise reduction ────────────────────────────────────────────────
+
+// Gives up once the cost is above `enough`, since only lower ones matter.
+fn block_cost(p: vec2<i32>, v: vec2<i32>, last: vec2<i32>, enough: f32) -> f32 {
+    var sum = 0.0;
+    for (var j = -2; j <= 2 && sum <= enough * 25.0; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let o = p + vec2<i32>(i, j);
+            let a = textureLoad(t0, clamp(o, vec2<i32>(0), last), 0).rgb;
+            let b = textureLoad(t1, clamp(o + v, vec2<i32>(0), last), 0).rgb;
+            sum += abs(dot(LUMA, a) - dot(LUMA, b));
+        }
+    }
+    return sum / 25.0;
+}
+
+fn vertex(before: f32, best: f32, after: f32) -> f32 {
+    let curve = before - 2.0 * best + after;
+    if curve < 1e-9 { return 0.0; }
+    return clamp(0.5 * (before - after) / curve, -0.5, 0.5);
+}
+
+const NEAR: i32 = 3;
+const FAR: i32 = 6;
+
+@compute @workgroup_size(8, 8)
+fn motion(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let last = vec2<i32>(textureDimensions(t0)) - 1;
+    let whole = 1e30;
+    let still = block_cost(p, vec2<i32>(0), last, whole);
+    var best = vec2<i32>(0);
+    var lowest = still;
+    var reach = NEAR;
+    if A.u0.x != 0u {
+        reach = 1;
+        var around = array<vec2<i32>, 5>(vec2<i32>(0, 0), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+        for (var n = 0; n < 5; n++) {
+            let v = vec2<i32>(floor(load(t2, p / 2 + around[n]).xy * 2.0 + 0.5));
+            if all(v == best) { continue; }
+            let k = block_cost(p, v, last, lowest);
+            if k < lowest { best = v; lowest = k; }
+        }
+    }
+    let base = best;
+    for (var j = -reach; j <= reach; j++) {
+        for (var i = -reach; i <= reach; i++) {
+            let v = base + vec2<i32>(i, j);
+            if i == 0 && j == 0 { continue; }
+            let k = block_cost(p, v, last, lowest);
+            if k < lowest { best = v; lowest = k; }
+        }
+    }
+    if A.u0.x == 0u && A.u0.y != 0u {
+        let near = lowest * 0.5;
+        for (var j = -FAR; j <= FAR; j++) {
+            for (var i = -FAR; i <= FAR; i++) {
+                if max(abs(i), abs(j)) <= NEAR { continue; }
+                let v = vec2<i32>(i, j);
+                let k = block_cost(p, v, last, min(lowest, near));
+                if k < lowest && k < near { best = v; lowest = k; }
+            }
+        }
+    }
+    if still <= lowest * 1.15 + 1e-5 {
+        put(id, vec4<f32>(0.0, 0.0, still, 1.0));
+        return;
+    }
+    let dx = vec2<i32>(1, 0);
+    let dy = vec2<i32>(0, 1);
+    let sub = vec2<f32>(
+        vertex(block_cost(p, best - dx, last, whole), lowest, block_cost(p, best + dx, last, whole)),
+        vertex(block_cost(p, best - dy, last, whole), lowest, block_cost(p, best + dy, last, whole)),
+    );
+    put(id, vec4<f32>(vec2<f32>(best) + sub, lowest, 1.0));
+}
+
+fn luma_chroma(c: vec4<f32>) -> vec3<f32> {
+    let y = dot(LUMA, c.rgb);
+    return vec3<f32>(y, c.r - y, c.b - y);
+}
+
+@compute @workgroup_size(8, 8)
+fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var v = vec2<f32>(0.0);
+    if A.u0.x != 0u { v = load(t3, p / i32(A.u0.y)).xy * f32(A.u0.y); }
+    // Nine interpolated samples one pixel apart share these sixteen.
+    let at = site(id) + v - 0.5;
+    let corner = vec2<i32>(floor(at)) - 1;
+    let f = fract(at);
+    let last = vec2<i32>(textureDimensions(t1)) - 1;
+    var theirs: array<vec3<f32>, 16>;
+    for (var k = 0; k < 16; k++) {
+        theirs[k] = luma_chroma(textureLoad(t2, clamp(corner + vec2<i32>(k & 3, k >> 2u), vec2<i32>(0), last), 0));
+    }
+    var d = vec2<f32>(0.0);
+    var b = vec3<f32>(0.0);
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let k = j * 4 + i;
+            let c = mix(mix(theirs[k], theirs[k + 1], f.x), mix(theirs[k + 4], theirs[k + 5], f.x), f.y);
+            if i == 1 && j == 1 { b = c; }
+            let e = luma_chroma(textureLoad(t1, clamp(p + vec2<i32>(i, j) - 1, vec2<i32>(0), last), 0)) - c;
+            d += vec2<f32>(e.x * e.x, e.y * e.y + e.z * e.z);
+        }
+    }
+    let w = exp(-d / 9.0 / max(A.f0.xy * A.f0.xy, vec2<f32>(1e-10)));
+    let center = textureLoad(t1, p, 0);
+    let a = luma_chroma(center);
+    let l = mix(a.x, b.x, w.x);
+    let c = mix(a.yz, b.yz, w.y);
+    let g = -(LUMA.r * c.x + LUMA.b * c.y) / LUMA.g;
+    let sum = textureLoad(t0, p, 0).rgb + l + vec3<f32>(c.x, g, c.y);
+    put(id, vec4<f32>(sum * A.f0.z, center.a));
+}
+
+// ── Dirt removal ────────────────────────────────────────────────────────────
+
+@compute @workgroup_size(8, 8)
+fn fastest(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.y);
+    var best = vec4<f32>(0.0);
+    var most = 0.0;
+    for (var i = -reach; i <= reach; i++) {
+        let v = load(t0, vec2<i32>(id.xy) + axis() * i);
+        let k = dot(v.xy, v.xy);
+        if k > most { best = v; most = k; }
+    }
+    put(id, best);
+}
+
+fn path(field: texture_2d<f32>, at: vec2<f32>) -> vec2<f32> {
+    let scale = f32(A.u0.y);
+    let v = bilinear(field, at / scale).xy * scale * A.f0.x;
+    return v * min(A.f0.y / max(length(v), 1e-6), 1.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn motion_blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let at = site(id);
+    let widest = path(t2, at);
+    let far = length(widest);
+    if far < 0.5 { put(id, own); return; }
+    let mine = path(t1, at);
+    let timeline = tf(A.u0.x + N_TL_TF);
+    let n = clamp(i32(ceil(far)) * 2, 8, 64);
+    var base = vec3<f32>(0.0);
+    var over = vec3<f32>(0.0);
+    var covered = 0.0;
+    for (var i = 0; i < n; i++) {
+        let t = (f32(i) + 0.5) / f32(n) * 2.0 - 1.0;
+        base += decode(timeline, bilinear(t0, at + mine * t).rgb);
+        let there = at + widest * t;
+        let v = path(t1, there);
+        let arrives = clamp(length(v) - far * abs(t) + 1.0, 0.0, 1.0);
+        let differs = clamp(length(v - mine) / far * 4.0 - 1.0, 0.0, 1.0);
+        let k = arrives * differs;
+        if k > 0.0 {
+            over += decode(timeline, bilinear(t0, there).rgb) * k;
+            covered += k;
+        }
+    }
+    let sum = (base * (1.0 - covered / f32(n)) + over) / f32(n);
+    put(id, vec4<f32>(encode(timeline, sum), own.a));
+}
+
+@compute @workgroup_size(8, 8)
+fn eyes(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let size = vec2<f32>(A.size.xy);
+    let p = vec2<i32>(id.xy);
+    if A.u0.x < 2u {
+        let across = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), A.u0.x == 0u);
+        let at = site(id) * (1.0 + across);
+        if dot(at, across) < dot(size, across) {
+            put(id, bilinear(t0, at));
+        } else {
+            put(id, bilinear(t1, at - size * across));
+        }
+        return;
+    }
+    let a = textureLoad(t0, p, 0).rgb;
+    let b = textureLoad(t1, p, 0).rgb;
+    if A.u0.x == 2u { put(id, vec4<f32>(a.r, b.gb, 1.0)); return; }
+    put(id, vec4<f32>(0.5 + (a - b) * 0.5, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn follow(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let k = i32(A.u0.x);
+    put(id, bilinear(t0, site(id) + load(t1, vec2<i32>(id.xy) / k).xy * f32(k)));
+}
+
+@compute @workgroup_size(8, 8)
+fn find_dirt(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var low = 1e30;
+    var high = -1e30;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let a = dot(LUMA, load(t1, p + vec2<i32>(i, j)).rgb);
+            let b = dot(LUMA, load(t2, p + vec2<i32>(i, j)).rgb);
+            low = min(low, min(a, b));
+            high = max(high, max(a, b));
+        }
+    }
+    let v = dot(LUMA, textureLoad(t0, p, 0).rgb);
+    put(id, vec4<f32>(ramp(A.f0.x, A.f0.x * 1.5, max(v - high, low - v))));
+}
+
+@compute @workgroup_size(8, 8)
+fn fix_dirt(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var k = 0.0;
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) { k = max(k, load(t3, p + vec2<i32>(i, j)).x); }
+    }
+    let own = textureLoad(t0, p, 0);
+    let beside = (textureLoad(t1, p, 0).rgb + textureLoad(t2, p, 0).rgb) * 0.5;
+    put(id, vec4<f32>(mix(own.rgb, beside, k), own.a));
+}
+
+// ── Analysis and readback ───────────────────────────────────────────────────
+
+fn bin(v: f32, size: u32) -> u32 { return u32(clamp(v, 0.0, 1.0) * f32(size - 1u) + 0.5); }
+
+// All scopes in one trip over the picture. P holds the display encoding.
+@compute @workgroup_size(8, 8)
+fn scopes(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let c = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let y = dot(LUMA, c);
+    let v = vec4<f32>(c, y);
+    let wave = SCOPE_LEVELS * 4u;
+    let vector = wave + WAVEFORM_COLUMNS * SCOPE_LEVELS * 4u;
+    let cie = vector + VECTORSCOPE_SIZE * VECTORSCOPE_SIZE;
+    let column = id.x * WAVEFORM_COLUMNS / A.size.x;
+    for (var k = 0u; k < 4u; k++) {
+        let l = bin(v[k], SCOPE_LEVELS);
+        atomicAdd(&bins[l * 4u + k], 1u);
+        atomicAdd(&bins[wave + (column * SCOPE_LEVELS + l) * 4u + k], 1u);
+    }
+    let cb = bin((c.b - y) / 1.8556 + 0.5, VECTORSCOPE_SIZE);
+    let cr = bin((c.r - y) / 1.5748 + 0.5, VECTORSCOPE_SIZE);
+    atomicAdd(&bins[vector + cr * VECTORSCOPE_SIZE + cb], 1u);
+    let xyz = apply(TF_LEN, decode(tf(0u), c));
+    let sum = xyz.x + xyz.y + xyz.z;
+    if sum > 1e-4 {
+        let q = xyz.xy / sum / CIE_EXTENT;
+        atomicAdd(&bins[cie + bin(q.y, CIE_SIZE) * CIE_SIZE + bin(q.x, CIE_SIZE)], 1u);
+    }
+}
+
+// Quantize to 8 or 16 bits per channel, tightly quantized.
+@compute @workgroup_size(8, 8)
+fn quantize(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let v = clamp(textureLoad(t0, vec2<i32>(id.xy), 0), vec4<f32>(0.0), vec4<f32>(1.0));
+    let at = id.y * A.size.x + id.x;
+    if A.u0.x == 8u {
+        quantized[at] = pack4x8unorm(v);
+    } else {
+        quantized[at * 2u] = pack2x16unorm(v.xy);
+        quantized[at * 2u + 1u] = pack2x16unorm(v.zw);
+    }
+}
+
+// Planes for a video encoder, as `YuvFormat::encode` makes them. One invocation
+// writes a word: four samples of 8 bits or two of 16.
+// u0: depth, chroma halved in x and y; u1: chroma on luma in x and y.
+// f0: weights of red and blue, y_gain, black; f1: c_gain, grey, r_cr, b_cb.
+fn code_rgb(x: i32, y: i32) -> vec3<f32> {
+    let v = clamp(load(t0, vec2<i32>(x, y)).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return floor(v * 65535.0 + 0.5) / 65535.0;
+}
+fn luma_of(c: vec3<f32>) -> f32 {
+    return A.f0.x * c.r + (1.0 - A.f0.x - A.f0.y) * c.g + A.f0.y * c.b;
+}
+fn difference(x: i32, y: i32) -> vec2<f32> {
+    let c = code_rgb(x, y);
+    return (c.br - luma_of(c)) / A.f1.wz;
+}
+fn narrow_row(x: i32, y: i32) -> vec2<f32> {
+    if A.u0.y == 0u { return difference(x, y); }
+    let i = 2 * x;
+    if A.u1.x == 0u { return (difference(i, y) + difference(i + 1, y)) * 0.5; }
+    return (16.0 * difference(i, y) + 9.0 * (difference(i - 1, y) + difference(i + 1, y))
+        - difference(i - 3, y) - difference(i + 3, y)) / 32.0;
+}
+fn chroma_code(x: i32, y: i32) -> vec2<f32> {
+    var v: vec2<f32>;
+    if A.u0.z == 0u {
+        v = narrow_row(x, y);
+    } else {
+        v = narrow_row(x, 2 * y);
+        // Chroma sited on luma rows takes the even row alone.
+        if A.u1.y == 0u && 2 * y + 1 < i32(A.size.y) { v = (v + narrow_row(x, 2 * y + 1)) * 0.5; }
+    }
+    return v / A.f1.x + A.f1.y;
+}
+fn bayer(x: u32, y: u32) -> f32 {
+    var v = 0u;
+    for (var bit = 0u; bit < 3u; bit++) {
+        let a = (x >> bit) & 1u;
+        let b = (y >> bit) & 1u;
+        v |= (((a ^ b) << 1u) | b) << (2u * (2u - bit));
+    }
+    return (f32(v) + 0.5) / 64.0;
+}
+
+@compute @workgroup_size(8, 8)
+fn to_yuv(@builtin(global_invocation_id) id: vec3<u32>) {
+    let depth = A.u0.x;
+    let wide = depth > 8u;
+    let per_word = select(4u, 2u, wide);
+    let bits = 32u / per_word;
+    let top = f32((1u << depth) - 1u);
+    let row = A.size.x / per_word;
+    let chroma = vec2<u32>(row >> A.u0.y, (A.size.y + A.u0.z) >> A.u0.z);
+    if id.y >= A.size.y || id.x >= row { return; }
+    // Cb and Cr alternate in one plane, with values in the high bits.
+    let paired = A.u0.w == 1u;
+    let raise = select(0u, 16u - depth, paired);
+    let in_chroma = (paired || id.x < chroma.x) && id.y < chroma.y;
+    if in_chroma && paired {
+        let c = chroma_code(i32(id.x), i32(id.y));
+        let v = vec2<u32>(clamp(c + 0.5, vec2<f32>(0.0), vec2<f32>(top))) << vec2<u32>(raise);
+        quantized[(A.size.y + id.y) * row + id.x] = v.x | (v.y << 16u);
+    }
+    var y_word = 0u;
+    var c_word = vec2<u32>(0u);
+    for (var i = 0u; i < per_word; i++) {
+        let x = id.x * per_word + i;
+        let up = select(bayer(x, id.y), 0.5, wide);
+        let l = luma_of(code_rgb(i32(x), i32(id.y))) / A.f0.z + A.f0.w;
+        y_word |= u32(clamp(l + up, 0.0, top)) << (i * bits + raise);
+        if in_chroma && !paired {
+            let c = chroma_code(i32(x), i32(id.y));
+            c_word |= vec2<u32>(clamp(c + up, vec2<f32>(0.0), vec2<f32>(top))) << vec2<u32>(i * bits);
+        }
+    }
+    quantized[id.y * row + id.x] = y_word;
+    if in_chroma && !paired {
+        let at = A.size.y * row + id.y * chroma.x + id.x;
+        quantized[at] = c_word.x;
+        quantized[at + chroma.x * chroma.y] = c_word.y;
+    }
+}
+
+// ── Video planes ────────────────────────────────────────────────────────────
+// Mirrors `yuv.rs`. u: chroma size, bytes per sample, flags.
+
+fn plane_sample(i: u32) -> f32 {
+    if A.u0.z == 2u {
+        return f32((planes[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu);
+    }
+    return f32((planes[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu);
+}
+
+fn chroma_at(x: i32, y: u32) -> vec2<f32> {
+    let size = A.u0.xy;
+    let i = y * size.x + u32(clamp(x, 0, i32(size.x) - 1));
+    let first = A.size.x * A.size.y;
+    return vec2<f32>(plane_sample(first + i), plane_sample(first + size.x * size.y + i));
+}
+
+fn chroma_row(x: u32, y: u32) -> vec2<f32> {
+    if (A.u0.w & 1u) == 0u { return chroma_at(i32(x), y); }
+    let i = i32(x / 2u);
+    let first = (x & 1u) == 0u;
+    if (A.u0.w & 4u) != 0u {
+        if first { return chroma_at(i, y); }
+        return (9.0 * (chroma_at(i, y) + chroma_at(i + 1, y)) - chroma_at(i - 1, y) - chroma_at(i + 2, y)) / 16.0;
+    }
+    return chroma_at(i, y) * 0.75 + chroma_at(select(i + 1, i - 1, first), y) * 0.25;
+}
+
+@compute @workgroup_size(8, 8)
+fn from_yuv(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= A.size.xy) { return; }
+    var c: vec2<f32>;
+    if (A.u0.w & 2u) == 0u {
+        c = chroma_row(id.x, id.y);
+    } else {
+        let i = id.y / 2u;
+        let first = (id.y & 1u) == 0u;
+        c = chroma_row(id.x, i);
+        let next = min(i + 1u, A.u0.y - 1u);
+        if (A.u0.w & 8u) != 0u {
+            if !first { c = mix(c, chroma_row(id.x, next), 0.5); }
+        } else {
+            c = mix(c, chroma_row(id.x, select(next, max(i, 1u) - 1u, first)), 0.25);
+        }
+    }
+    let y = (plane_sample(id.y * A.size.x + id.x) - A.f0.x) * A.f0.y;
+    c = (c - A.f0.w) * A.f0.z;
+    let rgb = vec3<f32>(y + A.f1.x * c.y, y + A.f1.y * c.x + A.f1.z * c.y, y + A.f1.w * c.x);
+    textureStore(dst, id.xy, vec4<f32>(rgb, 1.0));
+}

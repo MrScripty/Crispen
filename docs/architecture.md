@@ -1,0 +1,150 @@
+# Architecture
+
+```
+crispen-ui ──► crispen-rpc ──► crispen ──► crispen-gpu ─┐
+ (window)       (HTTP, MCP)    (Session) ─► crispen-io ─┼─► crispen-core
+                                        └► ocio, oiio, ofx, segment
+```
+
+`Session` is the only place that changes a project. The API and the application
+are layers over it, so both can do the same things, and an agent can work on the
+project that is open in the window: they share one session behind a mutex.
+
+## Color pipeline
+
+Every frame takes the same path, in 32-bit float:
+
+1. **Input** Code values are decoded from the clip's color space to linear light
+   and converted to the project's timeline space (DaVinci Wide Gamut
+   Intermediate unless changed). Nothing is clipped; video is converted
+   from YUV with its values above white and below black intact.
+2. **Grade** The group, clip, group and timeline graphs run in that order, in the
+   timeline space. Log-encoded tools see the log signal; tools defined
+   on light (temperature, exposure, blur, glow) decode it themselves.
+   Inside a node, the per-pixel tools run in a fixed order: white balance and HDR
+   wheels, shadows and highlights, color boost, lift/gamma/gain/offset, contrast,
+   log wheels, saturation and hue, RGB mixer, curves, then the hue-based tools
+   and soft clip.
+3. **Output** A tone mapping suited to the display, then its gamut and transfer
+   function. This happens **once**. The window presents these code
+   values unchanged on a surface without sRGB conversion, and exports write the
+   same values. An HDR window takes linear light instead, so its shader decodes
+   the same code values: nits / 80 for PQ and HLG, with SDR white and the
+   interface at 203 nits unless changed.
+
+Rules that keep it correct:
+
+- Color spaces are pairs of a gamut and a transfer function. Matrices are derived
+  from published primaries, never typed in.
+- Tools are applied analytically per pixel. Lookup tables are used only for
+  curves and imported LUTs; 3D tables are interpolated tetrahedrally.
+- A neutral tool leaves pixels exactly alone and costs nothing.
+- `crispen-core/src/engine/cpu.rs` defines the result. The shaders mirror it and
+  `crispen-gpu/tests/parity.rs` compares every tool and color space.
+- `crispen-ocio/tests/color_science.rs` checks color spaces and ACES output
+  against OpenColorIO, an independent implementation. The installed version
+  2.1.3 has no ARRI LogC4 or Apple Log; those are tested only against the
+  published formulas.
+- `crispen-core/tests/resolve.rs` compares the primary controls with values
+  measured in DaVinci Resolve, and ACES 2.0 with values from OpenColorIO 2.6.
+
+## Rendering
+
+`engine::plan` turns the graphs into a list of passes. Consecutive tools that
+only look at one pixel, across nodes, become a single pass, so a long chain of
+primaries and curves costs little more than one node. Blurs, noise reduction and
+matte finesse add passes of their own. The plan is data: the CPU and GPU run the
+same one.
+
+Noise reduction over time makes the plan ask for neighbouring frames. Whatever
+comes before the tool is applied to each of them, their movement is estimated,
+and only blocks that agree are averaged. The engine loads the frames in order and
+keeps them, so playback decodes one new frame per step.
+
+Dirt removal asks for the frames before and after in the same way, and replaces
+what is brighter or darker than both.
+
+The lens is corrected first, at the size of the source. The next pass places the
+source in the picture: it undoes the camera's shake, then applies the clip's
+sizing. What lies outside the source stays black whatever the grade. The stabilizer stores the measured path of the
+camera, not the corrections, so its settings can change without a new analysis.
+Mattes from other files are extra sources of the plan and get the same placement.
+
+An object mask is a small grid, 256 cells square, for each frame. It is a rough
+guide: along the outline the renderer compares each pixel with the colors on both
+sides, so the edge follows the full-size picture. Finding the grids takes a
+neural network and seconds a frame, so it happens once, on a thread of its own,
+and rendering only reads the result. Masks are kept beside the project, belong to
+one clip, and are saved with it. A new selection gets a new name, which is what
+makes undo work.
+
+Parts of a face are masks too, drawn as ovals around the eyes, nose and mouth that
+a small network finds on each frame.
+
+Depth is the same kind of grid, found the same way, and its edges are fitted to
+the picture too. It belongs to the media file, since it says nothing about a
+grade. Relighting takes the lean of each surface from it. Where depth jumps, one
+thing ends in front of another and there is no surface to light, so jumps count as
+flat.
+
+An OpenFX node hands the picture to its plug-in through `EffectHost`, a trait
+the renderers know nothing more about. On the GPU this costs a copy to the CPU
+and back.
+
+Blackmagic RAW is developed by Blackmagic's library, loaded when the first clip is
+opened, into its own wide-gamut log encoding. From there it is a clip like any
+other. Raw settings are part of the clip, not of a grade.
+
+Video is decoded by an FFmpeg process that stays a few frames ahead. Its YUV
+planes go straight to the GPU and are converted there. Exports go the other way:
+the GPU packs the planes for the encoder (`to_yuv`, tested against
+`YuvFormat::encode`), and rendering, reading back and encoding overlap.
+
+Progressive ProRes 422 skips FFmpeg's codec. `crispen-io/src/mov.rs` reads the
+coded frames from the file, `crispen-core/src/prores.rs` finds their slices, and
+shaders decode them; anything the parser does not accept goes to FFmpeg. The
+encoder is a shader as well. It picks the quantizer of each slice so that the
+frame fits its size, starting from the choice for the frame before, and FFmpeg
+only puts the frames into the file and adds the sound.
+
+H.264 and H.265 are encoded by the library of NVIDIA's driver, which
+`crispen-io/src/nvenc.rs` calls directly. Going through FFmpeg took up to two
+seconds to start three encoders. Groups of frames go to three sessions in turn
+(`split.rs`), each starting with a key frame, so the results are joined without
+encoding again. FFmpeg puts the stream into the file, and does the encoding on the
+CPU where there is no such card.
+
+An export starts each frame on the GPU before it waits for the one before
+(`Renderer::start_yuv`, `Pending`), and copies results on the encoder's thread, so
+the GPU always has work. Frame memory is reused (`spare.rs` and the texture pool of
+the renderer), because allocating it anew for each one caused stalls.
+
+## Edits
+
+A clip can use part of its file (`Clip::range`). Everything stored by frame,
+such as keyframes, tracks and object masks, counts from the start of the file, so
+trimming never moves it, and ColorTrace can carry it to another trim of the shot.
+`edl` and `edit` in the core read lists into one form, in which higher tracks have
+already covered lower ones; `conform` in the library finds the files. A clip's
+`placement` holds its speed, gap and dissolve. `timeline` turns these into what a
+joined export shows on each frame; dissolves mix finished pictures.
+
+## Animation
+
+A track is a parameter's JSON path and its keys. `at_frame` writes the values
+into a copy of the graph before it is planned, so neither renderers nor plug-ins
+know about keyframes. `Grade::change_node` is the one place where an edit at a
+frame turns into keys.
+
+## Shared nodes
+
+A shared node is an ordinary corrector that carries a name. After every edit the
+project brings all correctors of a name in line with the one that changed, in the
+same undo step. Renderers and project files need to know nothing about it. What
+belongs to one shot, namely object outlines and window tracks, stays apart.
+
+## Files
+
+A project is a JSON document (`.crispen`) that refers to media by path. Saving
+and exporting write a temporary file and rename it, so a crash cannot leave a
+damaged one under the real name.

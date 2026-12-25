@@ -2,6 +2,7 @@
 name = "crispen-ocio"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
@@ -11,6 +12,9 @@ thiserror = { workspace = true }
 cc = "1.2"
 cmake = "0.1"
 pkg-config = "0.3"
+
+[dev-dependencies]
+crispen-core.workspace = true
 
 [lints]
 workspace = true
