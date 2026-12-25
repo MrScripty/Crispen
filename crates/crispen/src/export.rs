@@ -355,6 +355,7 @@ impl ExportJob {
         frame: &mut dyn FnMut(u32) -> Result<([u32; 2], Ready)>,
     ) -> Result<()> {
         let first = *range.start();
+        let seconds = (range.end() - first + 1) as f64 / info.fps;
         let (tx, rx) = mpsc::sync_channel::<(u32, [u32; 2], Ready)>(3);
         std::thread::scope(|threads| {
             let encoder = threads.spawn(move || -> Result<()> {
@@ -377,7 +378,7 @@ impl ExportJob {
                                 let audio = match sound {
                                     Some(s) => Some(Audio::Mix(&s.parts, s.seconds)),
                                     None => (info.kind == MediaKind::Video)
-                                        .then_some(Audio::File(&info.path, start)),
+                                        .then_some(Audio::File(&info.path, start, seconds)),
                                 };
                                 let o = VideoOptions {
                                     format,

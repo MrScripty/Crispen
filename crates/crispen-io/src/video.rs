@@ -56,9 +56,11 @@ pub(crate) struct Probe {
     pub codec: String,
     pub bits: u32,
     pub space: ColorSpace,
-    matrix: &'static str,
-    /// Set when the planes can be converted here.
+    /// Set when the planes can be converted as they are.
     layout: Option<YuvFormat>,
+    /// How other planes are laid out once FFmpeg has unpacked them, turned them and
+    /// put alpha behind them. `None` for RGB.
+    unpacked: Option<YuvFormat>,
 }
 
 pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
@@ -157,15 +159,27 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         weights(matrix),
     )
     .filter(|_| !turned);
+    const YUV: [&str; 11] = [
+        "yuv", "nv", "p0", "p2", "p4", "uyvy", "yuyv", "y2", "ayuv", "vuy", "xv",
+    ];
+    let unpacked = YUV
+        .iter()
+        .any(|n| format.starts_with(n))
+        .then(|| {
+            let jpeg = format.starts_with("yuvj");
+            let range = if jpeg { "pc" } else { text("color_range") };
+            YuvFormat::parse("yuv444p16le", range, "", weights(matrix))
+        })
+        .flatten();
     Ok(Probe {
         layout,
+        unpacked,
         width,
         height,
         frames,
         fps,
         timecode,
         bits,
-        matrix,
         codec: text("codec_name").to_owned(),
         space: ColorSpace { gamut, transfer },
     })
@@ -356,13 +370,17 @@ impl VideoReader {
             .arg(local(&self.path));
         c.args(["-map", "0:v:0", "-an", "-sn", "-fps_mode", "passthrough"]);
         let (w, h) = (self.probe.width as usize, self.probe.height as usize);
-        let size = match self.probe.layout {
-            Some(l) => l.bytes(w, h),
-            None => {
-                let filter = format!(
-                    "scale=flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp:in_color_matrix={}:out_range=full,format=rgba64le",
-                    self.probe.matrix
-                );
+        let size = match (self.probe.layout, self.probe.unpacked) {
+            (Some(l), _) => l.bytes(w, h),
+            // FFmpeg's own conversion to RGB is off by two steps of 10 bits.
+            (None, Some(l)) => {
+                let range = if l.full_range { "pc" } else { "tv" };
+                let filter = format!("{SCALE}:in_range={range}:out_range={range}");
+                c.args(["-vf", &filter, "-pix_fmt", "yuva444p16le"]);
+                w * h * 8
+            }
+            (None, None) => {
+                let filter = format!("{SCALE}:out_range=full");
                 c.args(["-vf", &filter, "-pix_fmt", "rgba64le"]);
                 w * h * 8
             }
@@ -389,9 +407,22 @@ impl VideoReader {
             }
         };
         let (width, height) = (self.probe.width, self.probe.height);
-        let pixels = match self.probe.layout {
-            Some(l) => PixelBuffer::Yuv(l, bytes),
-            None => {
+        let pixels = match (self.probe.layout, self.probe.unpacked) {
+            (Some(l), _) => PixelBuffer::Yuv(l, bytes),
+            (None, Some(l)) => {
+                let (planes, alpha) = bytes.split_at(l.bytes(width as usize, height as usize));
+                let mut image = l.to_image(planes, width, height);
+                // Depending on the format, all bits are set for opaque pixels or only
+                // those that the file has.
+                let bits = self.probe.bits;
+                let top = ((1u32 << bits) - 1) as f32;
+                let alpha = alpha.as_chunks::<2>().0.par_iter();
+                image.pixels.par_iter_mut().zip(alpha).for_each(|(p, a)| {
+                    p[3] = (u16::from_le_bytes(*a) >> (16 - bits)) as f32 / top;
+                });
+                PixelBuffer::F32(image.pixels)
+            }
+            (None, None) => {
                 let word = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
                 let pixel = |p: &[u8; 8]| [word(p), word(&p[2..]), word(&p[4..]), word(&p[6..])];
                 PixelBuffer::U16(bytes.as_chunks::<8>().0.par_iter().map(pixel).collect())
@@ -405,6 +436,9 @@ impl VideoReader {
         })
     }
 }
+
+/// How FFmpeg resamples chroma.
+const SCALE: &str = "scale=flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp";
 
 /// Codecs for finished clips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,25 +471,40 @@ impl VideoFormat {
     }
 
     /// How [`VideoWriter::write_planes`] takes frames whose code values are in
-    /// `space`. `None` when the format keeps alpha and FFmpeg has to convert.
+    /// `space`. `None` when the format also keeps alpha.
     pub fn layout(self, space: ColorSpace) -> Option<YuvFormat> {
-        let paired = self == Self::H265;
-        let planes = if paired {
-            "yuv420p10le"
-        } else {
-            self.planes()?
+        (!self.has_alpha()).then(|| self.coding(space))
+    }
+
+    fn has_alpha(self) -> bool {
+        self == Self::ProRes4444
+    }
+
+    /// Planes of the colors.
+    fn coding(self, space: ColorSpace) -> YuvFormat {
+        let (half, depth) = match self {
+            Self::ProRes4444 => ([false, false], 10),
+            Self::ProRes422Hq | Self::DnxhrHqx => ([true, false], 10),
+            Self::H264 => ([true, true], 8),
+            Self::H265 => ([true, true], 10),
         };
-        let f = YuvFormat::parse(planes, "tv", "left", weights(tags(space.gamut).1))?;
-        Some(YuvFormat { paired, ..f })
+        YuvFormat {
+            half,
+            depth,
+            full_range: false,
+            on_luma: [true, false],
+            weights: weights(tags(space.gamut).1),
+            paired: self == Self::H265,
+        }
     }
 
     /// Planes sent to the encoder.
-    fn planes(self) -> Option<&'static str> {
+    fn planes(self) -> &'static str {
         match self {
-            Self::ProRes4444 => None,
-            Self::ProRes422Hq | Self::DnxhrHqx => Some("yuv422p10le"),
-            Self::H264 => Some("yuv420p"),
-            Self::H265 => Some("p010le"),
+            Self::ProRes4444 => "yuva444p10le",
+            Self::ProRes422Hq | Self::DnxhrHqx => "yuv422p10le",
+            Self::H264 => "yuv420p",
+            Self::H265 => "p010le",
         }
     }
 
@@ -492,11 +541,14 @@ impl VideoFormat {
                 "-pix_fmt",
                 "yuv422p10le",
             ],
+            // The faster `prores_aw` stores opaque pixels as slightly transparent.
             Self::ProRes4444 => &[
                 "-c:v",
-                "prores_aw",
+                "prores_ks",
                 "-profile:v",
                 "4",
+                "-alpha_bits",
+                "16",
                 "-vendor",
                 "apl0",
                 "-pix_fmt",
@@ -563,8 +615,8 @@ pub struct VideoOptions<'a> {
 
 /// The sound of a video.
 pub enum Audio<'a> {
-    /// All tracks of a file, from this second on.
-    File(&'a Path, f64),
+    /// All tracks of a file, from a second on and for as many seconds.
+    File(&'a Path, f64, f64),
     /// Parts of several files, mixed into one track of this many seconds.
     Mix(&'a [SoundPart], f64),
 }
@@ -632,7 +684,9 @@ pub struct VideoWriter {
     partial: PathBuf,
     _sound: Option<Temporary>,
     size: [u32; 2],
-    layout: Option<YuvFormat>,
+    layout: YuvFormat,
+    /// Behind the planes of the colors comes one of transparency.
+    alpha: bool,
     stream: Option<Fragments>,
 }
 
@@ -646,9 +700,9 @@ impl VideoWriter {
         let partial = partial_path(path);
         let mut c = ffmpeg();
         c.stdin(Stdio::piped()).stdout(Stdio::null());
-        let layout = o.format.layout(o.space);
+        let layout = o.format.coding(o.space);
         let [second, long] = rate(o.fps);
-        let bytes = layout.map_or(0, |l| l.bytes(o.width as usize, o.height as usize));
+        let bytes = layout.bytes(o.width as usize, o.height as usize);
         let group = split::group(bytes);
         let mut sessions = Vec::new();
         let card = o.format.on_card().filter(|card| {
@@ -668,14 +722,12 @@ impl VideoWriter {
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
-                o.format.planes().unwrap_or("rgba64le"),
+                o.format.planes(),
                 "-s",
                 &format!("{}x{}", o.width, o.height),
             ]);
-            if layout.is_some() {
-                // Tagged as it will be written, so nothing converts it again.
-                c.args(["-color_range", "tv", "-colorspace", matrix]);
-            }
+            // Tagged as it will be written, so nothing converts it again.
+            c.args(["-color_range", "tv", "-colorspace", matrix]);
             c.args(["-r", &format!("{second}/{long}"), "-i", "pipe:0"]);
         };
         let tagged = |c: &mut Command| {
@@ -700,8 +752,9 @@ impl VideoWriter {
         }
         let mut sound = None;
         match &o.audio {
-            Some(Audio::File(source, start)) => {
+            Some(Audio::File(source, start, seconds)) => {
                 c.args(["-ss", &format!("{start:.6}")])
+                    .args(["-t", &format!("{seconds:.6}")])
                     .args(["-protocol_whitelist", "file", "-i"])
                     .arg(local(source));
             }
@@ -719,7 +772,8 @@ impl VideoWriter {
             None => {}
         }
         if sound.is_some() || matches!(o.audio, Some(Audio::File(..))) {
-            c.args(["-map", "0:v", "-map", "1:a?", "-shortest"]);
+            // Sound that ends early must not end the picture.
+            c.args(["-map", "0:v", "-map", "1:a?"]);
             let codec = if o.format.extension() == "mp4" {
                 ["-c:a", "aac", "-b:a", "320k"].as_slice()
             } else {
@@ -727,20 +781,15 @@ impl VideoWriter {
             };
             c.args(codec);
         }
+        // Bare streams carry no times, and the last frame of a stream in fragments would
+        // last for only a moment.
+        let times = format!("setts=ts=N:duration=1:time_base={long}/{second}");
         if o.coded {
-            c.args(["-c:v", "copy"]);
+            c.args(["-c:v", "copy", "-bsf:v", &times]);
         } else if let Some(card) = &card {
-            // Bare streams carry no times.
-            let filters = format!(
-                "filter_units=remove_types={},setts=ts=N:duration=1:time_base={long}/{second}",
-                card.remove
-            );
+            let filters = format!("filter_units=remove_types={},{times}", card.remove);
             c.args(["-c:v", "copy", "-bsf:v", &filters, "-tag:v", card.tag]);
         } else {
-            if layout.is_none() {
-                let to = matrix.trim_end_matches("nc");
-                c.args(["-vf", &format!("scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix={to}:out_range=tv")]);
-            }
             let mut arguments: Vec<_> =
                 o.format.arguments().iter().map(|a| a.to_string()).collect();
             if o.format == VideoFormat::H265
@@ -782,6 +831,7 @@ impl VideoWriter {
             _sound: sound,
             size: [o.width, o.height],
             layout,
+            alpha: o.format.has_alpha(),
             stream,
         };
         if let Some(s) = &writer.stream {
@@ -808,10 +858,17 @@ impl VideoWriter {
         if self.stream.is_some() || rgba.len() != w as usize * h as usize * 4 {
             return Err(encode_error(&self.path, "the frame has the wrong size"));
         }
-        let bytes: Vec<u8> = match self.layout {
-            Some(l) => l.encode(rgba, w, h),
-            None => rgba.iter().flat_map(|v| v.to_le_bytes()).collect(),
-        };
+        let mut bytes = self.layout.encode(rgba, w, h);
+        if self.alpha {
+            let top = (1u32 << self.layout.depth) - 1;
+            let start = bytes.len();
+            bytes.resize(start + w as usize * h as usize * 2, 0);
+            let to = bytes[start..].par_chunks_mut(2);
+            to.zip(rgba.par_chunks(4)).for_each(|(to, p)| {
+                let code = (p[3] as u32 * top + 32767) / 65535;
+                to.copy_from_slice(&(code as u16).to_le_bytes());
+            });
+        }
         self.send(bytes)
     }
 
@@ -819,7 +876,8 @@ impl VideoWriter {
     pub fn write_planes(&mut self, layout: &YuvFormat, planes: Vec<u8>) -> Result<(), IoError> {
         let [w, h] = self.size.map(|v| v as usize);
         if self.stream.is_some()
-            || self.layout.as_ref() != Some(layout)
+            || self.alpha
+            || self.layout != *layout
             || planes.len() != layout.bytes(w, h)
         {
             return Err(encode_error(&self.path, "the frame has the wrong layout"));

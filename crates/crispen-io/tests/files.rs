@@ -161,6 +161,119 @@ fn video_frames_survive_encoding_and_seeking() {
     }
 }
 
+/// Run FFmpeg with these arguments, separated by spaces, and a file to write.
+fn ffmpeg(arguments: &str, to: &std::path::Path) {
+    let done = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(arguments.split(' '))
+        .arg(to)
+        .status();
+    assert!(done.unwrap().success(), "{arguments}");
+}
+
+#[test]
+fn transparent_and_turned_video_keeps_its_exact_colors() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let d = Dir::new("exact");
+    let (w, h) = (256u32, 64u32);
+    let path = d.0.join("ramp.mov");
+    let o = VideoOptions {
+        format: VideoFormat::ProRes4444,
+        width: w,
+        height: h,
+        fps: 25.0,
+        space: "rec709".parse().unwrap(),
+        audio: None,
+        mastering: None,
+        coded: false,
+    };
+    let ramp = |x: u32| (x * 65535 / (w - 1)) as u16;
+    let pixel = |i: u32| [ramp(i % w), ramp(i % w), ramp(i % w), ramp(w - 1 - i % w)];
+    let mut v = VideoWriter::create(&path, &o).unwrap();
+    v.write(&(0..w * h).flat_map(pixel).collect::<Vec<_>>())
+        .unwrap();
+    v.finish().unwrap();
+    // Luma as other programs see it.
+    let raw = d.0.join("ramp.raw");
+    let from = format!("-i {} -pix_fmt yuva444p10le -f rawvideo", path.display());
+    ffmpeg(&from, &raw);
+    let bytes = std::fs::read(&raw).unwrap();
+    let code = |i: u32| u16::from_le_bytes([bytes[i as usize * 2], bytes[i as usize * 2 + 1]]);
+    let mean = |f: &dyn Fn(u32) -> f32| (0..w).map(|x| f(w * 20 + x)).sum::<f32>() / w as f32;
+    let bias = mean(&|i| code(i) as f32 - 64.0 - 876.0 * ramp(i % w) as f32 / 65535.0);
+    assert!(bias.abs() < 0.2, "luma is off by {bias}");
+
+    let got = Media::open(&path).unwrap().read(0).unwrap().to_image();
+    let off =
+        |c: usize| mean(&|i| got.pixels[i as usize][c] - pixel(i)[c] as f32 / 65535.0) * 1023.0;
+    assert!(off(1).abs() < 0.2, "colors are off by {}", off(1));
+    assert!(off(3).abs() < 0.2, "alpha is off by {}", off(3));
+
+    // As phones write it: the rows of the file are columns of the picture.
+    let [flat, turned] = ["flat.mp4", "turned.mp4"].map(|n| d.0.join(n));
+    let grey = "-f lavfi -i color=black:s=128x64:r=25:d=0.2,format=yuv420p,geq=lum=126:cb=128:cr=128 \
+                -c:v libx264 -qp 0 -colorspace bt709";
+    ffmpeg(grey, &flat);
+    let turn = format!("-display_rotation 90 -i {} -c copy", flat.display());
+    ffmpeg(&turn, &turned);
+    let got = Media::open(&turned).unwrap().read(0).unwrap().to_image();
+    assert_eq!((got.width, got.height), (64, 128));
+    let p = got.at(30, 60);
+    let want = 110.0 / 219.0;
+    assert!(p[..3].iter().all(|v| (v - want).abs() < 0.0003), "{p:?}");
+    assert_eq!(p[3], 1.0);
+}
+
+#[test]
+fn sound_that_ends_early_does_not_end_the_picture() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let d = Dir::new("short");
+    let sound = d.0.join("tone.wav");
+    ffmpeg("-f lavfi -i sine=duration=0.5", &sound);
+    let long = d.0.join("long.wav");
+    ffmpeg("-f lavfi -i sine=duration=9", &long);
+    for format in VideoFormat::ALL {
+        // Sound for the start, none that is left, and too much.
+        for (file, start) in [(&sound, 0.0), (&sound, 3.0), (&long, 0.0)] {
+            let path = d.0.join(format!("{format:?}.{}", format.extension()));
+            let o = VideoOptions {
+                format,
+                width: 256,
+                height: 144,
+                fps: 25.0,
+                space: "rec709".parse().unwrap(),
+                audio: Some(Audio::File(file, start, 1.6)),
+                mastering: None,
+                coded: false,
+            };
+            let mut v = VideoWriter::create(&path, &o).unwrap();
+            for _ in 0..40 {
+                v.write(&vec![30000; 256 * 144 * 4]).unwrap();
+            }
+            v.finish().unwrap();
+            let frames = Media::open(&path).unwrap().info().frames;
+            assert_eq!(frames, 40, "{format:?} from {start}");
+            let length = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "format=duration"])
+                .args(["-of", "csv=p=0"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            let length: f32 = String::from_utf8_lossy(&length.stdout)
+                .trim()
+                .parse()
+                .unwrap();
+            assert!((length - 1.6).abs() < 0.05, "{format:?} lasts {length}");
+        }
+    }
+}
+
 #[test]
 fn layers_of_an_openexr_file_can_be_read_alone() {
     use exr::prelude::*;
