@@ -219,11 +219,15 @@ fn transparent_and_turned_video_keeps_its_exact_colors() {
     ffmpeg(grey, &flat);
     let turn = format!("-display_rotation 90 -i {} -c copy", flat.display());
     ffmpeg(&turn, &turned);
-    let got = Media::open(&turned).unwrap().read(0).unwrap().to_image();
+    let read = |path| Media::open(path).unwrap().read(0).unwrap().to_image();
+    let (want, got) = (read(&flat).at(60, 30), read(&turned));
     assert_eq!((got.width, got.height), (64, 128));
     let p = got.at(30, 60);
-    let want = 110.0 / 219.0;
-    assert!(p[..3].iter().all(|v| (v - want).abs() < 0.0003), "{p:?}");
+    let off = p.iter().zip(want).map(|(a, b)| (a - b).abs());
+    assert!(
+        off.fold(0.0, f32::max) < 0.0003,
+        "{p:?} instead of {want:?}"
+    );
     assert_eq!(p[3], 1.0);
 }
 
