@@ -21,10 +21,11 @@ Every frame takes the same path, in 32-bit float:
 2. **Grade** The group, clip, group and timeline graphs run in that order, in the
    timeline space. Log-encoded tools see the log signal; tools defined
    on light (temperature, exposure, blur, glow) decode it themselves.
-   Inside a node, the per-pixel tools run in a fixed order: white balance and HDR
-   wheels, shadows and highlights, color boost, lift/gamma/gain/offset, contrast,
-   curves, log wheels, saturation and hue, RGB mixer, color slice, then the
-   other hue-based tools and soft clip.
+   Inside a node, the per-pixel tools run in a fixed order: white balance,
+   shadows and highlights, color boost, HDR wheels, lift/gamma/gain/offset,
+   contrast, curves, log wheels, saturation and hue, RGB mixer, color slice, then
+   the other hue-based tools and soft clip. DaVinci Resolve has the same order,
+   only its white balance follows color boost.
 3. **Output** A tone mapping suited to the display, then its gamut and transfer
    function. This happens **once**. The window presents these code
    values unchanged on a surface without sRGB conversion, and exports write the

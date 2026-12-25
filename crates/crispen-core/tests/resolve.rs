@@ -3,7 +3,8 @@
 //!
 //! `data/resolve.json` and `data/hdr_wheels.json` hold the colors that went in
 //! and came out, and how close each control has to be; `data/matte.json` holds
-//! pixels of cleaned mattes, `data/window.json` pixels of windows.
+//! pixels of cleaned mattes, `data/window.json` pixels of windows,
+//! `data/order.json` several tools in one node.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan};
@@ -41,21 +42,19 @@ struct Case {
     within: f32,
 }
 
-/// The HDR wheels: strong balances, camera color spaces, and what the wheels do
-/// together, down to black.
 #[derive(Deserialize)]
-struct HdrWheels {
-    sets: Vec<HdrSet>,
+struct Sets {
+    sets: Vec<Set>,
 }
 
 #[derive(Deserialize)]
-struct HdrSet {
+struct Set {
     colors: Vec<[f32; 3]>,
-    cases: Vec<HdrCase>,
+    cases: Vec<SpaceCase>,
 }
 
 #[derive(Deserialize)]
-struct HdrCase {
+struct SpaceCase {
     space: ColorSpace,
     #[serde(flatten)]
     case: Case,
@@ -150,14 +149,26 @@ fn check(case: &Case, colors: &[[f32; 3]], space: ColorSpace) {
     }
 }
 
-#[test]
-fn hdr_wheels_match_resolve() {
-    let r: HdrWheels = serde_json::from_str(include_str!("data/hdr_wheels.json")).unwrap();
+fn check_sets(json: &str) {
+    let r: Sets = serde_json::from_str(json).unwrap();
     for set in &r.sets {
         for c in &set.cases {
             check(&c.case, &set.colors, c.space);
         }
     }
+}
+
+/// Strong balances, camera color spaces, and what the wheels do together, down
+/// to black.
+#[test]
+fn hdr_wheels_match_resolve() {
+    check_sets(include_str!("data/hdr_wheels.json"));
+}
+
+/// Up to nine tools in one node, and signals from -0.5 to 2.
+#[test]
+fn order_and_range_match_resolve() {
+    check_sets(include_str!("data/order.json"));
 }
 
 #[test]

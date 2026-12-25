@@ -340,7 +340,8 @@ fn hdr_wheels(q: Params, b: usize, lin: Rgb) -> Rgb {
 #[inline]
 fn lgg(x: f32, offset: f32, lift: f32, gain: f32, inv_gamma: f32) -> f32 {
     let v = gain * (x + lift * (1.0 - x)) + offset;
-    if v > 0.0 { v.powf(inv_gamma) } else { v }
+    // Mirrored below zero, so dark colors stay in order.
+    v.abs().powf(inv_gamma).copysign(v)
 }
 
 fn primaries(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
@@ -707,16 +708,9 @@ fn before_tone(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
     if flags & flag::DESPILL != 0 {
         o = despill(q, b, o);
     }
-    if flags & (flag::WHITE | flag::HDR) != 0 {
+    if flags & flag::WHITE != 0 {
         let tf = q.tf(b + node::TF);
-        let mut lin = decode_rgb(&tf, o);
-        if flags & flag::WHITE != 0 {
-            lin = apply(q.m3(b + node::WHITE), lin);
-        }
-        if flags & flag::HDR != 0 {
-            lin = hdr_wheels(q, b, lin);
-        }
-        o = encode_rgb(&tf, lin);
+        o = encode_rgb(&tf, apply(q.m3(b + node::WHITE), decode_rgb(&tf, o)));
     }
     o
 }
@@ -739,6 +733,10 @@ pub fn grade(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
     }
     if flags & flag::BOOST != 0 {
         o = color_boost(q, b, o);
+    }
+    if flags & flag::HDR != 0 {
+        let tf = q.tf(b + node::TF);
+        o = encode_rgb(&tf, hdr_wheels(q, b, decode_rgb(&tf, o)));
     }
     if flags & (flag::PRIMARY | flag::CONTRAST | flag::CURVES) != 0 {
         o = primaries(q, b, flags, o);
