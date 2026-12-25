@@ -1355,6 +1355,74 @@ fn skin_smoothing_evens_out_blemishes_and_keeps_texture_and_edges() {
 }
 
 #[test]
+fn a_small_preview_shows_what_the_full_size_gives() {
+    // Spots of different sizes on skin, and grain.
+    let src = Image::from_fn(640, 640, |x, y| {
+        let spot = |n: u32, r: f32| {
+            let at = |v: u32| (v % n) as f32 - n as f32 * 0.5;
+            at(x).hypot(at(y)) < r
+        };
+        let v = 0.6
+            - if spot(80, 5.0) || spot(56, 2.0) {
+                0.06
+            } else {
+                0.0
+            };
+        let n = ((x * 7919 + y * 104_729).wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0 - 0.5;
+        [v + n * 0.05, v * 0.8 + n * 0.04, v * 0.7 + n * 0.04, 1.0]
+    });
+    let render = |g: &NodeGraph, size: u32| {
+        let rq = RenderRequest {
+            graphs: &[g],
+            luts: &LutLibrary::default(),
+            source_size: [640; 2],
+            output_size: [size; 2],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::SRGB,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &NoMasks,
+            frame: 0,
+            frames: 1,
+            view: View::Final,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &src)
+    };
+    // What a tool changes, in 40×40 cells.
+    let change = |g: &NodeGraph, size: u32| {
+        let (on, off) = (render(g, size), render(&NodeGraph::default(), size));
+        let cell = size / 40;
+        (0..1600)
+            .map(|i| {
+                let (cx, cy) = (i % 40 * cell, i / 40 * cell);
+                let all = (0..cell * cell).map(|k| (cx + k % cell, cy + k / cell));
+                let sum: f32 = all.map(|(x, y)| on.at(x, y)[1] - off.at(x, y)[1]).sum();
+                sum / (cell * cell) as f32
+            })
+            .collect::<Vec<_>>()
+    };
+    let tools: [(&str, NodeGraph, f32); 2] = [
+        ("skin", edited(|c| c.skin.amount = 1.0), 0.2),
+        ("noise", edited(|c| c.noise_reduction.luma = 0.8), 0.4),
+    ];
+    for (name, g, limit) in tools {
+        let full = change(&g, 640);
+        let whole = full.iter().map(|v| v.abs()).sum::<f32>();
+        for size in [480, 400, 320] {
+            let small = change(&g, size);
+            let off: f32 = small.iter().zip(&full).map(|(a, b)| (a - b).abs()).sum();
+            assert!(off < limit * whole, "{name} at {size}: {}", off / whole);
+        }
+    }
+}
+
+#[test]
 fn dehazing_brings_back_what_haze_hides() {
     let t = Transfer::Srgb;
     // Colored blocks behind haze that thickens to the right, and the sky above.
