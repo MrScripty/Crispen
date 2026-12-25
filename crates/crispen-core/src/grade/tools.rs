@@ -513,7 +513,9 @@ impl ColorSlice {
 }
 
 /// A range along one axis. Each softness is the full width of that edge, which is
-/// half selected at the limit. Limits of 0 and 1 leave their side open.
+/// half selected at the limit. Limits of 0 and 1 leave their side open. An edge is
+/// steeper inside where it would reach past the middle of the range, so that the
+/// middle is always fully selected.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Band {
@@ -521,6 +523,46 @@ pub struct Band {
     pub high: f32,
     pub low_soft: f32,
     pub high_soft: f32,
+}
+
+/// Where the edges of an open side are.
+const FAR: f32 = 1e9;
+
+impl Band {
+    /// Values that luminance, red, green and blue can have.
+    pub const SIGNAL: [f32; 2] = [-2.0, 2.0];
+    /// Values that the saturation of a key can have.
+    pub const SATURATION: [f32; 2] = [0.0, 4.86];
+
+    /// Where the selection starts, is full, begins to fade and ends.
+    pub fn edges(&self, [least, most]: [f32; 2]) -> [f32; 4] {
+        let (open_low, open_high) = (self.low <= 0.0, self.high >= 1.0);
+        let low = if open_low { least } else { self.low };
+        let high = if open_high { most } else { self.high };
+        let [a, b, c, d] = soft_edges([low, high], [self.low_soft, self.high_soft]);
+        let [a, b] = if open_low {
+            [-FAR; 2]
+        } else {
+            [a.max(least), b]
+        };
+        let [c, d] = if open_high {
+            [FAR; 2]
+        } else {
+            [c, d.min(most)]
+        };
+        [a, b, c, d]
+    }
+}
+
+fn soft_edges([low, high]: [f32; 2], soft: [f32; 2]) -> [f32; 4] {
+    let middle = (low + high) * 0.5;
+    let [below, above] = soft.map(|s| s * 0.5);
+    [
+        low - below,
+        (low + below).min(middle),
+        (high - above).max(middle),
+        high + above,
+    ]
 }
 
 impl Default for Band {
@@ -585,20 +627,17 @@ params! {
 }
 
 impl Qualifier {
-    /// Distance from the center and softness of the hue range's edges below and
-    /// above it. An edge that hardens stays fully selected as far as before.
-    pub fn hue_edges(&self) -> [(f32, f32); 2] {
-        let half = self.hue_width * 0.5;
-        [1.0 - self.hue_symmetry, self.hue_symmetry].map(|side| {
-            let soft = self.hue_soft * (2.0 * side).clamp(0.0, 1.0);
+    /// Where the hue range starts, is full, begins to fade and ends, seen from its
+    /// center. An edge that hardens stays fully selected as far as before.
+    pub fn hue_edges(&self) -> [f32; 4] {
+        if self.hue_width >= 1.0 {
             // A full circle has no edges.
-            let moved = if half < 0.5 {
-                self.hue_soft - soft
-            } else {
-                0.0
-            };
-            (half - moved * 0.5, soft)
-        })
+            return [-FAR, -FAR, FAR, FAR];
+        }
+        let soft = [1.0 - self.hue_symmetry, self.hue_symmetry]
+            .map(|side| self.hue_soft * (2.0 * side).clamp(0.0, 1.0));
+        let [below, above] = soft.map(|s| (self.hue_width - self.hue_soft + s) * 0.5);
+        soft_edges([-below, above], soft)
     }
 }
 

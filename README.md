@@ -260,7 +260,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | HDR wheels: saturation from 1.1 to 3, for such colors below 7,000 nits | below 0.0001 | 0.006 for 99 percent of colors |
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
-| Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
+| Qualifier, the key itself: HSL, RGB and Luma, also with edges that meet | 0.0001 | 0.0003 |
 | Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
@@ -304,8 +304,7 @@ Crispen differs from Resolve on purpose here:
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
-  Resolve any value but 50 makes one side hard. A key on luminance alone can
-  differ by 0.08.
+  Resolve any value but 50 makes one side hard.
 - Matte: denoise, clean black and clean white are a guided filter that follows the
   edges in the picture's brightness, worked out at a smaller size like in Resolve.
   That was compared at 540 and 1080 rows; at other sizes Crispen keeps the

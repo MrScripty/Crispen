@@ -81,7 +81,7 @@ block! {
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
-        Q_MODE: 1, Q_INVERT: 1, Q_HUE: 5, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
+        Q_MODE: 1, Q_INVERT: 1, Q_CENTER: 1, Q_HUE: 4, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
         // Q_NEAR: tolerance and softness in chroma, then the samples' middle
         // luminance with its tolerance, softness and roundness.
         Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 6,

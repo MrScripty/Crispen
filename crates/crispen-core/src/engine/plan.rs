@@ -2414,22 +2414,13 @@ impl<'a> Builder<'a> {
                 QualifierMode::ThreeD => 3.0,
             };
             self.put(at + node::Q_MODE, &[mode, q.invert as u32 as f32]);
-            let [below, above] = q.hue_edges();
-            self.put(
-                at + node::Q_HUE,
-                &[
-                    q.hue_center.rem_euclid(1.0),
-                    below.0,
-                    above.0,
-                    below.1,
-                    above.1,
-                ],
-            );
-            let band = |b: &Band| [b.low, b.high, b.low_soft, b.high_soft];
-            self.put(at + node::Q_SAT, &band(&q.saturation));
-            self.put(at + node::Q_LUM, &band(&q.luminance));
+            self.params[at + node::Q_CENTER] = q.hue_center.rem_euclid(1.0);
+            self.put(at + node::Q_HUE, &q.hue_edges());
+            let saturation = q.saturation.edges(Band::SATURATION);
+            self.put(at + node::Q_SAT, &saturation);
+            self.put(at + node::Q_LUM, &q.luminance.edges(Band::SIGNAL));
             for (i, b) in [&q.red, &q.green, &q.blue].into_iter().enumerate() {
-                self.put(at + node::Q_RGB + i * 4, &band(b));
+                self.put(at + node::Q_RGB + i * 4, &b.edges(Band::SIGNAL));
             }
             let samples = self.params.len() as f32;
             let kept = q.samples.len().min(64);
