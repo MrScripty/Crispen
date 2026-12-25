@@ -1,7 +1,7 @@
 //! Reading and writing the files a grade starts from and ends in.
 //!
-//! Stills are decoded in pure Rust. Video goes through the `ffmpeg` and
-//! `ffprobe` programs, found on `PATH` or through `CRISPEN_FFMPEG` and
+//! Most stills are decoded in pure Rust. Video, HEIC and AVIF go through the `ffmpeg`
+//! and `ffprobe` programs, found on `PATH` or through `CRISPEN_FFMPEG` and
 //! `CRISPEN_FFPROBE`. Blackmagic RAW needs Blackmagic's own library, see
 //! `crispen-braw`. Everything else works without either.
 
@@ -10,6 +10,7 @@ mod dpx;
 mod exr_file;
 mod find;
 mod hdr;
+mod heif;
 pub mod icc;
 mod media;
 mod mov;

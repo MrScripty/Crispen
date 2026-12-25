@@ -7,12 +7,11 @@ use std::path::Path;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageBuffer, ImageReader};
-use rayon::prelude::*;
 use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
-use crate::still::finish;
+use crate::still::{divided, finish};
 use crate::{IoError, Picture, decode_error, file_error};
 
 pub(crate) fn load(path: &Path, reader: ImageReader<BufReader<File>>) -> Result<Picture, IoError> {
@@ -94,19 +93,6 @@ fn from_ycc([y, cb, cr]: [u8; 3]) -> [u8; 3] {
         y + 1.772 * cb,
     ]
     .map(|v| v.round().clamp(0.0, 255.0) as u8)
-}
-
-/// Colors that are no longer multiplied by alpha.
-fn divided(image: DynamicImage) -> DynamicImage {
-    let mut image = image.into_rgba32f();
-    let pixels = image.as_flat_samples_mut().samples;
-    pixels.par_chunks_mut(4).for_each(|p| {
-        if p[3] > 0.0 {
-            let a = p[3];
-            p[..3].iter_mut().for_each(|v| *v /= a);
-        }
-    });
-    DynamicImage::ImageRgba32F(image)
 }
 
 #[cfg(test)]
