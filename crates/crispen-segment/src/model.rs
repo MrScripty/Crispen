@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tract_linalg::multithread::{Executor, multithread_tract_scope};
 use tract_onnx::prelude::*;
 
-use crate::{GRID, SIDE, SegmentError};
+use crate::{GRID, Looks, SIDE, SegmentError};
 
 /// Each half is a file with its structure, which names the one with its numbers.
 const ENCODER: [(&str, &str); 2] = [
@@ -48,7 +48,8 @@ pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 
 /// Another way to run a network, or its part that takes nearly all of the time. It
 /// gets the picture row by row, already scaled as the network expects, and returns
-/// all results one after the other.
+/// all results one after the other. The parts of a [`View`] go from fine to coarse, each
+/// place by place with all its channels.
 pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
 
 /// Answers a question about a picture that was studied: points in it, up to [`SIDE`],
@@ -92,6 +93,12 @@ pub trait Segment: Send + Sync {
 
     /// Possible outlines of the object that the prompt points at.
     fn outlines(&self, view: &View, prompt: &Prompt) -> Result<Vec<Candidate>, SegmentError>;
+
+    /// What each place of a picture looks like, to find an object again that was out of
+    /// sight. `None` if this cannot tell; such objects are lost.
+    fn looks(&self, _: &View) -> Option<Looks> {
+        None
+    }
 }
 
 /// Where the object is, in fractions of the picture's width and height.
@@ -269,6 +276,23 @@ impl Segment for Model {
             view.extend(part.to_plain_array_view::<f32>()?.iter());
         }
         Ok(View(view))
+    }
+
+    fn looks(&self, view: &View) -> Option<Looks> {
+        // The coarsest part has seen most of the picture around each place.
+        let [_, channels, side, _] = VIEW[2];
+        let part = view
+            .0
+            .last_chunk::<{ VIEW[2][1] * VIEW[2][2] * VIEW[2][3] }>()?;
+        let values = match &self.0 {
+            Way::Other(_) => part.to_vec(),
+            Way::Cpu { .. } => {
+                let places = side * side;
+                let at = |i: usize| part[i % channels * places + i / channels];
+                (0..part.len()).map(at).collect()
+            }
+        };
+        Looks::new(side, values)
     }
 
     fn outlines(&self, view: &View, prompt: &Prompt) -> Result<Vec<Candidate>, SegmentError> {

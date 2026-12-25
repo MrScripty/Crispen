@@ -1377,6 +1377,9 @@ impl App {
             })
             .collect();
         let text = match &status {
+            Some(j) if running && j.missed > 0 => {
+                format!("Out of sight after frame {}, searching", j.reached + 1)
+            }
             Some(j) if running && j.total > 1 => format!("Following: {} of {}", j.done, j.total),
             Some(_) if running => "Looking for the object…".to_owned(),
             _ if o.mask.is_empty() => {
@@ -1384,14 +1387,20 @@ impl App {
             }
             Some(j) => match &j.state {
                 JobState::Failed { message } => message.clone(),
-                _ if j.lost => format!("Lost the object after frame {}", j.reached + 1),
+                _ if j.lost => format!("Not found again after frame {}", j.reached + 1),
                 _ => format!("Outlined on frames {}", runs.join(", ")),
             },
             None => format!("Outlined on frames {}", runs.join(", ")),
         };
         ui.note(r.take_top(20.0), &text, Align::Left);
+        let hidden = || {
+            let outline = s.masks().get(t.clip, &o.mask, self.frame);
+            outline.is_some_and(|m| m.coverage() == 0.0)
+        };
         let hint = if !o.mask.is_empty() && !here && !running {
             "This frame has no outline, so the node does nothing here."
+        } else if here && hidden() {
+            "The object is out of sight on this frame."
         } else {
             ""
         };

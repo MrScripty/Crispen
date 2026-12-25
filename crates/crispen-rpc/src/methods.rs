@@ -152,7 +152,7 @@ methods! {
         let all: Vec<_> = points(p.points, false).chain(points(p.exclude, true)).collect();
         Ok(s.select_object(target(p.clip, p.scope), p.node, p.frame, &all, p.add)?)
     };
-    /// Follow a node's selected object from a frame that has its outline to another frame, forward or backward. Takes one to two seconds a frame; when `state` is still `running` in the answer, follow it with `get_object`. Frames that were not reached are left ungraded by this node.
+    /// Follow a node's selected object from a frame that has its outline to another frame, forward or backward. Takes about a tenth of a second a frame with a graphics card, seconds without; when `state` is still `running` in the answer, follow it with `get_object`. If the object goes out of sight, the frames after it are searched for it: `missed` counts them, and once it is found the frames between get an empty outline. `lost` means it was not found again after frame `reached`; frames after that are left ungraded by this node. Check the first frames after a gap with `view_frame`, since somebody in the same clothes can be taken for the person.
     job track_object(TrackObject) = |s, p| Ok(s.track_object(target(p.clip, p.scope), p.node, p.from, p.to)?);
     /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame`, or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
     job select_face(SelectFace) = |s, p| {

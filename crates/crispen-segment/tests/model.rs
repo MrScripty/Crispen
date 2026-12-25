@@ -69,8 +69,24 @@ fn a_disc_is_outlined_and_followed() {
     };
     let first = select(&[click], &mut |p| model.outlines(&a, p)).unwrap();
     check(&first, 0.4);
-    let next = follow(&first, &|p| model.outlines(&b, p)).unwrap();
-    check(&next.expect("the disc is still there"), 0.43);
+    let mut follower = Follower::new(0, model.looks(&a).as_ref(), first);
+    let mut next = |frame, view: &View| {
+        let looks = model.looks(view);
+        let ask = |p: &Prompt| model.outlines(view, p);
+        let still = |o: &[f32]| o.to_vec();
+        follower.next(frame, looks.as_ref(), still, &ask).unwrap()
+    };
+    let found = next(1, &b);
+    assert_eq!(found.len(), 1);
+    check(&found[0].1, 0.43);
+    // Out of the picture, and back in another place.
+    let (gone, back) = (look(9.0), look(0.75));
+    assert!(next(2, &gone).is_empty());
+    let found: Vec<_> = (3..=6).flat_map(|f| next(f, &back)).collect();
+    let frames: Vec<_> = found.iter().map(|f| f.0).collect();
+    assert_eq!(frames, [2, 3, 4, 5, 6]);
+    assert!(found[0].1.iter().all(|v| *v == 0.0));
+    check(&found[4].1, 0.75);
 }
 
 #[test]
