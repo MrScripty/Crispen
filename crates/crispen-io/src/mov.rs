@@ -166,17 +166,19 @@ fn be(words: &[u32]) -> Vec<u8> {
 /// The matrix of a picture that is not moved or turned.
 const UPRIGHT: [u32; 9] = [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30];
 
-/// A video of ProRes 422 HQ frames, sent one after the other.
+/// A video of ProRes frames, 422 HQ or 4444 with alpha, sent one after the other.
 pub(crate) struct Fragments {
     /// Units of time in a second, and in a frame.
     time: [u32; 2],
+    clear: bool,
     sent: u32,
 }
 
 impl Fragments {
-    pub fn new(fps: f64) -> Self {
+    pub fn new(fps: f64, clear: bool) -> Self {
         Self {
             time: rate(fps),
+            clear,
             sent: 0,
         }
     }
@@ -198,14 +200,16 @@ impl Fragments {
         entry[26..28].copy_from_slice(&(height as u16).to_be_bytes());
         entry[28..36].copy_from_slice(&be(&[72 << 16; 2]));
         entry[41] = 1;
-        entry[74..78].copy_from_slice(&[0, 24, 0xff, 0xff]);
+        let depth = if self.clear { 32 } else { 24 };
+        entry[74..78].copy_from_slice(&[0, depth, 0xff, 0xff]);
         let light = hdr.and_then(hdr::light);
         let extra = [
             hdr.map_or(Vec::new(), |m| atom(b"mdcv", &[&hdr::display(m)])),
             light.map_or(Vec::new(), |l| atom(b"clli", &[&l])),
         ]
         .concat();
-        let entry = atom(b"apch", &[&entry, &color, &extra]);
+        let kind = if self.clear { b"ap4h" } else { b"apch" };
+        let entry = atom(kind, &[&entry, &color, &extra]);
         let empty = |kind| atom(kind, &[&be(&[0, 0])]);
         let table = atom(
             b"stbl",

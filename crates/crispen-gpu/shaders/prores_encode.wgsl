@@ -1,8 +1,10 @@
 
 // ── Encoding ────────────────────────────────────────────────────────────────
 // `F.at.x` is the size a frame may have, and `F.at.y` the first step to measure.
-// STEPS, WINDOW, ROUNDING, HEADER and SLICE_HEADER come
-// from `prores.rs`.
+// STEPS, WINDOW, ROUNDING and HEADER come from `prores.rs`.
+
+// Sizes of all parts but the last are in it.
+fn slice_header() -> u32 { return 2u * kinds(); }
 
 @group(0) @binding(4) var<storage, read> samples: array<u32>;
 // Coefficients times 16, two a word, in scan order.
@@ -138,10 +140,50 @@ fn slice_place(i: u32) -> vec2<u32> {
     return vec2<u32>(x, 1u);
 }
 
+fn put_run(run: u32) {
+    if run == 0u { put(1u, 1u); } else { put(run, select(16u, 5u, run < 16u)); }
+}
+
+// The inverse of `read_alpha`.
+fn put_alpha(slice: u32) {
+    let at = slice_place(slice % per_row());
+    let corner = vec2<u32>(at.x, slice / per_row()) * 16u;
+    let start = plane_start(3u);
+    let wide = at.y * 16u;
+    var before = 0xffffu;
+    var run = 0u;
+    for (var i = 0u; i < wide * 16u; i++) {
+        let p = min(corner + vec2<u32>(i % wide, i / wide), F.size.xy - 1u);
+        let sample = start + p.y * F.size.x + p.x;
+        let v = (samples[sample >> 1u] >> ((sample & 1u) * 16u)) & 0xffffu;
+        // The first sample is always coded.
+        if i > 0u {
+            if v == before {
+                run += 1u;
+                continue;
+            }
+            put_run(run);
+            run = 0u;
+        }
+        let d = extractBits(i32(v - before), 0u, 16u);
+        if d != 0 && abs(d) <= 64 {
+            put(((u32(abs(d)) - 1u) << 1u) | u32(d < 0), 8u);
+        } else {
+            put(0x10000u | (u32(d) & 0xffffu), 17u);
+        }
+        before = v;
+    }
+    put_run(run);
+}
+
 // Code a part from the bit `bit` on.
 fn put_part(part: u32, step_size: u32) {
-    let plane = part % 3u;
-    let slice = part / 3u;
+    let plane = part % kinds();
+    let slice = part / kinds();
+    if plane == 3u {
+        put_alpha(slice);
+        return;
+    }
     let at = slice_place(slice % per_row());
     let each = select(F.kind.x, 4u, plane == 0u);
     let count = at.y * each;
@@ -187,12 +229,24 @@ fn measure_parts(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= F.kind.z { return; }
     writing = false;
     bit = 0u;
-    let step_size = id.y + select(F.at.y, 0u, atomicLoad(&code[2]) == 1u);
+    let all = atomicLoad(&code[2]) == 1u;
+    let step_size = id.y + select(F.at.y, 0u, all);
+    let row = (1u + id.x / kinds() / per_row()) * STEPS;
+    if id.x % kinds() == 3u {
+        // Alpha is as large at every step size.
+        if id.y > 0u { return; }
+        if !all {
+            put_part(id.x, 0u);
+            sizes[id.x * STEPS] = (bit + 7u) / 8u;
+        }
+        for (var i = 0u; i < STEPS; i++) { atomicAdd(&sums[row + i], sizes[id.x * STEPS]); }
+        return;
+    }
     put_part(id.x, step_size);
     let bytes = (bit + 7u) / 8u;
     sizes[id.x * STEPS + step_size] = bytes;
     atomicAdd(&sums[step_size], bytes);
-    atomicAdd(&sums[(1u + id.x / 3u / per_row()) * STEPS + step_size], bytes);
+    atomicAdd(&sums[row + step_size], bytes);
 }
 
 // Workgroups of the second measurement.
@@ -206,7 +260,7 @@ fn choose_step() {
     let first = select(F.at.y, 0u, all);
     let last = select(first + WINDOW, STEPS, all) - 1u;
     let slices = per_row() * F.size.w;
-    let around = HEADER + slices * (2u + SLICE_HEADER);
+    let around = HEADER + slices * (2u + slice_header());
     var chosen = first;
     while chosen < last && atomicLoad(&sums[chosen]) + around > F.at.x { chosen += 1u; }
     let fits = atomicLoad(&sums[chosen]) + around <= F.at.x;
@@ -221,11 +275,15 @@ fn choose_step() {
     var at = HEADER + slices * 2u;
     for (var row = 0u; row < F.size.w; row++) {
         atomicStore(&sums[(1u + F.size.w) * STEPS + row], at);
-        at += atomicLoad(&sums[(1u + row) * STEPS + chosen]) + per_row() * SLICE_HEADER;
+        at += atomicLoad(&sums[(1u + row) * STEPS + chosen]) + per_row() * slice_header();
     }
     atomicStore(&code[0], chosen);
     atomicStore(&code[1], at);
     atomicStore(&code[2], 2u);
+}
+
+fn part_size(part: u32, step_size: u32) -> u32 {
+    return sizes[part * STEPS + select(step_size, 0u, part % kinds() == 3u)];
 }
 
 fn put_byte(at: u32, v: u32) { atomicOr(&code[at >> 2u], (v & 0xffu) << ((at & 3u) * 8u)); }
@@ -238,22 +296,24 @@ fn put_short(at: u32, v: u32) {
 fn write_parts(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= F.kind.z { return; }
     let chosen = atomicLoad(&code[0]);
-    let slice = id.x / 3u;
+    let kinds = kinds();
+    let slice = id.x / kinds;
     let row = slice / per_row();
     var at = atomicLoad(&sums[(1u + F.size.w) * STEPS + row]);
-    for (var p = row * per_row() * 3u; p < id.x; p++) {
-        at += sizes[p * STEPS + chosen] + select(0u, SLICE_HEADER, p % 3u == 0u);
+    for (var p = row * per_row() * kinds; p < id.x; p++) {
+        at += part_size(p, chosen) + select(0u, slice_header(), p % kinds == 0u);
     }
-    if id.x % 3u == 0u {
-        let y = sizes[id.x * STEPS + chosen];
-        let cb = sizes[(id.x + 1u) * STEPS + chosen];
-        let cr = sizes[(id.x + 2u) * STEPS + chosen];
-        put_short(HEADER + slice * 2u, SLICE_HEADER + y + cb + cr);
-        put_byte(at, SLICE_HEADER << 3u);
+    if id.x % kinds == 0u {
+        put_byte(at, slice_header() << 3u);
         put_byte(at + 1u, u32(dividers[STEPS * 64u + chosen]));
-        put_short(at + 2u, y);
-        put_short(at + 4u, cb);
-        at += SLICE_HEADER;
+        var size = slice_header();
+        for (var i = 0u; i < kinds; i++) {
+            let part = part_size(id.x + i, chosen);
+            if i + 1u < kinds { put_short(at + 2u + i * 2u, part); }
+            size += part;
+        }
+        put_short(HEADER + slice * 2u, size);
+        at += slice_header();
     }
     writing = true;
     pending = 0u;

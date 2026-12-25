@@ -5,7 +5,8 @@ struct Frame {
     size: vec4<u32>,
     // Blocks of chroma in a macroblock, bits of a sample, parts, blocks.
     kind: vec4<u32>,
-    // Where the parts, the scales and the code start in `data`, in words.
+    // Where the parts, the scales and the code start in `data`, in words, and bits
+    // of an alpha sample.
     at: vec4<u32>,
 }
 
@@ -15,11 +16,15 @@ struct Frame {
 @group(0) @binding(1) var<storage, read> data: array<u32>;
 // Two quantized values a word, block by block.
 @group(0) @binding(2) var<storage, read_write> levels: array<u32>;
+// Alpha comes last, in 16 bits.
 @group(0) @binding(3) var<storage, read_write> planes: array<u32>;
 
 var<private> scan: array<u32, 16> = array<u32, 16>(SCAN_WORDS);
 
 fn place(i: u32) -> u32 { return (scan[i >> 2u] >> ((i & 3u) * 8u)) & 63u; }
+
+// Parts of a slice: Y, Cb, Cr, and alpha if there is some.
+fn kinds() -> u32 { return select(3u, 4u, F.at.w != 0u); }
 
 fn blocks_before(plane: u32) -> u32 {
     let all = F.size.z * F.size.w;
@@ -102,16 +107,65 @@ fn keep(i: u32, v: i32) {
     levels[i >> 1u] |= (u32(v) & 0xffffu) << ((i & 1u) * 16u);
 }
 
+fn take(len: u32) -> u32 {
+    let v = peek() >> (32u - len);
+    bit += len;
+    return v;
+}
+
+// Runs of equal samples and the steps between them, row by row through the slice.
+fn read_alpha(macroblock: u32, wide: u32) {
+    let bits = F.at.w;
+    let top = (1u << bits) - 1u;
+    let corner = vec2<u32>(macroblock % F.size.z, macroblock / F.size.z) * 16u;
+    let start = plane_start(3u);
+    let count = wide * 256u;
+    var v = top;
+    // Samples to come before the next step.
+    var left = select(0u, count, bit == end);
+    for (var i = 0u; i < count; i++) {
+        if left > 0u {
+            left -= 1u;
+        } else {
+            if take(1u) == 1u {
+                v += take(bits);
+            } else {
+                let step = take(select(4u, 7u, bits == 16u));
+                let size = (step + 2u) >> 1u;
+                v = select(v + size, v - size, (step & 1u) == 1u);
+            }
+            v &= top;
+            if take(1u) == 0u {
+                left = take(4u);
+                if left == 0u { left = take(11u); }
+            }
+            // Damaged or empty: opaque from here on.
+            if bit > end + 32u { v = top; left = count; }
+        }
+        let at = corner + vec2<u32>(i % (wide * 16u), i / (wide * 16u));
+        if any(at >= F.size.xy) { continue; }
+        let sample = start + at.y * F.size.x + at.x;
+        let shift = (sample & 1u) * 16u;
+        let code = select(v * 257u, v, bits == 16u);
+        let word = planes[sample >> 1u];
+        planes[sample >> 1u] = (word & (0xffff0000u >> shift)) | (code << shift);
+    }
+}
+
 @compute @workgroup_size(64)
 fn read_parts(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= F.kind.z { return; }
     let p = F.at.x + id.x * 4u;
-    let plane = id.x % 3u;
+    let plane = id.x % kinds();
     let each = select(F.kind.x, 4u, plane == 0u);
     let count = data[p + 3u] * each;
     let first = (blocks_before(plane) + data[p + 2u] * each) * 64u;
     bit = data[p] * 8u;
     end = bit + data[p + 1u] * 8u;
+    if plane == 3u {
+        read_alpha(data[p + 2u], data[p + 3u]);
+        return;
+    }
 
     var dc = unsign(symbol(0x650u));
     keep(first, dc);

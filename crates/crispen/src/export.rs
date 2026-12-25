@@ -242,8 +242,10 @@ impl ExportJob {
                     ExportFormat::Video(v) => v.layout(space),
                     ExportFormat::Still(_) => None,
                 };
-                let prores = r.format == ExportFormat::Video(VideoFormat::ProRes422Hq);
-                let coded = layout.filter(|_| prores);
+                let coded = match r.format {
+                    ExportFormat::Video(v) => v.prores(space),
+                    ExportFormat::Still(_) => None,
+                };
                 let colors = crispen_io::code_points(space);
                 // Pictures that are mixed with others stay RGBA.
                 let mut render = |clip, at, mixed: bool| {

@@ -29,8 +29,10 @@ pub struct FrameLayout {
     pub full_chroma: bool,
     /// Weights of luma and chroma by place in the block.
     pub weights: [[u8; 64]; 2],
-    /// Y, Cb and Cr of every slice.
-    pub parts: Vec<[Part; 3]>,
+    /// Bits of an alpha sample, or 0.
+    pub alpha: u32,
+    /// Y, Cb, Cr and alpha of every slice.
+    pub parts: Vec<[Part; 4]>,
     /// The quantizer scale of every slice.
     pub scales: Vec<u16>,
 }
@@ -40,8 +42,8 @@ impl FrameLayout {
         [self.width.div_ceil(16), self.height.div_ceil(16)]
     }
 
-    /// Read a frame's headers. `None` when it is damaged, or interlaced or with
-    /// alpha, which are left to FFmpeg.
+    /// Read a frame's headers. `None` when it is damaged or interlaced, which is
+    /// left to FFmpeg.
     pub fn parse(data: &[u8]) -> Option<Self> {
         let byte = |i: usize| data.get(i).copied();
         let short = |i: usize| Some(u16::from_be_bytes([byte(i)?, byte(i + 1)?]));
@@ -54,8 +56,8 @@ impl FrameLayout {
         let (width, height) = (short(head + 8)? as u32, short(head + 10)? as u32);
         let flags = byte(head + 12)?;
         let (chroma, interlaced) = (flags >> 6, flags >> 2 & 3);
-        let alpha = byte(head + 17)? & 15;
-        if version > 1 || width == 0 || height == 0 || interlaced != 0 || alpha != 0 || chroma < 2 {
+        let alpha = byte(head + 17)? as u32 & 15;
+        if version > 1 || width == 0 || height == 0 || interlaced != 0 || alpha > 2 || chroma < 2 {
             return None;
         }
         let loaded = byte(head + 19)?;
@@ -78,6 +80,7 @@ impl FrameLayout {
             height,
             full_chroma: chroma == 3,
             weights,
+            alpha: alpha * 8,
             parts: Vec::new(),
             scales: Vec::new(),
         };
@@ -95,7 +98,13 @@ impl FrameLayout {
             let size = short(table + i * 2)? as usize;
             let head = (byte(start)? >> 3) as usize;
             let (y, cb) = (short(start + 2)? as usize, short(start + 4)? as usize);
-            let cr = size.checked_sub(head + y + cb)?;
+            let rest = size.checked_sub(head + y + cb)?;
+            // Its size is only told when alpha follows.
+            let cr = match head {
+                8.. => short(start + 6)? as usize,
+                _ => rest,
+            };
+            let a = rest.checked_sub(cr)?;
             if start + size > data.len() {
                 return None;
             }
@@ -105,7 +114,12 @@ impl FrameLayout {
                 first,
                 macroblocks,
             };
-            out.parts.push([part(0, y), part(y, cb), part(y + cb, cr)]);
+            out.parts.push([
+                part(0, y),
+                part(y, cb),
+                part(y + cb, cr),
+                part(y + cb + cr, a),
+            ]);
             out.scales.push(match byte(start + 1)? as u16 {
                 0 => return None,
                 q if q > 128 => 128 + 4 * (q - 128),
@@ -192,21 +206,29 @@ pub fn weights(step: usize) -> [u8; 64] {
     std::array::from_fn(|i| ((w * (24 + (i / 8 + i % 8).saturating_sub(2)) + 48) / 96) as u8)
 }
 
-/// The size in bytes that a 4:2:2 HQ frame may take. Small pictures have more
-/// detail for their size.
-pub fn budget([across, down]: [u32; 2]) -> u32 {
+/// The size in bytes that a frame may take, without its alpha: that of 4:2:2 HQ, or
+/// half as much again with chroma in full width. Small pictures have more detail for
+/// their size.
+pub fn budget([across, down]: [u32; 2], full_chroma: bool) -> u32 {
     let macroblocks = across * down;
     let bits = match macroblocks {
         0..=1620 => 1500,
         1621..=3600 => 1020,
         _ => 900,
     };
+    let bits = if full_chroma { bits * 3 / 2 } else { bits };
     macroblocks * bits / 8 + HEADER as u32
 }
 
-/// Everything ahead of the slice table of a 4:2:2 frame of `len` bytes. `colors`
-/// are the code points of the primaries, transfer function and matrix.
-pub fn header(size: [u32; 2], step: usize, len: u32, colors: [u8; 3]) -> [u8; HEADER] {
+/// The most that alpha can add to a frame, in bytes: 18 bits for every pixel.
+pub fn most_alpha([across, down]: [u32; 2]) -> u32 {
+    across * down * 256 / 8 * 18
+}
+
+/// Everything ahead of the slice table of a frame of `len` bytes: 4:4:4 with alpha
+/// of 16 bits if it is `clear`, and else 4:2:2. `colors` are the code points of the
+/// primaries, transfer function and matrix.
+pub fn header(size: [u32; 2], step: usize, len: u32, colors: [u8; 3], clear: bool) -> [u8; HEADER] {
     let mut h = [0; HEADER];
     let mut put = |at: usize, bytes: &[u8]| h[at..at + bytes.len()].copy_from_slice(bytes);
     let short = |v: u32| (v as u16).to_be_bytes();
@@ -216,9 +238,11 @@ pub fn header(size: [u32; 2], step: usize, len: u32, colors: [u8; 3]) -> [u8; HE
     put(12, b"crsp");
     put(16, &short(size[0]));
     put(18, &short(size[1]));
-    // 4:2:2, progressive.
-    put(20, &[0x80]);
+    // The version, chroma, and bits of alpha; progressive.
+    put(11, &[clear as u8]);
+    put(20, &[if clear { 0xc0 } else { 0x80 }]);
     put(22, &colors);
+    put(25, &[if clear { 2 } else { 0 }]);
     // Both weight matrices follow.
     put(27, &[3]);
     put(28, &weights(step));

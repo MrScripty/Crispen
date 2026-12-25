@@ -434,7 +434,7 @@ impl Renderer {
         // Shaders read whole words.
         let planes = self.staging.work(data.len().next_multiple_of(4) as u64);
         self.staging.write_buffer(data, &planes);
-        let source = self.convert_planes([width, height], f, &planes);
+        let source = self.convert_planes([width, height], f, false, &planes);
         self.staging.reuse(planes);
         source
     }
@@ -453,12 +453,12 @@ impl Renderer {
             .get_or_init(|| ProRes::new(&ctx.device));
         let depth = 12;
         let done = prores.decode(&ctx.device, &ctx.queue, &self.staging, frame, depth);
-        let Some((size, planes)) = done else {
+        let Some((size, clear, planes)) = done else {
             return Ok(None);
         };
         self.check_size(size)?;
         let f = YuvFormat { depth, ..*layout };
-        let source = self.convert_planes(size, f, &planes);
+        let source = self.convert_planes(size, f, clear, &planes);
         self.staging.reuse(planes);
         Ok(Some(source))
     }
@@ -467,6 +467,7 @@ impl Renderer {
         &self,
         [width, height]: [u32; 2],
         f: YuvFormat,
+        clear: bool,
         planes: &wgpu::Buffer,
     ) -> Source {
         let ctx = &self.ctx;
@@ -478,7 +479,7 @@ impl Renderer {
             height,
         };
         let [cw, ch] = f.chroma_size(width as usize, height as usize);
-        let flags = [f.half[0], f.half[1], f.on_luma[0], f.on_luma[1]]
+        let flags = [f.half[0], f.half[1], f.on_luma[0], f.on_luma[1], clear]
             .into_iter()
             .enumerate()
             .fold(0, |bits, (i, on)| bits | (on as u32) << i);
@@ -912,7 +913,7 @@ impl Renderer {
             parts.for_each(|(to, from)| to.copy_from_slice(from));
             Some(to)
         };
-        let planes = self.planes(picture, f)?;
+        let planes = self.planes(picture, f, false)?;
         planes.map(|b| self.start_read(b, copy)).transpose()
     }
 
@@ -942,7 +943,8 @@ impl Renderer {
         })
     }
 
-    /// Encode a picture as a ProRes 422 HQ frame. `layout` tells how its colors
+    /// Encode a picture as a ProRes frame: 422 HQ, or 4444 with alpha if chroma has
+    /// its full width. `layout` tells how its colors
     /// become planes, and `colors` are the code points naming them. `None` for
     /// sizes that FFmpeg has to encode.
     pub fn encode_prores(
@@ -966,10 +968,11 @@ impl Renderer {
         let size = [picture.width, picture.height];
         // The encoder rounds later, so it gets more than the format's ten bits.
         let depth = 12;
-        if layout.half != [true, false] || size.iter().any(|v| *v > u16::MAX as u32) {
+        let clear = !layout.half[0];
+        if layout.half[1] || size.iter().any(|v| *v > u16::MAX as u32) {
             return Ok(None);
         }
-        let Some(planes) = self.planes(picture, &YuvFormat { depth, ..*layout })? else {
+        let Some(planes) = self.planes(picture, &YuvFormat { depth, ..*layout }, clear)? else {
             return Ok(None);
         };
         let ctx = &self.ctx;
@@ -977,9 +980,16 @@ impl Renderer {
             .pipelines
             .prores
             .get_or_init(|| ProRes::new(&ctx.device));
-        let Some(code) =
-            prores.encode(&ctx.device, &ctx.queue, &self.staging, &planes, size, depth)
-        else {
+        let code = prores.encode(
+            &ctx.device,
+            &ctx.queue,
+            &self.staging,
+            &planes,
+            size,
+            depth,
+            clear,
+        );
+        let Some(code) = code else {
             return Ok(None);
         };
         self.staging.reuse(planes);
@@ -989,14 +999,21 @@ impl Renderer {
             let (step, len) = (word(0) as usize, word(1));
             last_step.store(step as u32, Ordering::Relaxed);
             let mut frame = copied(b.get(..len as usize)?);
-            frame[..HEADER].copy_from_slice(&crispen_core::prores::header(size, step, len, colors));
+            let head = crispen_core::prores::header(size, step, len, colors, clear);
+            frame[..HEADER].copy_from_slice(&head);
             Some(frame)
         });
         pending.map(Some)
     }
 
-    /// Convert a picture to planes. `None` if a row does not fill whole words.
-    fn planes(&self, picture: &Source, f: &YuvFormat) -> Result<Option<wgpu::Buffer>, GpuError> {
+    /// Convert a picture to planes, with alpha of 16 bits behind them if it is `clear`.
+    /// `None` if a row does not fill whole words.
+    fn planes(
+        &self,
+        picture: &Source,
+        f: &YuvFormat,
+        clear: bool,
+    ) -> Result<Option<wgpu::Buffer>, GpuError> {
         let (w, h) = (picture.width as usize, picture.height as usize);
         let per_word = if f.depth > 8 { 2 } else { 4 };
         if !w.is_multiple_of(per_word << f.half[0] as usize) {
@@ -1007,7 +1024,16 @@ impl Renderer {
         let ([half_x, half_y], [on_x, on_y]) = (f.half.map(flag), f.on_luma.map(flag));
         let uniform = self.uniform(
             [picture.width, picture.height],
-            [f.depth, half_x, half_y, flag(f.paired), on_x, on_y, 0, 0],
+            [
+                f.depth,
+                half_x,
+                half_y,
+                flag(f.paired),
+                on_x,
+                on_y,
+                flag(clear),
+                0,
+            ],
             [
                 f.weights[0],
                 f.weights[1],
@@ -1020,7 +1046,8 @@ impl Renderer {
             ],
         );
         let groups = [picture.width / per_word as u32, picture.height];
-        let size = (f.bytes(w, h) as u64, groups);
+        let alpha = if clear { w * h * 2 } else { 0 };
+        let size = ((f.bytes(w, h) + alpha) as u64, groups);
         let pipeline = &self.ctx.pipelines.to_yuv;
         self.packed(picture, pipeline, size, &uniform).map(Some)
     }

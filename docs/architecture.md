@@ -137,7 +137,7 @@ planes go straight to the GPU and are converted there. Exports go the other way:
 the GPU packs the planes for the encoder (`to_yuv`, tested against
 `YuvFormat::encode`), and rendering, reading back and encoding overlap.
 
-Progressive ProRes 422 skips FFmpeg's codec. `crispen-io/src/mov.rs` reads the
+Progressive ProRes, 422 and 4444, skips FFmpeg's codec. `crispen-io/src/mov.rs` reads the
 coded frames from the file, `crispen-core/src/prores.rs` finds their slices, and
 shaders decode them; anything the parser does not accept goes to FFmpeg. The
 encoder is a shader as well. It picks the quantizer of each slice so that the
