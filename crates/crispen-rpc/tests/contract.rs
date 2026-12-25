@@ -330,7 +330,7 @@ fn mistakes_are_named_and_change_nothing() {
         json!({"clip": clip, "params": {"hdr": {"contrast": -5}}}),
     );
     assert!(
-        e.message.contains("`hdr.contrast` goes from 0 to 3"),
+        e.message.contains("`hdr.contrast` goes from 0 to 2"),
         "{e:?}"
     );
     r.err(
@@ -339,7 +339,7 @@ fn mistakes_are_named_and_change_nothing() {
     );
     assert_eq!(r.ok("get_grade", json!({"clip": clip})), grade);
     let hdr = &r.ok("describe_tools", json!({"tool": "hdr"}))["tools"][0];
-    assert_eq!(hdr["limits"]["contrast"], json!([0.0, 3.0]));
+    assert_eq!(hdr["limits"]["contrast"], json!([0.0, 2.0]));
     let before = r.ok("get_status", json!({}))["revision"].clone();
     let e = r.err(
         "adjust_node",

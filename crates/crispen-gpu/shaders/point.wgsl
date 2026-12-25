@@ -145,10 +145,11 @@ fn balance(b: u32, v: vec3<f32>, by: vec2<f32>, share: f32) -> vec3<f32> {
 fn hdr_wheels(b: u32, lin: vec3<f32>) -> vec3<f32> {
     let weights = p3(b + N_HDR_TO_XYZ + 3u);
     let luma = dot(weights, lin);
-    let stops = log2(max(luma, 1e-6) / 0.18);
+    let stops = log2(max(dot(weights, abs(lin)), 1e-6) / 0.18);
     // Exposure and balance.
     var sum = p3(b + N_HDR_GLOBAL);
-    sum.x += P[b + N_HDR_CONTRAST] * (stops - P[b + N_HDR_PIVOT]);
+    let past_pivot = stops - P[b + N_HDR_PIVOT];
+    sum.x += min(P[b + N_HDR_CONTRAST] * past_pivot, max(16.0 - past_pivot, 0.0));
     var sat = P[b + N_HDR_SAT];
     for (var z = 0u; z < 6u; z++) {
         let at = b + N_HDR_ZONES + z * 6u;

@@ -39,7 +39,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("log_wheels.high_range", 0.0, 1.0),
     ("log_wheels.*", -4.0, 4.0),
     ("hdr.black_offset", -1.0, 1.0),
-    ("hdr.contrast", 0.0, 3.0),
+    ("hdr.contrast", 0.0, 2.0),
     ("hdr.pivot", -8.0, 8.0),
     ("hdr.*.exposure", -10.0, 10.0),
     ("hdr.*.x", -1.0, 1.0),

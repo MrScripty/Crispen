@@ -224,7 +224,8 @@ params! {
     /// boundary as `range` in stops from mid grey with a `falloff` of 0..1. Strong
     /// lifts of dark tones are spread further so that tones keep their order.
     HdrWheels {
-        /// Multiplies the distance in stops from `pivot`. Neutral 1.
+        /// 0..2, neutral 1. Below 1 it multiplies the distance in stops from
+        /// `pivot`; above 1 its fourth power does, up to 16 times.
         contrast: f32 = 1.0,
         /// Stops from mid grey that `contrast` leaves alone.
         pivot: f32 = 0.0,

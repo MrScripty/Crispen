@@ -255,7 +255,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Color boost, apart from Resolve's dither of up to 0.001 | below 0.0001 | 0.0002 |
 | Several of these in one node | 0.002 | 0.038 |
 | HDR wheels: exposure and black offset | 0.0004 | 0.003 |
-| HDR wheels: contrast | 0.0001 | 0.006 for 99 percent of colors |
+| HDR wheels: contrast from 0.5 to 2, for visible colors | below 0.0001 | 0.001 for 99 percent of colors |
 | HDR wheels: balance of any strength, saturation up to 1, for colors without a channel near black | below 0.0001 | 0.0013 for 99 percent of colors |
 | HDR wheels: saturation from 1.1 to 3, for such colors below 7,000 nits | below 0.0001 | 0.006 for 99 percent of colors |
 | Soft clip | 0.002 | 0.002 |
@@ -293,8 +293,8 @@ Crispen differs from Resolve on purpose here:
   Rec.2020, DaVinci Wide Gamut and eleven camera and ACES color spaces. Resolve
   cuts off colors above 10,000 nits (linear 100) in the saturation; Crispen keeps
   them.
-- HDR contrast matches except for colors far brighter than white in one channel
-  and almost black in another, up to 0.14.
+- HDR contrast in Resolve also cuts off colors that no eye can see, 4 percent of
+  the test colors in DaVinci Wide Gamut. Crispen keeps them.
 - The hue curves work on perceptual lightness, chroma and hue. Resolve's shift
   hue, saturation and lightness of the encoded signal, so the same curve gives
   different numbers.
