@@ -16,6 +16,12 @@ fn load(t: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
     return textureLoad(t, clamp(p, vec2<i32>(0), vec2<i32>(textureDimensions(t)) - 1), 0);
 }
 
+// Outside the picture `t0` is its mirror image.
+fn mirrored(p: vec2<i32>) -> vec2<i32> {
+    let size = vec2<i32>(textureDimensions(t0));
+    return select(min(p, 2 * size - 1 - p), -1 - p, p < vec2<i32>(0));
+}
+
 // Catmull–Rom interpolation at a position in pixels.
 fn sharp(tex: texture_2d<f32>, at: vec2<f32>) -> vec4<f32> {
     let i = floor(at - 0.5);
@@ -307,7 +313,7 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
     var total = vec3<f32>(0.0);
     for (var i = -reach; i <= reach; i++) {
         let w = exp(-f32(i * i) * rate);
-        sum += load(t0, vec2<i32>(id.xy) + axis() * i).rgb * w;
+        sum += load(t0, mirrored(vec2<i32>(id.xy) + axis() * i)).rgb * w;
         total += w;
     }
     put(id, vec4<f32>(sum / total, 1.0));

@@ -263,7 +263,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
 | Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
-| Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a blur 0.1 beside the frame's edge |
+| Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
@@ -332,8 +332,9 @@ Crispen differs from Resolve on purpose here:
   by 1 and leaves about a quarter of the green.
 - The shapes of the 3D qualifier are starting points for its five numbers, which
   stay free to change; Resolve chooses the softness of a shape by itself.
-- Near the border of the picture, blur and sharpening repeat the outermost pixel.
-  Resolve treats borders differently, which can change them by 0.13.
+- Blur and sharpening continue the picture with its mirror image beyond the border, as
+  Resolve does. Blurs above a radius of 0.5 in Resolve have the mirror up to a pixel
+  away from the border, which changes the last few pixels by up to 0.06.
 
 Noise reduction uses methods of its own, so the comparison is how close each comes
 to the clean picture. Five real 4K shots with moving people were scaled down, which

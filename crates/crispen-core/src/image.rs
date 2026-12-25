@@ -53,6 +53,19 @@ impl Image {
         )
     }
 
+    /// Pixel at signed coordinates, with the mirror image of the picture around it.
+    #[inline]
+    pub fn mirrored(&self, x: i32, y: i32) -> [f32; 4] {
+        let fold = |v: i32, side: u32| {
+            if v < 0 {
+                -1 - v
+            } else {
+                v.min(2 * side as i32 - 1 - v)
+            }
+        };
+        self.clamped(fold(x, self.width), fold(y, self.height))
+    }
+
     /// Bilinear sample at continuous pixel coordinates (centers at `.5`).
     #[inline]
     pub fn bilinear(&self, x: f32, y: f32) -> [f32; 4] {
