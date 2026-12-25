@@ -408,6 +408,7 @@ fn exports_match_the_viewer_and_protect_files() {
         assert_eq!(wait(&job), JobState::Done);
         let mut m = Media::open(&d.0.join("out.mov")).unwrap();
         assert_eq!(m.info().frames, 3);
+        assert!((m.info().fps - 24.0).abs() < 1e-6, "{}", m.info().fps);
         let got = m.read(1).unwrap().to_image();
         assert!((got.at(150, 90)[0] - want.at(150, 90)[0]).abs() < 0.02);
     }
