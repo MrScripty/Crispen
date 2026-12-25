@@ -74,6 +74,8 @@ block! {
         CLIP: 4,
         TO_LMS: 9, FROM_LMS: 9,
         HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, SLICE: 1,
+        // Density depth, saturation depth, share of the saturation at constant length.
+        SLICE_MIX: 3,
         PINS: 1, PIN_COUNT: 1,
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.

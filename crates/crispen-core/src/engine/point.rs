@@ -426,8 +426,11 @@ fn shadows_highlights(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
 /// Saturation that grows the less of it there is.
 fn color_boost(q: Params, b: usize, x: Rgb) -> Rgb {
     let y = dot(LUMA, x);
-    let spread = x[0].max(x[1]).max(x[2]) - x[0].min(x[1]).min(x[2]);
-    let k = (1.0 + q.f(b + node::BOOST) * spread.max(1e-4).powf(-0.6)).max(0.0);
+    let mean = (x[0] + x[1] + x[2]) / 3.0;
+    let off = x.map(|v| v - mean);
+    // Distance from the grey axis; one for a pure red.
+    let far = (1.5 * dot(off, off)).max(1e-10).sqrt();
+    let k = (1.0 + q.f(b + node::BOOST) * far.powf(-0.6)).max(0.0);
     x.map(|v| y + (v - y) * k)
 }
 
@@ -606,45 +609,75 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
     add(encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms)), lift)
 }
 
-/// Turn, deepen and saturate a color by its hue around the grey axis. The turn and
-/// the density equal DaVinci Resolve's. Its compensation of the brightness that
-/// colors seem to gain with saturation is matched by the constants, to about 3% of
-/// the effect.
+/// Length of a color seen as an arrow from black, with luma along the grey axis
+/// and the distance from grey across it, and the parts themselves.
+#[inline]
+fn arrow(x: Rgb) -> (f32, f32, f32) {
+    let luma = key_axes(x)[0].max(0.0);
+    let mean = (x[0] + x[1] + x[2]) / 3.0;
+    let off = x.map(|v| v - mean);
+    let across = dot(off, off).sqrt();
+    (luma.hypot(across), luma, across)
+}
+
+/// How much of the slice reaches a color: a positive `depth` spares dark colors, a
+/// negative one bright ones.
+fn depth_share(length: f32, depth: f32) -> f32 {
+    if depth == 0.0 {
+        return 1.0;
+    }
+    let length = length.min(1.0);
+    let far = if depth > 0.0 { length } else { 1.0 - length };
+    1.0 - (-((far + 0.05) / depth).powi(2)).exp()
+}
+
+/// Turn, deepen and saturate a color by its hue around the grey axis, as DaVinci
+/// Resolve does. Saturation is a mix of two ways: holding the largest channel, and
+/// turning the color as an arrow toward or away from grey at a constant length.
 fn color_slice(q: Params, b: usize, x: Rgb) -> Rgb {
     let turns = (0.5 * 3f32.sqrt() * (x[1] - x[2])).atan2(x[0] - 0.5 * (x[1] + x[2]))
         / std::f32::consts::TAU;
     let at = q.u(b + node::SLICE) as usize;
-    let [turn, saturation, density, vibrance] =
-        std::array::from_fn(|k| table(q, at, SLICE_TABLE, 4, turns - turns.floor(), k));
+    let [cs, sn, saturation, density, vibrance] =
+        std::array::from_fn(|k| table(q, at, SLICE_TABLE, 5, turns - turns.floor(), k));
+    let [density_depth, saturation_depth, turned] = q.v3(b + node::SLICE_MIX);
+    let length = arrow(x).0;
 
     let span = |x: Rgb| {
         let (hi, lo) = (x[0].max(x[1]).max(x[2]), x[0].min(x[1]).min(x[2]));
         (hi, lo, x[0] + x[1] + x[2] - hi - lo)
     };
     let (hi, lo, mid) = span(x);
-    let depth = density * ((hi - mid) + 0.5 * (mid - lo));
-    let x = x.map(|c| lo + (c - lo) * vibrance);
-    let (sn, cs) = turn.sin_cos();
+    let share = depth_share(length, density_depth);
+    let depth = share * density * ((hi - mid) + 0.5 * (mid - lo));
+    let x = x.map(|c| lo + (c - lo) * (1.0 + share * (vibrance - 1.0)));
     let (own, side) = ((1.0 + 2.0 * cs) / 3.0, (1.0 - cs) / 3.0);
     let lean = sn / 3f32.sqrt();
     let x: Rgb = std::array::from_fn(|c| {
         own * x[c] + (side - lean) * x[(c + 1) % 3] + (side + lean) * x[(c + 2) % 3] - depth
     });
+    if (saturation - 1.0).abs() < 1e-5 {
+        return x;
+    }
 
     let (hi, lo, _) = span(x);
-    let luma = key_axes(x)[0];
-    let top = hi.max(0.0);
-    let pure = ((hi - lo) / top.max(1e-6)).clamp(0.0, 1.0);
-    let bright = (luma / top.max(1e-6)).clamp(0.0, 1.0);
-    let k = if saturation > 1.0 {
-        1.0 + 1.5 * (saturation - 1.0) * (1.0 - pure)
-    } else {
-        saturation
-    };
-    let lost = pure * pure * (1.0 - k * k);
-    let gain = (lost * 0.027 / (bright - 0.743 + 0.751 * pure).max(0.05)).exp();
-    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
-    x.map(|c| (k * c + grey) * gain)
+    let mut more = (saturation - 1.0) * depth_share(length, saturation_depth);
+    if more > 0.0 {
+        // Pure colors have no room left.
+        more *= 1.5 * (1.0 - ((hi - lo) / hi.max(1e-6)).clamp(0.0, 1.0));
+    }
+    let k = 1.0 + more;
+    let seen = x.map(|c| c.max(0.0));
+    let (length, luma, across) = arrow(seen);
+    let angle = k * across.atan2(luma.max(1e-9));
+    let (grey, color) = (
+        length * angle.cos(),
+        length * angle.sin() / across.max(1e-9),
+    );
+    std::array::from_fn(|c| {
+        let held = hi + k * (x[c] - hi);
+        mix(held, grey + color * (seen[c] - luma), turned)
+    })
 }
 
 /// Half the width in lightness over which a pin's tonal ranges meet.

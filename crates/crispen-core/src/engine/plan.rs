@@ -2087,7 +2087,7 @@ impl<'a> Builder<'a> {
             flags |= flag::BOOST;
             // Taking color away works faster than adding it.
             let v = p.color_boost;
-            self.params[at + node::BOOST] = if v > 0.0 { 0.425 * v } else { 0.425 / 0.7 * v };
+            self.params[at + node::BOOST] = 0.402_044 * if v > 0.0 { v } else { v / 0.7 };
         }
         if p.hue != 0.0 || p.saturation != 1.0 {
             flags |= flag::SATURATION;
@@ -2322,6 +2322,11 @@ impl<'a> Builder<'a> {
             let hue = i as f32 / (SLICE_TABLE - 1) as f32 * 360.0;
             self.params.extend(slice_at(s, hue));
         }
+        let turned = 0.5 * (1.0 + s.saturation_balance.clamp(-1.0, 1.0));
+        self.put(
+            at + node::SLICE_MIX,
+            &[s.density_depth, s.saturation_depth, turned],
+        );
         flag::SLICE
     }
 
@@ -2499,16 +2504,18 @@ fn is_spatial(c: &Corrector) -> bool {
         || (c.qualifier.enabled && c.qualifier.finesse.is_spatial())
 }
 
-/// Turn (radians), saturation, density and vibrance of the slice at a hue in
-/// degrees. Two neighbouring vectors share every hue.
-fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 4] {
+/// Cosine and sine of the turn, saturation, density and vibrance of the slice at a
+/// hue in degrees. Two neighbouring vectors share every hue.
+fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 5] {
     let vectors = s.vectors();
     let n = vectors.len();
     let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-10.0, 10.0);
     let of = |v: &SliceVector| {
         let density = s.density + v.density;
+        let (sn, cs) = (s.hue + v.hue).to_radians().sin_cos();
         [
-            (s.hue + v.hue).to_radians(),
+            cs,
+            sn,
             (s.saturation + v.saturation - 1.0).max(0.0),
             // Dye saturates, so more of it deepens a color less and less.
             density.max(0.0) / (1.5 * density.max(0.0) + 0.3),

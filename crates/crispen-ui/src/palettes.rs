@@ -2414,30 +2414,39 @@ fn mixer(ui: &mut Ui, r: Rect, m: &mut RgbMixer) {
 fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
     let mut r = r;
     let row = r.take_top(26.0);
+    let left = |row: Rect| rect(row.x, row.y, row.w - 112.0, row.h);
+    let amount = number(0.0, 2.0, 1.0).speed(0.003);
     fields(
         ui,
-        rect(row.x, row.y, row.w * 0.6, row.h),
+        left(row),
         "slice",
         [
+            ("Saturation", "saturation", &mut c.saturation, amount),
+            ("Depth", "saturation_depth", &mut c.saturation_depth, SIGNED),
             (
-                "Saturation",
-                "saturation",
-                &mut c.saturation,
-                number(0.0, 2.0, 1.0).speed(0.003),
-            ),
-            ("Density", "density", &mut c.density, SIGNED),
-            (
-                "Hue",
-                "hue",
-                &mut c.hue,
-                number(-180.0, 180.0, 0.0).decimals(1).speed(0.1),
+                "Balance",
+                "saturation_balance",
+                &mut c.saturation_balance,
+                SIGNED,
             ),
         ],
     );
     if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
         *c = ColorSlice::default();
     }
-    r.take_top(8.0);
+    r.take_top(2.0);
+    let turn = number(-180.0, 180.0, 0.0).decimals(1).speed(0.1);
+    fields(
+        ui,
+        left(r.take_top(26.0)),
+        "slice",
+        [
+            ("Density", "density", &mut c.density, SIGNED),
+            ("Depth", "density_depth", &mut c.density_depth, SIGNED),
+            ("Hue", "hue", &mut c.hue, turn),
+        ],
+    );
+    r.take_top(6.0);
     let vectors = [
         ("Red", "red", &mut c.red),
         ("Skin", "skin", &mut c.skin),

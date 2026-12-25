@@ -480,7 +480,15 @@ params! {
         blue: SliceVector = SliceVector::default(),
         magenta: SliceVector = SliceVector::default(),
         saturation: f32 = 1.0,
+        /// -1 holds the brightest channel, 1 the length of luma and color
+        /// together; in between it mixes both.
+        saturation_balance: f32 = 0.0,
+        /// Above 0 dark colors change less, below 0 bright ones; a small amount
+        /// spares only the very darkest or brightest.
+        saturation_depth: f32 = 0.0,
         density: f32 = 0.0,
+        /// The same for the density.
+        density_depth: f32 = 0.0,
         /// Degrees that all colors turn.
         hue: f32 = 0.0,
     }
