@@ -30,10 +30,14 @@ fn finish(id: vec3<u32>, v: vec4<F>) {
     V[L.dst + i] = o;
 }
 
-// Part of the input; what lies outside counts as 0.
+// Part of the input; what lies outside counts as 0. Without a branch, which would
+// make the whole network take 1.2 times as long.
 fn input(p: vec2<i32>, group: u32) -> vec4<F> {
-    if any(p < vec2<i32>(0)) || any(p >= vec2<i32>(L.size)) { return vec4<F>(0.0); }
-    return V[L.src + (group * L.size.y + u32(p.y)) * L.size.x + u32(p.x)];
+    // Places left of or above the picture become very large numbers.
+    let q = vec2<u32>(p);
+    let inside = all(q < L.size);
+    let i = select(0u, L.src + (group * L.size.y + q.y) * L.size.x + q.x, inside);
+    return V[i] * select(F(0.0), F(1.0), inside);
 }
 
 // 3×3 weights.
@@ -53,33 +57,10 @@ fn same(@builtin(global_invocation_id) id: vec3<u32>) {
     finish(id, sum);
 }
 
-// The same for four groups of results at once, since reading takes the most time.
-@compute @workgroup_size(8, 8)
-fn same_by_four(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= L.size) { return; }
-    let next = L.groups_in * 9u;
-    var w = L.first_weight + id.z * 4u * next;
-    var a = vec4<F>(0.0);
-    var b = vec4<F>(0.0);
-    var c = vec4<F>(0.0);
-    var d = vec4<F>(0.0);
-    for (var g = 0u; g < L.groups_in; g++) {
-        for (var j = -1; j <= 1; j++) {
-            for (var i = -1; i <= 1; i++) {
-                let v = input(vec2<i32>(id.xy) + vec2<i32>(i, j), g);
-                a += W[w] * v;
-                b += W[w + next] * v;
-                c += W[w + 2u * next] * v;
-                d += W[w + 3u * next] * v;
-                w++;
-            }
-        }
-    }
-    let first = vec3<u32>(id.xy, id.z * 4u);
-    finish(first, a);
-    finish(first + vec3<u32>(0u, 0u, 1u), b);
-    finish(first + vec3<u32>(0u, 0u, 2u), c);
-    finish(first + vec3<u32>(0u, 0u, 3u), d);
+// `same_in_blocks`, which does the same for more results at once, is written by
+// `denoise.rs`.
+fn finish_inside(id: vec3<u32>, v: vec4<F>) {
+    if all(id.xy < L.size) { finish(id, v); }
 }
 
 // The same for the finished picture, whose smooth areas would show the steps of
