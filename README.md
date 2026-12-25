@@ -405,8 +405,8 @@ A 3D scene is drawn anew for every frame. At UHD, with four samples a pixel and
 graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects with
 1.6 million triangles together, and 12 ms for 5,400 objects.
 
-ProRes 422 is decoded and encoded on the graphics card. ProRes 4444, interlaced
-files and files with transparency go through FFmpeg, which is slower.
+ProRes 422 and 4444, with or without transparency, are decoded and encoded on the
+graphics card. Interlaced files go through FFmpeg, which is slower.
 
 ## Develop
 

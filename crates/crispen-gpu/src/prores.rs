@@ -65,7 +65,6 @@ impl ProRes {
                 "const STEPS = {}u;\nconst HEADER = {HEADER}u;\n",
                 STEPS.len()
             ),
-            "const SLICE_HEADER = 6u;\n",
             &format!("const WINDOW = {WINDOW}u;\n"),
             &format!("const ROUNDING = {ROUNDING:?};\n"),
             include_str!("../shaders/prores.wgsl"),
@@ -153,8 +152,8 @@ impl ProRes {
         }
     }
 
-    /// Decode a frame into planes of 16-bit samples with this many bits in use.
-    /// `None` when the frame is of a kind that is left to FFmpeg.
+    /// Decode a frame into planes of 16-bit samples with this many bits in use, and
+    /// tell whether one of alpha follows, which uses all 16. `None` when the frame is of a kind that is left to FFmpeg.
     pub fn decode(
         &self,
         device: &wgpu::Device,
@@ -162,8 +161,9 @@ impl ProRes {
         staging: &Staging,
         frame: &[u8],
         depth: u32,
-    ) -> Option<([u32; 2], wgpu::Buffer)> {
+    ) -> Option<([u32; 2], bool, wgpu::Buffer)> {
         let l = FrameLayout::parse(frame)?;
+        let kinds = if l.alpha > 0 { 4 } else { 3 };
         // Every row of every plane has to fill whole words.
         let words = if l.full_chroma { 2 } else { 4 };
         if !l.width.is_multiple_of(words) {
@@ -174,12 +174,13 @@ impl ProRes {
         let macroblocks = across * down;
         let blocks = macroblocks * (4 + 2 * chroma_blocks);
         let chroma_width = l.width * chroma_blocks / 4;
-        let samples = (l.width + 2 * chroma_width) * l.height;
+        let alpha_width = if l.alpha > 0 { l.width } else { 0 };
+        let samples = (l.width + 2 * chroma_width + alpha_width) * l.height;
         let (levels_size, planes_size) = (blocks as u64 * 128, samples as u64 * 2);
 
         let mut words: Vec<u32> = l.weights.iter().flatten().map(|w| *w as u32).collect();
         let parts = words.len() as u32;
-        for p in l.parts.iter().flatten() {
+        for p in l.parts.iter().flat_map(|p| &p[..kinds]) {
             words.extend([p.start, p.len, p.first, p.macroblocks]);
         }
         let scales = words.len() as u32;
@@ -193,7 +194,8 @@ impl ProRes {
         let size = (head + frame.len()).next_multiple_of(1 << 20) as u64;
         let limits = device.limits();
         let limit = limits.max_storage_buffer_binding_size as u64;
-        let groups = [l.parts.len() as u32 * 3, blocks].map(|n| n.div_ceil(GROUP));
+        let part_count = (l.parts.len() * kinds) as u32;
+        let groups = [part_count, blocks].map(|n| n.div_ceil(GROUP));
         if [levels_size, planes_size, size].iter().any(|s| *s > limit)
             || groups[1] > limits.max_compute_workgroups_per_dimension
         {
@@ -211,8 +213,8 @@ impl ProRes {
             label: Some("prores"),
             contents: bytemuck::bytes_of(&Uniform {
                 size: [l.width, l.height, across, down],
-                kind: [chroma_blocks, depth, l.parts.len() as u32 * 3, blocks],
-                at: [parts, scales, code, 0],
+                kind: [chroma_blocks, depth, part_count, blocks],
+                at: [parts, scales, code, l.alpha],
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -240,7 +242,7 @@ impl ProRes {
         queue.submit([encoder.finish()]);
         staging.reuse(data);
         staging.reuse(levels);
-        Some(([l.width, l.height], planes))
+        Some(([l.width, l.height], l.alpha > 0, planes))
     }
 
     /// Where to store the step size a frame got, so later ones start there.
@@ -248,7 +250,8 @@ impl ProRes {
         self.step.clone()
     }
 
-    /// Encode 4:2:2 planes of 16-bit samples with `depth` bits in use. The first
+    /// Encode planes of 16-bit samples with `depth` bits in use: 4:4:4 and alpha of 16
+    /// bits if they are `clear`, and else 4:2:2. The first
     /// words of the result hold the step size and length instead of the header.
     /// `None` when the picture is too large for the card.
     pub fn encode(
@@ -259,35 +262,42 @@ impl ProRes {
         planes: &wgpu::Buffer,
         [width, height]: [u32; 2],
         depth: u32,
+        clear: bool,
     ) -> Option<wgpu::Buffer> {
         let macroblocks = [width, height].map(|v| v.div_ceil(16));
-        let blocks = macroblocks[0] * macroblocks[1] * 8;
-        let parts = prores::slice_count(macroblocks) * 3;
-        let budget = prores::budget(macroblocks);
+        let (chroma_blocks, kinds, alpha) = if clear { (4, 4, 16) } else { (2, 3, 0) };
+        let blocks = macroblocks[0] * macroblocks[1] * (4 + 2 * chroma_blocks);
+        let slices = prores::slice_count(macroblocks);
+        let parts = slices * kinds;
+        let budget = prores::budget(macroblocks, clear);
+        let most = match clear {
+            true => budget as u64 + prores::most_alpha(macroblocks) as u64,
+            false => budget as u64,
+        };
         let steps = STEPS.len() as u32;
         let words = [
-            blocks * 32,
-            parts * steps,
-            (1 + macroblocks[1]) * steps + macroblocks[1],
-            budget.div_ceil(4),
+            blocks as u64 * 32,
+            (parts * steps) as u64,
+            ((1 + macroblocks[1]) * steps + macroblocks[1]) as u64,
+            most.div_ceil(4),
         ];
         let limits = device.limits();
         if words
             .iter()
-            .any(|w| *w as u64 * 4 > limits.max_storage_buffer_binding_size as u64)
+            .any(|w| *w * 4 > limits.max_storage_buffer_binding_size as u64)
             || blocks.div_ceil(GROUP) > limits.max_compute_workgroups_per_dimension
         {
             return None;
         }
         let last = self.step.load(Ordering::Relaxed);
         let first = last.saturating_sub(1).min(steps - WINDOW);
-        let [coefs, sizes, sums, code] = words.map(|words| staging.work(words as u64 * 4));
+        let [coefs, sizes, sums, code] = words.map(|words| staging.work(words * 4));
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("prores"),
             contents: bytemuck::bytes_of(&Uniform {
                 size: [width, height, macroblocks[0], macroblocks[1]],
-                kind: [2, depth, parts, blocks],
-                at: [budget, first, 0, 0],
+                kind: [chroma_blocks, depth, parts, blocks],
+                at: [budget, first, 0, alpha],
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

@@ -1111,12 +1111,13 @@ fn quantize(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Planes for a video encoder, as `YuvFormat::encode` makes them. One invocation
 // writes a word: four samples of 8 bits or two of 16.
-// u0: depth, chroma halved in x and y; u1: chroma on luma in x and y.
+// u0: depth, chroma halved in x and y; u1: chroma on luma in x and y, alpha.
 // f0: weights of red and blue, y_gain, black; f1: c_gain, grey, r_cr, b_cb.
 fn code_rgb(x: i32, y: i32) -> vec3<f32> {
     let v = clamp(load(t0, vec2<i32>(x, y)).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     return floor(v * 65535.0 + 0.5) / 65535.0;
 }
+fn alpha_code(x: u32, y: u32) -> f32 { return textureLoad(t0, vec2<u32>(x, y), 0).a; }
 fn luma_of(c: vec3<f32>) -> f32 {
     return A.f0.x * c.r + (1.0 - A.f0.x - A.f0.y) * c.g + A.f0.y * c.b;
 }
@@ -1184,6 +1185,12 @@ fn to_yuv(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     quantized[id.y * row + id.x] = y_word;
+    if A.u1.z == 1u {
+        // Alpha follows in 16 bits.
+        let a = vec2<f32>(alpha_code(id.x * 2u, id.y), alpha_code(id.x * 2u + 1u, id.y));
+        let v = vec2<u32>(clamp(a, vec2<f32>(0.0), vec2<f32>(1.0)) * 65535.0 + 0.5);
+        quantized[A.size.y * row + 2u * chroma.x * chroma.y + id.y * row + id.x] = v.x | (v.y << 16u);
+    }
     if in_chroma && !paired {
         let at = A.size.y * row + id.y * chroma.x + id.x;
         quantized[at] = c_word.x;
@@ -1239,5 +1246,11 @@ fn from_yuv(@builtin(global_invocation_id) id: vec3<u32>) {
     let y = (plane_sample(id.y * A.size.x + id.x) - A.f0.x) * A.f0.y;
     c = (c - A.f0.w) * A.f0.z;
     let rgb = vec3<f32>(y + A.f1.x * c.y, y + A.f1.y * c.x + A.f1.z * c.y, y + A.f1.w * c.x);
-    textureStore(dst, id.xy, vec4<f32>(rgb, 1.0));
+    var alpha = 1.0;
+    if (A.u0.w & 16u) != 0u {
+        // In 16 bits behind the other planes.
+        let first = A.size.x * A.size.y + 2u * A.u0.x * A.u0.y;
+        alpha = plane_sample(first + id.y * A.size.x + id.x) / 65535.0;
+    }
+    textureStore(dst, id.xy, vec4<f32>(rgb, alpha));
 }

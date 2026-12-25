@@ -764,7 +764,7 @@ impl Engine {
         }
     }
 
-    /// A frame as ProRes 422 HQ. `None` where FFmpeg has to encode it.
+    /// A frame as ProRes, whose kind `layout` tells. `None` where FFmpeg has to encode it.
     #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
     pub(crate) fn start_prores(
         &self,

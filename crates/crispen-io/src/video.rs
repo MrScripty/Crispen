@@ -61,6 +61,8 @@ pub(crate) struct Probe {
     /// How other planes are laid out once FFmpeg has unpacked them, turned them and
     /// put alpha behind them. `None` for RGB.
     unpacked: Option<YuvFormat>,
+    /// What the planes of the colors in a ProRes frame mean.
+    prores: Option<YuvFormat>,
 }
 
 pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
@@ -152,13 +154,15 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         _ => "bt709",
     };
     // FFmpeg turns rotated video itself, which changes the planes.
-    let layout = YuvFormat::parse(
-        format,
+    let planes = YuvFormat::parse(
+        &format.replacen("yuva", "yuv", 1),
         text("color_range"),
         text("chroma_location"),
         weights(matrix),
     )
     .filter(|_| !turned);
+    let layout = planes.filter(|_| !format.starts_with("yuva"));
+    let prores = planes.filter(|_| text("codec_name") == "prores");
     const YUV: [&str; 11] = [
         "yuv", "nv", "p0", "p2", "p4", "uyvy", "yuyv", "y2", "ayuv", "vuy", "xv",
     ];
@@ -174,6 +178,7 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     Ok(Probe {
         layout,
         unpacked,
+        prores,
         width,
         height,
         frames,
@@ -342,9 +347,9 @@ const SKIP: u32 = 24;
 
 impl VideoReader {
     pub fn new(path: &Path, probe: Probe) -> Self {
-        let coded = (probe.codec == "prores" && probe.layout.is_some())
-            .then(|| Frames::open(path))
-            .flatten()
+        let coded = probe
+            .prores
+            .and_then(|_| Frames::open(path))
             .filter(|f| f.len() == probe.frames as usize);
         Self {
             path: path.to_owned(),
@@ -356,7 +361,7 @@ impl VideoReader {
 
     /// A ProRes frame as it is in the file, and what its colors mean.
     pub fn coded(&mut self, frame: u32) -> Option<(YuvFormat, Vec<u8>)> {
-        Some((self.probe.layout?, self.coded.as_mut()?.read(frame)?))
+        Some((self.probe.prores?, self.coded.as_mut()?.read(frame)?))
     }
 
     fn start(&self, frame: u32) -> Result<Stream, IoError> {
@@ -474,6 +479,12 @@ impl VideoFormat {
     /// `space`. `None` when the format also keeps alpha.
     pub fn layout(self, space: ColorSpace) -> Option<YuvFormat> {
         (!self.has_alpha()).then(|| self.coding(space))
+    }
+
+    /// How [`VideoWriter::write_coded`] takes frames: as ProRes made of planes like
+    /// these. `None` for other codecs.
+    pub fn prores(self, space: ColorSpace) -> Option<YuvFormat> {
+        matches!(self, Self::ProRes422Hq | Self::ProRes4444).then(|| self.coding(space))
     }
 
     fn has_alpha(self) -> bool {
@@ -609,7 +620,7 @@ pub struct VideoOptions<'a> {
     pub audio: Option<Audio<'a>>,
     /// Written into H.265 and ProRes 422 HQ files.
     pub mastering: Option<Mastering>,
-    /// Frames come as finished ProRes, for [`VideoWriter::write_coded`].
+    /// Frames come as finished ProRes of this format, for [`VideoWriter::write_coded`].
     pub coded: bool,
 }
 
@@ -822,7 +833,7 @@ impl VideoWriter {
                 Split::start(sessions, group, message, stdin)
             })
         };
-        let stream = o.coded.then(|| Fragments::new(o.fps));
+        let stream = o.coded.then(|| Fragments::new(o.fps, o.format.has_alpha()));
         let mut writer = Self {
             process,
             input,
@@ -844,7 +855,7 @@ impl VideoWriter {
         Ok(writer)
     }
 
-    /// Write a finished ProRes 422 HQ frame.
+    /// Write a finished ProRes frame.
     pub fn write_coded(&mut self, frame: &[u8]) -> Result<(), IoError> {
         let Some(s) = &mut self.stream else {
             return Err(encode_error(&self.path, "the frame is already encoded"));

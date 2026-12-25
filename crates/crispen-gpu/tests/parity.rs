@@ -886,7 +886,7 @@ fn prores_frames_fit_their_size_and_keep_the_picture() {
         assert!(first == [encode(&clean), encode(&grainy)], "{w}x{h}");
         for (source, code, apart) in [(&clean, &first[0], 0.8), (&grainy, &first[1], 25.0)] {
             assert_eq!(code[..4], (code.len() as u32).to_be_bytes());
-            let most = crispen_core::prores::budget([w, h].map(|v| v.div_ceil(16)));
+            let most = crispen_core::prores::budget([w, h].map(|v| v.div_ceil(16)), false);
             assert!(
                 code.len() <= most as usize,
                 "{w}x{h}: {} of {most}",
@@ -912,6 +912,57 @@ fn prores_frames_fit_their_size_and_keep_the_picture() {
             .upload_prores(&first[1][..first[1].len() / 2], &f)
             .unwrap();
         assert!(gpu.upload_prores(&first[1], &f).unwrap().is_some());
+    }
+}
+
+#[test]
+fn transparent_prores_frames_keep_alpha_exactly() {
+    use crispen_core::yuv::YuvFormat;
+    let Some(mut gpu) = renderer() else { return };
+    let f = YuvFormat::parse("yuv444p10le", "tv", "left", [0.2126, 0.0722]).unwrap();
+    let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 16) as u16;
+    for (w, h) in [(1000, 562), (62, 34), (16, 16)] {
+        // Opaque, clear, a shape with a soft edge, small steps, and noise, which takes
+        // the most space.
+        for kind in 0..5 {
+            let alpha = |i: u32| match kind {
+                0 => u16::MAX,
+                1 => 0,
+                2 => {
+                    let (x, y) = ((i % w) as f32 - w as f32 / 2.0, (i / w) as f32);
+                    (((x.hypot(y) - 20.0) / 9.0).clamp(0.0, 1.0) * 65535.0) as u16
+                }
+                3 => (i / 3 * 31) as u16,
+                _ => noise(i),
+            };
+            let pixel = |i: u32| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let [r, g, b] = [0.1 + 0.6 * x, 0.7 * y, 0.5 - 0.3 * x * y];
+                let [r, g, b] = [r, g, b].map(|v| (v * 65535.0) as u16);
+                [r, g, b, alpha(i)]
+            };
+            let px: Vec<[u16; 4]> = (0..w * h).map(pixel).collect();
+            let source = gpu.upload(w, h, Pixels::U16(&px)).unwrap();
+            let code = gpu.encode_prores(&source, &f, [1, 1, 1]).unwrap().unwrap();
+            assert_eq!(code[..4], (code.len() as u32).to_be_bytes());
+            let back = gpu.upload_prores(&code, &f).unwrap().unwrap();
+            let frame = gpu.render(&plan_of_nothing(w, h), &back).unwrap();
+            let got = gpu.read_rgba16(&frame).unwrap();
+            for (i, (got, want)) in got.as_chunks::<4>().0.iter().zip(&px).enumerate() {
+                assert_eq!(got[3], want[3], "{w}x{h}, alpha {kind}, pixel {i}");
+                let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap();
+                assert!(
+                    off < 700,
+                    "{w}x{h}, alpha {kind}, pixel {i}: {got:?} {want:?}"
+                );
+            }
+            // Damage may spoil the picture, but nothing else.
+            let mut damaged = code.clone();
+            for i in (200..damaged.len()).step_by(7) {
+                damaged[i] ^= noise(i as u32) as u8;
+            }
+            let _ = gpu.upload_prores(&damaged, &f).unwrap();
+        }
     }
 }
 
