@@ -143,11 +143,11 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
-The slow part of selecting objects, and all of finding depth, run on the graphics
-card if there is one, and the rest on the CPU. On a laptop with an RTX 5090 and 24
-cores, both busy with other work, the first click on a frame took one to two seconds
-and further clicks a tenth to half a second. Following took about 0.4 seconds a
-frame, depth a quarter to a third, and a face a tenth. Without a graphics card the first click takes
+Selecting objects and finding depth run on the graphics card if there is one, and
+faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
+click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
+same one a few hundredths. Following took a tenth of a second a frame, depth half of
+that, and a face a tenth. Without a graphics card the first click takes
 five seconds or more, so does each frame while following, and depth takes one to one
 and a half and is less fine.
 

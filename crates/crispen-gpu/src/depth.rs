@@ -121,16 +121,20 @@ fn block(l: &mut Layers, name: &str) -> Option<()> {
     l.norm(&part("norm1"), CHANNELS, [ROW; 2], [NOW, NEXT])?;
     let three = [CHANNELS, CHANNELS * 3];
     l.linear(&part("attn.qkv.bias"), None, ROW, three, [NEXT, WORK])?;
-    l.attention(Step {
+    let s = Step {
         size: ROW,
         from: ROW,
         heads: CHANNELS / HEAD,
-        keys: TOKENS,
+        queries: ROW[0],
+        keys: ROW[1],
+        count: TOKENS,
+        scores: WORK + ROW[0] * CHANNELS * 3 / 4,
+        together: CHANNELS / HEAD,
         src: WORK,
         dst: NEXT,
-        scores: MORE,
         ..Step::default()
-    });
+    };
+    l.attention(s);
     let scale = part("ls1.gamma");
     let bias = part("attn.proj.bias");
     l.linear(&bias, Some(&scale), ROW, [CHANNELS; 2], [NEXT, NOW])?;

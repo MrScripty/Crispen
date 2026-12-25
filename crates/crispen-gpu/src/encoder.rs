@@ -20,6 +20,8 @@ const SQUARES: [u32; 4] = [8, 4, 14, 7];
 const EVERYWHERE: [u32; 3] = [7, 10, 13];
 /// Channels of each head.
 const HEAD: u32 = 96;
+/// Groups of four channels in all results.
+pub(crate) const VIEW_GROUPS: u32 = TOTAL - RESULT;
 /// Channels and sides of the three results, finest first.
 const RESULTS: [(usize, usize); 3] = [(32, 256), (64, 128), (256, 64)];
 
@@ -27,9 +29,9 @@ const RESULTS: [(usize, usize); 3] = [(32, 256), (64, 128), (256, 64)];
 const TOKENS: u32 = 0;
 const NEXT: u32 = 256 * 256 * 24;
 const WORK: u32 = NEXT + 256 * 256 * 24;
-/// Scores of a head over the whole grid, behind its queries, keys and values.
-const SCORES: u32 = WORK + 64 * 64 * 288;
-const RESULT: u32 = WORK + 256 * 256 * 144;
+/// Behind the most queries, keys and values, and their scores: in 32² squares, two heads
+/// score 4×4 queries by 8×8 keys.
+const RESULT: u32 = WORK + 256 * 256 * 144 + 32 * 32 * 2 * 4 * 64;
 /// Where each result starts.
 const STARTS: [u32; 3] = [
     RESULT,
@@ -63,22 +65,13 @@ impl ObjectEncoder {
     }
 
     /// Study a picture of [`PICTURE_SIDE`]² pixels, scaled as the network expects.
-    /// The three results follow each other, each channel by channel.
+    /// The three results follow each other, each place by place with all its channels.
     pub fn run(&self, picture: &[[f32; 4]]) -> Result<Vec<f32>, GpuError> {
         if picture.len() != PICTURE_SIDE * PICTURE_SIDE {
             return Err(GpuError::BadPixels);
         }
-        let tokens = self.0.run(&[(WORK, picture)], RESULT..TOTAL)?;
-        let mut rest = tokens.as_flattened();
-        let mut out = Vec::with_capacity(rest.len());
-        for (channels, side) in RESULTS {
-            let (part, after) = rest.split_at(channels * side * side);
-            for c in 0..channels {
-                out.extend(part.iter().skip(c).step_by(channels));
-            }
-            rest = after;
-        }
-        Ok(out)
+        let out = self.0.run(&[(WORK, picture)], RESULT..TOTAL)?;
+        Ok(out.into_flattened())
     }
 }
 
@@ -167,23 +160,26 @@ fn block(
     let bias = format!("{name}.attn.qkv.bias");
     let three = [channels, new_channels * 3];
     l.linear(&bias, None, [filled; 2], three, [normed, WORK])?;
-    let mut s = Step {
+    let whole = square.is_none();
+    let square = square.unwrap_or(side);
+    let heads = new_channels / HEAD;
+    let s = Step {
         size: [new_side; 2],
         from: [filled; 2],
-        heads: new_channels / HEAD,
+        special: shrinks as u32,
+        heads,
+        queries: square,
+        keys: square,
+        count: square * square,
+        // Behind the queries, keys and values. Those of the whole grid take most of the
+        // room up to the results.
+        scores: WORK + filled * filled * new_channels * 3 / 4,
+        together: if whole { 1 } else { heads },
         src: WORK,
         dst: NEXT,
         ..Step::default()
     };
-    if let Some(square) = square {
-        s.special = shrinks as u32;
-        s.keys = square;
-        s.queries = if shrinks { square / 2 } else { square };
-        l.steps.push((Kind::Attend, s));
-    } else {
-        (s.scores, s.keys) = (SCORES, side * side);
-        l.attention(s);
-    }
+    l.attention(s);
     let size = [new_side; 2];
     let bias = format!("{name}.attn.proj.bias");
     l.linear(&bias, None, size, [new_channels; 2], [NEXT, TOKENS])?;
@@ -269,8 +265,8 @@ mod tests {
             let out = e.run(&picture).unwrap();
             for (part, [channel, y, x], want) in REFERENCE {
                 let start: usize = RESULTS[..part].iter().map(|(c, s)| c * s * s).sum();
-                let side = RESULTS[part].1;
-                let got = out[start + (channel * side + y) * side + x];
+                let (channels, side) = RESULTS[part];
+                let got = out[start + (y * side + x) * channels + channel];
                 assert!(
                     (got - want).abs() < 0.015,
                     "{part} {channel} {y} {x}: {got} {want}"

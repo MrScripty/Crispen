@@ -69,7 +69,7 @@ fn a_disc_is_outlined_and_followed() {
     };
     let first = select(&[click], &mut |p| model.outlines(&a, p)).unwrap();
     check(&first, 0.4);
-    let next = follow(&first, &mut |p| model.outlines(&b, p)).unwrap();
+    let next = follow(&first, &|p| model.outlines(&b, p)).unwrap();
     check(&next.expect("the disc is still there"), 0.43);
 }
 

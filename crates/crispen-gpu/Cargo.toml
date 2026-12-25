@@ -20,5 +20,8 @@ wgpu.workspace = true
 [[example]]
 name = "bench"
 
+[dev-dependencies]
+crispen-segment.workspace = true
+
 [lints]
 workspace = true

@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
+use rayon::prelude::*;
 use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
@@ -32,7 +33,11 @@ pub(crate) struct Step {
     pub heads: u32,
     pub queries: u32,
     pub keys: u32,
+    pub count: u32,
     pub scores: u32,
+    pub head: u32,
+    pub together: u32,
+    pub unused: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -41,39 +46,64 @@ pub(crate) enum Kind {
     Norm,
     Linear,
     Pool,
-    Attend,
     Score,
-    Weigh,
     Gather,
     Join,
     Conv,
     Enlarge,
     Stretch,
+    Sum,
+    FewKeys,
+    ManyKeys,
+    Compare,
 }
 
-const ENTRIES: [&str; 12] = [
-    "patches", "norm", "linear", "pool", "attend", "score", "weigh", "gather", "join", "conv",
-    "enlarge", "stretch",
+const ENTRIES: [&str; 14] = [
+    "patches",
+    "norm",
+    "linear",
+    "pool",
+    "score",
+    "gather",
+    "join",
+    "conv",
+    "enlarge",
+    "stretch",
+    "sum",
+    "few_keys",
+    "many_keys",
+    "compare",
 ];
 
 /// Workgroups along the three axes.
 fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
     let [w, h] = s.size.map(|n| n.div_ceil(8));
-    let four = s.from[0] * s.from[1] / 4;
     match kind {
-        Kind::Patches | Kind::Pool | Kind::Join | Kind::Conv | Kind::Enlarge | Kind::Stretch => {
-            [w, h, s.groups_out]
-        }
-        Kind::Norm => [w, h, 1],
+        Kind::Patches
+        | Kind::Pool
+        | Kind::Sum
+        | Kind::Join
+        | Kind::Conv
+        | Kind::Enlarge
+        | Kind::Stretch => [w, h, s.groups_out],
+        Kind::Norm | Kind::Compare => [w, h, 1],
+        Kind::ManyKeys => [s.size[0] * s.size[1], s.heads, 1],
+        Kind::FewKeys => [(s.size[0] * s.size[1]).div_ceil(8), s.heads.div_ceil(8), 1],
         Kind::Linear => [
             (s.size[0] * s.size[1]).div_ceil(32),
             s.groups_out.div_ceil(8),
             1,
         ],
-        Kind::Attend => [w, h, s.heads],
-        Kind::Score => [four.div_ceil(8), four.div_ceil(8), 1],
-        Kind::Weigh => [(four * 4).div_ceil(64), 1, 1],
-        Kind::Gather => [four.div_ceil(8), (head / 4).div_ceil(8), 1],
+        Kind::Score | Kind::Gather => {
+            let shrink = 1 + s.special;
+            let fours = (s.queries / shrink * (s.keys / shrink)).div_ceil(4);
+            let rectangles = s.from[0] / s.queries * (s.from[1] / s.keys);
+            let queries = (rectangles * fours).div_ceil(8);
+            match kind {
+                Kind::Score => [s.count.div_ceil(32), queries, s.together],
+                _ => [queries, (head / 8).div_ceil(8), s.together],
+            }
+        }
     }
 }
 
@@ -218,10 +248,13 @@ impl Machine {
         result: Range<u32>,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
         let Context { device, queue, .. } = &self.ctx;
-        let _alone = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        for (at, values) in inputs {
+        let packed = inputs.iter().map(|(at, values)| {
             let start = u64::from(*at) * self.numbers.group();
-            let bytes = self.numbers.pack(values.as_flattened());
+            (start, self.numbers.pack(values.as_flattened()))
+        });
+        let packed: Vec<_> = packed.collect();
+        let alone = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        for (start, bytes) in packed {
             queue.write_buffer(&self.values, start, &bytes);
         }
         for (n, steps) in self.steps.chunks(STEPS_AT_ONCE).enumerate() {
@@ -237,8 +270,11 @@ impl Machine {
             drop(pass);
             queue.submit([encoder.finish()]);
         }
-        self.numbers
-            .read(&self.ctx, &self.values, result.start as usize, result.len())
+        let (first, count) = (result.start as usize, result.len());
+        let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
+        // The next picture can start while this one is fetched.
+        drop(alone);
+        copied.read(&self.ctx)
     }
 }
 
@@ -278,17 +314,53 @@ impl<'a> Layers<'a> {
         all.then_some((self.weights, self.steps))
     }
 
+    /// Weights without a name have a number instead. Use them in this order, where the
+    /// file has another.
+    pub fn in_order_of_numbers(&mut self) {
+        let nameless = self.named.iter().filter_map(|(name, data)| {
+            let number = name.strip_prefix("onnx::MatMul_")?;
+            Some((number.parse::<u32>().ok()?, *data))
+        });
+        let mut nameless: Vec<_> = nameless.collect();
+        nameless.sort_unstable_by_key(|n| n.0);
+        let nameless: Vec<_> = nameless.into_iter().map(|n| n.1).collect();
+        self.nameless = nameless.into_iter();
+    }
+
+    /// Pass over weights without a name that are not needed.
+    pub fn leave_out(&mut self, count: usize) -> Option<()> {
+        self.nameless
+            .by_ref()
+            .take(count)
+            .count()
+            .eq(&count)
+            .then_some(())
+    }
+
+    /// Add up two places for values and one for weights, any of which but the first may
+    /// be [`NOTHING`].
+    pub fn sum(&mut self, size: [u32; 2], channels: u32, [src, plus, offsets]: [u32; 3], dst: u32) {
+        let s = Step {
+            size,
+            groups_out: channels / 4,
+            src,
+            plus,
+            offsets,
+            dst,
+            ..Step::default()
+        };
+        self.steps.push((Kind::Sum, s));
+    }
+
     pub fn last(&mut self) -> &mut Step {
         &mut self.steps.last_mut().expect("just added").1
     }
 
-    /// Tokens look at the whole grid, one head after the other.
-    pub fn attention(&mut self, mut s: Step) {
-        for head in 0..s.heads {
-            s.special = head;
-            for kind in [Kind::Score, Kind::Weigh, Kind::Gather] {
-                self.steps.push((kind, s));
-            }
+    /// Tokens look at others in the same rectangle, `s.together` heads at once.
+    pub fn attention(&mut self, s: Step) {
+        for head in (0..s.heads).step_by(s.together as usize) {
+            self.steps.push((Kind::Score, Step { head, ..s }));
+            self.steps.push((Kind::Gather, Step { head, ..s }));
         }
     }
 
@@ -473,21 +545,21 @@ impl<'a> Layers<'a> {
         to: usize,
         from: usize,
         taps: usize,
-        weight: impl Fn(usize, usize, usize) -> f32,
+        weight: impl Fn(usize, usize, usize) -> f32 + Sync,
     ) -> u32 {
         let at = self.weights.len() / 16;
-        for o in (0..to).step_by(4) {
-            for i in (0..from).step_by(4) {
-                for tap in 0..taps {
-                    for k in 0..16 {
-                        let (o, i) = (o + k % 4, i + k / 4);
-                        let used = i < from && o < to;
-                        self.weights
-                            .push(if used { weight(o, i, tap) } else { 0.0 });
-                    }
+        let row = from.div_ceil(4) * taps * 16;
+        self.weights.resize(at * 16 + to.div_ceil(4) * row, 0.0);
+        let rows = self.weights[at * 16..].par_chunks_mut(row);
+        rows.enumerate().for_each(|(group, row)| {
+            for (n, w) in row.iter_mut().enumerate() {
+                let (block, k) = (n / 16, n % 16);
+                let (o, i) = (group * 4 + k % 4, block / taps * 4 + k / 4);
+                if i < from && o < to {
+                    *w = weight(o, i, block % taps);
                 }
             }
-        }
+        });
         at as u32
     }
 }

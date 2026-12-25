@@ -22,7 +22,7 @@ impl Segment for ByColor {
     fn view(
         &self,
         _: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> std::result::Result<View, SegmentError> {
         let step = SIDE / GRID;
         let cell = |i: usize| pixel(i % GRID * step + step / 2, i / GRID * step + step / 2);
@@ -236,7 +236,7 @@ impl SeeDepth for ByRed {
     fn depth(
         &self,
         _: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> std::result::Result<Vec<f32>, SegmentError> {
         let at = |i: usize| (i as f32 + 0.5) * 100.0 / DEPTH_GRID as f32;
         let near = |i: usize| {

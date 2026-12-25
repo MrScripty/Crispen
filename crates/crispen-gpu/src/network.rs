@@ -2,6 +2,7 @@
 //! from ONNX files, and numbers in half precision.
 
 use half::f16;
+use half::slice::HalfFloatSliceExt as _;
 use rayon::prelude::*;
 
 use crate::context::{Context, GpuError};
@@ -13,6 +14,9 @@ pub(crate) enum Numbers {
     Half,
     Single,
 }
+
+/// Numbers that are converted together.
+const PART: usize = 4096;
 
 impl Numbers {
     pub fn of(device: &wgpu::Device) -> Self {
@@ -42,22 +46,41 @@ impl Numbers {
 
     pub fn pack(self, values: &[f32]) -> Vec<u8> {
         match self {
-            Self::Half => values
-                .par_iter()
-                .flat_map_iter(|v| f16::from_f32(*v).to_le_bytes())
-                .collect(),
+            Self::Half => {
+                let mut bytes = vec![0; values.len() * 2];
+                let parts = bytes.par_chunks_mut(PART * 2).zip(values.par_chunks(PART));
+                parts.for_each(|(to, from)| {
+                    // Whole parts at once, which processors have instructions for.
+                    let mut half = [f16::ZERO; PART];
+                    let half = &mut half[..from.len()];
+                    half.convert_from_f32_slice(from);
+                    for (to, h) in to.as_chunks_mut().0.iter_mut().zip(half) {
+                        *to = h.to_le_bytes();
+                    }
+                });
+                bytes
+            }
             Self::Single => bytemuck::cast_slice(values).to_vec(),
         }
     }
 
     pub fn unpack(self, bytes: &[u8]) -> Vec<[f32; 4]> {
         match self {
-            Self::Half => bytes
-                .par_chunks_exact(8)
-                .map(|p| {
-                    std::array::from_fn(|i| f16::from_le_bytes([p[i * 2], p[i * 2 + 1]]).to_f32())
-                })
-                .collect(),
+            Self::Half => {
+                let mut values = vec![[0.0; 4]; bytes.len() / 8];
+                let parts = values.par_chunks_mut(PART / 4);
+                parts
+                    .zip(bytes.par_chunks(PART * 2))
+                    .for_each(|(to, from)| {
+                        let mut half = [f16::ZERO; PART];
+                        for (h, b) in half.iter_mut().zip(from.as_chunks().0) {
+                            *h = f16::from_le_bytes(*b);
+                        }
+                        let to = to.as_flattened_mut();
+                        half[..to.len()].convert_to_f32_slice(to);
+                    });
+                values
+            }
             Self::Single => bytemuck::pod_collect_to_vec(bytes),
         }
     }
@@ -70,6 +93,11 @@ impl Numbers {
         first: usize,
         count: usize,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
+        self.copy(ctx, from, first, count).read(ctx)
+    }
+
+    /// Have groups of channels copied. The buffer may change right after.
+    pub fn copy(self, ctx: &Context, from: &wgpu::Buffer, first: usize, count: usize) -> Copied {
         let Context { device, queue, .. } = ctx;
         let bytes = count as u64 * self.group();
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -80,18 +108,41 @@ impl Numbers {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(from, first as u64 * self.group(), &staging, 0, bytes);
-        queue.submit([encoder.finish()]);
+        let submission = queue.submit([encoder.finish()]);
+        Copied {
+            numbers: self,
+            staging,
+            submission,
+        }
+    }
+}
+
+/// Groups of channels on their way from the GPU.
+pub(crate) struct Copied {
+    numbers: Numbers,
+    staging: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+}
+
+impl Copied {
+    pub fn read(self, ctx: &Context) -> Result<Vec<[f32; 4]>, GpuError> {
+        let Self {
+            numbers, staging, ..
+        } = self;
         let (send, receive) = std::sync::mpsc::channel();
         staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = send.send(r);
         });
         let failed = |e: &dyn std::fmt::Display| GpuError::Readback(e.to_string());
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| failed(&e))?;
+        // Not for work that others submitted since.
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(self.submission),
+            timeout: None,
+        };
+        ctx.device.poll(wait).map_err(|e| failed(&e))?;
         let mapped = receive.recv().map_err(|e| failed(&e))?;
         mapped.map_err(|e| failed(&e))?;
-        Ok(self.unpack(&staging.slice(..).get_mapped_range()))
+        Ok(numbers.unpack(&staging.slice(..).get_mapped_range()))
     }
 }
 
