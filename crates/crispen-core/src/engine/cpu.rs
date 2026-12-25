@@ -291,21 +291,8 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 point::run_finish(q, b, rgb(at(0)), rgb(at(1)), site, matte, external)
             }
             Op::Parallel => {
-                let (acc, new) = (at(0), at(1));
-                // The small floor averages the inputs where every key is zero.
-                let k = new[3] + 1e-4;
-                let base = if p.u[0] != 0 { [0.0; 4] } else { acc };
-                let sum = [
-                    base[0] + new[0] * k,
-                    base[1] + new[1] * k,
-                    base[2] + new[2] * k,
-                    base[3] + k,
-                ];
-                if p.u[1] != 0 {
-                    with_alpha(rgb(sum).map(|c| c / sum[3]), 1.0)
-                } else {
-                    sum
-                }
+                let (sum, new, before) = (at(0), at(1), at(2));
+                with_alpha(std::array::from_fn(|c| sum[c] + new[c] - before[c]), 1.0)
             }
             Op::Layer => {
                 let (base, top) = (rgb(at(0)), at(1));

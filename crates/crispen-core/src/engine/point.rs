@@ -15,6 +15,8 @@ use crate::math::{Rgb, apply, dot, mix, mix3, ramp};
 
 /// Luma weights for operations on the encoded signal.
 pub const LUMA: Rgb = [0.2126, 0.7152, 0.0722];
+/// The weights of older video, which some of DaVinci Resolve's tools go by.
+const LUMA_601: Rgb = [0.299, 0.587, 0.114];
 
 const LMS_TO_LAB: [f32; 9] = [
     0.210_454_26,
@@ -1066,7 +1068,8 @@ fn finish(q: Params, b: usize, graded: Rgb, s: Site) -> Rgb {
 }
 
 /// A node without spatial tools: timeline signal in, signal and key out.
-/// `top` blended over `base`; `mode` indexes `BlendMode::ALL`.
+/// `top` blended over `base`; `mode` indexes `BlendMode::ALL`. The formulas are
+/// DaVinci Resolve's, also for values outside 0 to 1.
 pub fn blend(mode: u32, base: Rgb, top: Rgb) -> Rgb {
     let each = |f: fn(f32, f32) -> f32| std::array::from_fn(|c| f(base[c], top[c]));
     let hard = |b: f32, t: f32| {
@@ -1076,23 +1079,104 @@ pub fn blend(mode: u32, base: Rgb, top: Rgb) -> Rgb {
             1.0 - 2.0 * (1.0 - b) * (1.0 - t)
         }
     };
-    let relight = |c: Rgb, y: f32| {
-        let d = y - dot(LUMA, c);
-        c.map(|v| v + d)
+    let ratio = |a: f32, b: f32| a / b.abs().max(1e-6).copysign(b);
+    let sum = |c: Rgb| c[0] + c[1] + c[2];
+    // The color of one over the brightness of the other, both as YIQ.
+    let recolor = |color: Rgb, light: Rgb| {
+        let i = dot([0.596, -0.274, -0.322], color);
+        let q = dot([0.212, -0.523, 0.311], color);
+        let y = dot(LUMA_601, light);
+        [
+            y + 0.956 * i + 0.621 * q,
+            y - 0.272 * i - 0.647 * q,
+            y - 1.105 * i + 1.702 * q,
+        ]
     };
+    // `color` as far from grey as `strong`, at the base's luminance.
+    let strength = |color: Rgb, strong: Rgb| {
+        let far = |c: Rgb| {
+            let mean = sum(c) / 3.0;
+            let off = c.map(|v| v - mean);
+            dot(off, off).sqrt()
+        };
+        let (y, own) = (dot(LUMA, base), dot(LUMA, color));
+        // What is left of a grey after rounding has no hue to strengthen.
+        let own_far = far(color);
+        let k = if own_far > 1e-5 {
+            far(strong) / own_far
+        } else {
+            0.0
+        };
+        color.map(|v| y + (v - own) * k)
+    };
+    let dodge = |b: f32, t: f32| if t < 1.0 { ratio(b, 1.0 - t) } else { 1.0 };
+    let burn = |b: f32, t: f32| {
+        if t > 0.0 {
+            1.0 - ratio(1.0 - b, t)
+        } else {
+            0.0
+        }
+    };
+    // Base `b`, top `t`; positions in `BlendMode::ALL`.
     match mode {
         1 => each(|b, t| b + t),
         2 => each(|b, t| b - t),
         3 => each(|b, t| b * t),
-        4 => each(|b, t| 1.0 - (1.0 - b) * (1.0 - t)),
-        5 => std::array::from_fn(|c| hard(top[c], base[c])),
-        6 => each(|b, t| (1.0 - 2.0 * t) * b * b + 2.0 * t * b),
-        7 => std::array::from_fn(|c| hard(base[c], top[c])),
-        8 => each(f32::min),
-        9 => each(f32::max),
-        10 => each(|b, t| (b - t).abs()),
-        11 => relight(top, dot(LUMA, base)),
-        12 => relight(base, dot(LUMA, top)),
+        4 => each(ratio),
+        5 => each(|b, t| 1.0 - (1.0 - b) * (1.0 - t)),
+        6 => std::array::from_fn(|c| hard(top[c], base[c])),
+        7 => each(|b, t| {
+            if t <= 0.5 {
+                b - (1.0 - 2.0 * t) * b * (1.0 - b)
+            } else if b <= 0.25 {
+                b + (2.0 * t - 1.0) * (((16.0 * b - 12.0) * b + 4.0) * b - b)
+            } else {
+                b + (2.0 * t - 1.0) * (b.sqrt() - b)
+            }
+        }),
+        8 => std::array::from_fn(|c| hard(base[c], top[c])),
+        9 => each(|b, t| b + 2.0 * t - 1.0),
+        10 => std::array::from_fn(|c| {
+            let (b, t) = (base[c], top[c]);
+            if t <= 0.5 {
+                burn(b, 2.0 * t)
+            } else {
+                dodge(b, 2.0 * t - 1.0)
+            }
+        }),
+        11 => each(|b, t| {
+            if t <= 0.5 {
+                b.min(2.0 * t)
+            } else {
+                b.max(2.0 * t - 1.0)
+            }
+        }),
+        12 => each(|b, t| if b + t >= 1.0 { 1.0 } else { 0.0 }),
+        13 => std::array::from_fn(|c| dodge(base[c], top[c])),
+        14 => std::array::from_fn(|c| burn(base[c], top[c])),
+        15 => each(|b, t| (b + t - 1.0).max(0.0)),
+        16 => each(f32::min),
+        17 => each(f32::max),
+        18 => {
+            if sum(base) < sum(top) {
+                base
+            } else {
+                top
+            }
+        }
+        19 => {
+            if sum(base) > sum(top) {
+                base
+            } else {
+                top
+            }
+        }
+        20 => each(|b, t| (b - t).abs()),
+        21 => each(|b, t| b + t - 2.0 * b * t),
+        22 => strength(top, base),
+        23 => strength(base, top),
+        24 => recolor(top, base),
+        25 => recolor(base, top),
         _ => top,
     }
 }

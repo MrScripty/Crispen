@@ -705,12 +705,8 @@ fn finish_node(@builtin(global_invocation_id) id: vec3<u32>) {
 fn parallel(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let p = vec2<i32>(id.xy);
-    let next = textureLoad(t1, p, 0);
-    let k = next.a + 1e-4;
-    var sum = vec4<f32>(next.rgb * k, k);
-    if A.u0.x == 0u { sum += textureLoad(t0, p, 0); }
-    if A.u0.y != 0u { sum = vec4<f32>(sum.rgb / sum.a, 1.0); }
-    put(id, sum);
+    let changed = textureLoad(t1, p, 0).rgb - textureLoad(t2, p, 0).rgb;
+    put(id, vec4<f32>(textureLoad(t0, p, 0).rgb + changed, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

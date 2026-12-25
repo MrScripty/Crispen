@@ -450,7 +450,7 @@ impl App {
         let names = || {
             BlendMode::ALL
                 .iter()
-                .map(|m| format!("{m:?}"))
+                .map(|m| m.name().to_owned())
                 .collect::<Vec<_>>()
         };
         for (i, mode) in modes.iter().enumerate().skip(1) {
@@ -459,9 +459,7 @@ impl App {
             ui.label(row.take_left(120.0), &format!("Node {from}"));
             let now = BlendMode::ALL.iter().position(|m| m == mode);
             let field = rect(row.x, row.y + 2.0, 140.0, 24.0);
-            if let Some(j) =
-                ui.dropdown(field, ("blend", node, i), &format!("{mode:?}"), names, now)
-            {
+            if let Some(j) = ui.dropdown(field, ("blend", node, i), mode.name(), names, now) {
                 self.act(move |_, s| {
                     s.edit_graph(t, |g| {
                         if let NodeKind::Layer { modes } = &mut g.node_mut(node)?.kind {

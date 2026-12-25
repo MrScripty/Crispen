@@ -152,7 +152,8 @@ pub enum Op {
     /// Join spatial results. Inputs: source, graded, matte, linked key.
     /// `u = [node, has matte, has key]`.
     Finish,
-    /// Accumulate a parallel mixer. `u = [first, last]`.
+    /// Add to a picture what a branch changed. Inputs: sum so far, the branch's
+    /// result, and what it began with.
     Parallel,
     /// Blend a layer over the stack. `u = [mode]`.
     Layer,
@@ -1738,10 +1739,10 @@ impl<'a> Builder<'a> {
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
+                let before = self.realize(&values[&g.parting(n)?]);
                 let mut acc = ids[0];
-                for (i, &id) in ids.iter().enumerate() {
-                    let u = [(i == 0) as u32, (i + 1 == ids.len()) as u32];
-                    acc = self.pass(Op::Parallel, &[acc, id], size, &u, &[]);
+                for &id in &ids[1..] {
+                    acc = self.pass(Op::Parallel, &[acc, id, before], size, &[], &[]);
                 }
                 Ok(Lazy::texture(acc))
             }

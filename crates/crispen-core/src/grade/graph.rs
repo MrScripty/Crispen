@@ -19,13 +19,26 @@ pub enum BlendMode {
     Add,
     Subtract,
     Multiply,
+    Divide,
     Screen,
     Overlay,
     SoftLight,
     HardLight,
+    LinearLight,
+    VividLight,
+    PinLight,
+    HardMix,
+    ColorDodge,
+    ColorBurn,
+    LinearBurn,
     Darken,
     Lighten,
+    DarkerColor,
+    LighterColor,
     Difference,
+    Exclusion,
+    Hue,
+    Saturation,
     Color,
     Luminosity,
 }
@@ -36,18 +49,62 @@ impl BlendMode {
         Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u32
     }
 
-    pub const ALL: [BlendMode; 13] = [
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Add => "Add",
+            Self::Subtract => "Subtract",
+            Self::Multiply => "Multiply",
+            Self::Divide => "Divide",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+            Self::SoftLight => "Soft light",
+            Self::HardLight => "Hard light",
+            Self::LinearLight => "Linear light",
+            Self::VividLight => "Vivid light",
+            Self::PinLight => "Pin light",
+            Self::HardMix => "Hard mix",
+            Self::ColorDodge => "Color dodge",
+            Self::ColorBurn => "Color burn",
+            Self::LinearBurn => "Linear burn",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::DarkerColor => "Darker color",
+            Self::LighterColor => "Lighter color",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
+        }
+    }
+
+    pub const ALL: [BlendMode; 26] = [
         BlendMode::Normal,
         BlendMode::Add,
         BlendMode::Subtract,
         BlendMode::Multiply,
+        BlendMode::Divide,
         BlendMode::Screen,
         BlendMode::Overlay,
         BlendMode::SoftLight,
         BlendMode::HardLight,
+        BlendMode::LinearLight,
+        BlendMode::VividLight,
+        BlendMode::PinLight,
+        BlendMode::HardMix,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
         BlendMode::Darken,
         BlendMode::Lighten,
+        BlendMode::DarkerColor,
+        BlendMode::LighterColor,
         BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Hue,
+        BlendMode::Saturation,
         BlendMode::Color,
         BlendMode::Luminosity,
     ];
@@ -59,7 +116,7 @@ pub enum NodeKind {
     Corrector {
         corrector: Box<Corrector>,
     },
-    /// Averages its inputs, weighted by their keys.
+    /// Adds up what each input changed since the branches parted.
     Parallel,
     /// Stacks its inputs; the last input is on top. `modes[i]` blends input `i`.
     Layer {
@@ -513,6 +570,25 @@ impl NodeGraph {
             }
         }
         false
+    }
+
+    /// Where the branches into a mixer parted: the last node that all of them
+    /// come from, following each node's first input.
+    pub fn parting(&self, mixer: &Node) -> Result<NodeId, GraphError> {
+        let way = |mut id: NodeId| -> Result<Vec<NodeId>, GraphError> {
+            let mut way = vec![id];
+            while id != INPUT {
+                let n = self.node(id)?;
+                id = *n.inputs.first().ok_or(GraphError::NoInput(id))?;
+                way.push(id);
+            }
+            Ok(way)
+        };
+        let ways = mixer.inputs.iter().map(|&i| way(i));
+        let ways = ways.collect::<Result<Vec<_>, _>>()?;
+        let shared = |id: &NodeId| ways.iter().all(|w| w.contains(id));
+        let first = ways.first().ok_or(GraphError::NoInput(mixer.id))?;
+        Ok(first.iter().copied().find(shared).unwrap_or(INPUT))
     }
 
     /// Nodes contributing to `target`, each after everything it reads.
