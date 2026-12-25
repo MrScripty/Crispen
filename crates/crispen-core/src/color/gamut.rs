@@ -101,25 +101,30 @@ impl Gamut {
     }
 
     /// Like [`Self::to_xyz_d65`], for tools that judge brightness and hue. Camera
-    /// gamuts reach past what is visible, with a blue of negative luminance.
-    /// Mixing some white into their primaries, as DaVinci Resolve does, keeps
-    /// the results sensible.
+    /// gamuts reach past what is visible, down to a blue of negative luminance.
+    /// As DaVinci Resolve does, this pulls their primaries toward white until
+    /// that of blue is just visible, which keeps the results sensible.
     pub fn to_xyz_visible(self) -> Mat3 {
-        const WHITE: f64 = 0.2935;
-        let m = self.to_xyz_d65();
-        if self == Gamut::XyzD65 || self.primaries().iter().all(|p| p[1] >= 0.0) {
-            return m;
+        /// CIE y of the deepest blue.
+        const DEEPEST: f64 = 0.0245;
+        let [r, g, b, w] = self.primaries();
+        if self == Gamut::XyzD65 || b[1] >= DEEPEST {
+            return self.to_xyz_d65();
         }
-        let part = match self {
-            // Measured.
-            Gamut::DavinciWg => [0.21, 0.3226, 0.4674],
-            _ => std::array::from_fn(|c| m[0][c] + m[1][c] + m[2][c]),
-        };
-        let total: f64 = part.iter().sum();
-        let white = xy_to_xyz(D65);
-        std::array::from_fn(|r| {
-            std::array::from_fn(|c| (1.0 - WHITE) * m[r][c] + WHITE * white[r] * part[c] / total)
-        })
+        if self == Gamut::DavinciWg {
+            // Resolve pulls the red of its own gamut less. Measured: the share of
+            // white in each primary.
+            const PART: [f64; 3] = [0.06152, 0.09411, 0.1373];
+            let (m, white) = (self.to_xyz_d65(), xy_to_xyz(D65));
+            let rest = 1.0 - PART.iter().sum::<f64>();
+            return std::array::from_fn(|r| {
+                std::array::from_fn(|c| rest * m[r][c] + white[r] * PART[c])
+            });
+        }
+        let keep = (w[1] - DEEPEST) / (w[1] - b[1]);
+        let pull = |p: [f64; 2]| [0, 1].map(|i| w[i] + (p[i] - w[i]) * keep);
+        let native = rgb_to_xyz([pull(r), pull(g), pull(b), w]);
+        mul(&adaptation(xy_to_xyz(w), xy_to_xyz(D65)), &native)
     }
 
     /// Linear RGB in `self` to linear RGB in `dst`.
@@ -163,5 +168,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn camera_gamuts_become_visible_without_changing_grey() {
+        for &g in Gamut::ALL.iter().filter(|g| **g != Gamut::XyzD65) {
+            let m = g.to_xyz_visible();
+            assert!(m[1].iter().all(|y| *y > 0.0), "{}: {m:?}", g.id());
+            let (white, d65) = (mul_vec(&m, [1.0; 3]), xy_to_xyz(D65));
+            for c in 0..3 {
+                assert!((white[c] - d65[c]).abs() < 1e-4, "{}: {white:?}", g.id());
+            }
+        }
+        assert_eq!(Gamut::Rec2020.to_xyz_visible(), Gamut::Rec2020.to_xyz_d65());
     }
 }

@@ -2129,26 +2129,8 @@ impl<'a> Builder<'a> {
     }
 
     fn pack_hdr(&mut self, at: usize, h: &HdrWheels, gamut: Gamut) -> u32 {
-        // Cone responses in which saturation and balance work, from XYZ.
-        const CONES: Mat3 = [
-            [0.6904, 0.3960, -0.0479],
-            [0.1555, 0.7595, 0.0852],
-            [0.0773, 0.1803, 0.6852],
-        ];
         let to_xyz = gamut.to_xyz_visible();
-        // Scaled to leave grey alone.
-        let even = |row: [f64; 3]| {
-            let sum: f64 = row.iter().sum();
-            row.map(|v| v / sum)
-        };
-        self.put(at + node::HDR_LUMA, &even(to_xyz[1]).map(|v| v as f32));
-        let cones = math::mul(&CONES, &to_xyz).map(even);
-        self.put_matrix(at + node::HDR_CONES, &cones);
-        self.put_matrix(at + node::HDR_FROM_CONES, &math::inverse(&cones));
-        let cones = math::mul(&super::point::BALANCE_CONES, &to_xyz).map(even);
-        self.put_matrix(at + node::HDR_CAT, &cones);
-        let back = math::mul(&to_xyz, &math::inverse(&cones));
-        self.put_matrix(at + node::HDR_CAT_XYZ, &back);
+        self.put_matrix(at + node::HDR_TO_XYZ, &to_xyz);
         self.put_matrix(at + node::HDR_FROM_XYZ, &math::inverse(&to_xyz));
         let gains = |z: &HdrZone| -> [f32; 3] {
             let far = (z.x.hypot(z.y) / HdrZone::MOST_BALANCE).max(1.0);

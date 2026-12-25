@@ -59,55 +59,76 @@ fn zone(past: f32, width: f32) -> f32 {
     return (v.x - v.y) / width;
 }
 
-const CONE_POWER: f32 = 0.13285;
-const BOOST_FADE: f32 = 0.12;
+// JzAzBz, see point.rs.
+const JZ_N: f32 = 0.15930176;
+const JZ_M: f32 = 134.03438;
+const JZ_C3: f32 = 18.6875;
+const JZ_GAP: f32 = 0.1640625;
+const JZ_SCALE: f32 = 0.01;
 
-fn saturate_cones(b: u32, v: vec3<f32>, sat: f32) -> vec3<f32> {
-    let c = apply(b + N_HDR_CONES, v);
-    let u = sign(c) * powr(abs(c), CONE_POWER);
-    let grey = 0.5 * (u.x + u.y);
-    var k = sat;
-    if sat > 1.0 {
-        let far = length(vec2<f32>(6.0 * (u.x - grey), u.z - grey)) / (max(grey, 1e-6) * BOOST_FADE);
-        k = 1.0 + (min(sat, 3.0) - 1.0) * exp(-far * far);
-    }
-    let o = grey + (u - grey) * k;
-    return apply(b + N_HDR_FROM_CONES, sign(o) * powr(abs(o), 1.0 / CONE_POWER));
+fn jz_from_xyz(c: vec3<f32>) -> vec3<f32> {
+    let cones = vec3<f32>(
+        dot(vec3<f32>(0.67420784, 0.38279934, -0.04757046), c),
+        dot(vec3<f32>(0.14928416, 0.73962834, 0.0833273), c),
+        dot(vec3<f32>(0.07094108, 0.174768, 0.67097), c));
+    let z = powr(cones * JZ_SCALE, JZ_N);
+    let s = JZ_GAP * (1.0 - z) / (1.0 + JZ_C3 * z);
+    let w = s / (2.0 - s);
+    let q = w * w;
+    let v = exp(JZ_M * -2.0 * w * (1.0 + q * (1.0 / 3.0 + q * (0.2 + q / 7.0))));
+    return vec3<f32>(
+        0.5 * (v.x + v.y),
+        dot(vec3<f32>(3.524, -4.066708, 0.542708), v),
+        dot(vec3<f32>(0.199076, 1.096799, -1.295875), v));
 }
 
-const GREY_POWER: f32 = 0.168542;
-const TOWARD_RED = vec3<f32>(0.237175, -0.024409, -0.072557);
-const TOWARD_YELLOW = vec3<f32>(0.073969, -0.036362, -1.233397);
-const BALANCE_POWER: f32 = 0.26966;
-const BALANCE_LIGHT = vec3<f32>(0.431922, 0.310319, 0.257759);
+fn jz_to_xyz(j: vec3<f32>) -> vec3<f32> {
+    let v = vec3<f32>(
+        dot(vec3<f32>(1.0, 0.13860504, 0.058047316), j),
+        dot(vec3<f32>(1.0, -0.13860504, -0.058047316), j),
+        dot(vec3<f32>(1.0, -0.09601924, -0.8118919), j));
+    let t = log(max(v, vec3<f32>(3.727e-11))) / JZ_M;
+    let series = 1.0 + t / 4.0 * (1.0 + t / 5.0 * (1.0 + t / 6.0));
+    let s = max(-t * (1.0 + t / 2.0 * (1.0 + t / 3.0 * series)), vec3<f32>(-0.0075));
+    let cones = powr((JZ_GAP - s) / (JZ_GAP + JZ_C3 * s), 1.0 / JZ_N) / JZ_SCALE;
+    return vec3<f32>(
+        dot(vec3<f32>(1.661373, -0.9145231, 0.23136208), cones),
+        dot(vec3<f32>(-0.32507587, 1.571847, -0.21825383), cones),
+        dot(vec3<f32>(-0.09098281, -0.3127283, 1.5227666), cones));
+}
 
-fn odd_power(v: vec3<f32>, p: f32) -> vec3<f32> { return sign(v) * powr(abs(v), p); }
+const BOOST = vec4<f32>(2.38, 4.545, 1.775, 2.461);
 
-fn balance(b: u32, v: vec3<f32>, by: vec2<f32>) -> vec3<f32> {
-    let g = odd_power(1.0 + by.x * TOWARD_RED + by.y * TOWARD_YELLOW, 1.0 / GREY_POWER);
-    let xyz = max(vec3<f32>(
-        dot(vec3<f32>(2.356774, -1.639267, 0.232950), g),
-        dot(vec3<f32>(0.331127, 0.673310, -0.004436), g),
-        dot(vec3<f32>(-0.038776, -0.419494, 1.547328), g)), vec3<f32>(0.0));
-    let grey = xyz / max(xyz.y, 1e-6);
-    let to = odd_power(vec3<f32>(
-        dot(vec3<f32>(0.482811, 0.614911, -0.067766), grey),
-        dot(vec3<f32>(0.005786, 0.990090, 0.004050), grey),
-        dot(vec3<f32>(-0.018035, 0.252099, 0.702481), grey)), BALANCE_POWER);
+fn saturate_even(b: u32, v: vec3<f32>, sat: f32) -> vec3<f32> {
+    if dot(p3(b + N_HDR_TO_XYZ + 3u), v) <= 0.0 { return v; }
+    var k = sat;
+    if sat > 1.0 {
+        let high = max(max(max(v.x, v.y), v.z), 1e-9);
+        let purity = 1.0 - max(min(min(v.x, v.y), v.z), 0.0) / high;
+        let more = min(sat, 3.0) - 1.0;
+        let left = 1.0 - powr(vec3<f32>(purity), BOOST.y).x;
+        let fade = powr(vec3<f32>(left), BOOST.z).x;
+        k = 1.0 + BOOST.x * more * fade / (1.0 + BOOST.w * more * purity);
+    }
+    let j = jz_from_xyz(max(apply(b + N_HDR_TO_XYZ, v), vec3<f32>(0.0)));
+    let o = jz_to_xyz(j * vec3<f32>(1.0, k, k));
+    return apply(b + N_HDR_FROM_XYZ, max(o, vec3<f32>(0.0)));
+}
 
-    let c = apply(b + N_HDR_CAT, v);
-    let u = odd_power(c, BALANCE_POWER);
-    let moved = u + dot(BALANCE_LIGHT, u) * (to - 1.0);
-    let after = apply(b + N_HDR_CAT_XYZ, odd_power(moved, 1.0 / BALANCE_POWER));
-    let before = apply(b + N_HDR_CAT_XYZ, c);
-    let o = apply(b + N_HDR_FROM_XYZ, max(after, min(before, vec3<f32>(0.0))));
-    let luma = p3(b + N_HDR_LUMA);
-    return o * clamp(max(dot(luma, v), 0.0) / max(dot(luma, o), 1e-9), 0.25, 4.0);
+const BALANCE_BLACK: f32 = 0.002;
+
+fn balance(b: u32, v: vec3<f32>, by: vec2<f32>, share: f32) -> vec3<f32> {
+    let luma = dot(p3(b + N_HDR_TO_XYZ + 3u), v);
+    if share <= 0.0 || luma <= 0.0 { return v; }
+    let even = clamp(apply(b + N_HDR_TO_XYZ, v) / luma, vec3<f32>(0.0), vec3<f32>(1e4));
+    let o = max(jz_to_xyz(jz_from_xyz(even) + vec3<f32>(0.0, by)), vec3<f32>(0.0));
+    return mix(v, apply(b + N_HDR_FROM_XYZ, vec3<f32>(o.x, 1.0, o.z) * luma), share);
 }
 
 fn hdr_wheels(b: u32, lin: vec3<f32>) -> vec3<f32> {
-    let weights = p3(b + N_HDR_LUMA);
-    let stops = log2(max(dot(weights, lin), 1e-6) / 0.18);
+    let weights = p3(b + N_HDR_TO_XYZ + 3u);
+    let luma = dot(weights, lin);
+    let stops = log2(max(luma, 1e-6) / 0.18);
     // Exposure and balance.
     var sum = p3(b + N_HDR_GLOBAL);
     sum.x += P[b + N_HDR_CONTRAST] * (stops - P[b + N_HDR_PIVOT]);
@@ -126,9 +147,12 @@ fn hdr_wheels(b: u32, lin: vec3<f32>) -> vec3<f32> {
         sum += w * p3(at);
         sat *= mix(1.0, P[at + 3u], w);
     }
-    var v = lin * exp2(sum.x);
-    if any(sum.yz != vec2<f32>(0.0)) { v = balance(b, v, sum.yz); }
-    if sat != 1.0 { v = saturate_cones(b, v, sat); }
+    var v = lin;
+    if any(sum.yz != vec2<f32>(0.0)) {
+        v = balance(b, v, sum.yz, clamp(luma / BALANCE_BLACK, 0.0, 1.0));
+    }
+    if sat != 1.0 { v = saturate_even(b, v, sat); }
+    v *= exp2(sum.x);
     return v + P[b + N_HDR_BLACK] * clamp(1.0 - dot(weights, v) / 0.36, 0.0, 1.0);
 }
 
