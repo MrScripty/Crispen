@@ -90,6 +90,30 @@ pub enum Op {
     /// Smooth color with fine texture. Inputs: picture, without fine texture,
     /// smooth. `f = [amount, texture]`.
     Retouch,
+    /// The color of haze: that of the places in a tiny linear picture whose darkest
+    /// channel is brightest. The result is one pixel.
+    HazeLight,
+    /// The darkest channel relative to the haze. Inputs: linear picture, haze.
+    HazeDark,
+    /// What the averages for [`Op::HazeSolve`] are taken of. Inputs: darkest
+    /// channel, its lowest value nearby.
+    HazePack,
+    /// How the lowest value nearby follows from the darkest channel. `f =
+    /// [variance that counts as flat]`.
+    HazeSolve,
+    /// Inputs: picture, solution, haze. `u = [node]`, `f = [amount]`.
+    Dehaze,
+    /// Linear light for [`Op::LensBlur`] with the size of the disc in alpha, above
+    /// 0 for what is in front of the focus. Inputs: picture, depth. `u = [node,
+    /// factor to shrink by, uses depth]`, `f = [radius in small pixels, focus,
+    /// sharp, highlights]`.
+    LensPrepare,
+    /// Gather the discs of what is in front of the focus, or of the rest. `u =
+    /// [front, reach, blades]`, `f = [area of a disc with radius 1]`.
+    LensBlur,
+    /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
+    /// [`Op::LensPrepare`].
+    LensApply,
     /// Unsharp mask. `f = [amount, coring]`.
     Sharpen,
     /// Highlights above a threshold in linear light. `u = [node]`, `f = [threshold]`.
@@ -714,6 +738,10 @@ const TONE_EDGE: f32 = 0.01;
 /// and not for an edge.
 const BLEMISH: [f32; 2] = [0.06, 0.03];
 
+/// Radius up to which lens blur gathers every pixel of a disc. For larger discs
+/// the picture is shrunk first.
+const LARGEST_DISC: f32 = 12.0;
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -886,6 +914,69 @@ impl<'a> Builder<'a> {
         }
         let f = [s.amount.min(1.0), s.texture.clamp(0.0, 1.0)];
         self.pass(Op::Retouch, &[picture, even, now], self.size(), &[], &f)
+    }
+
+    /// After He, Sun and Tang, "Single Image Haze Removal Using Dark Channel Prior":
+    /// without haze, something nearby is nearly always dark in one channel. What
+    /// light is left there is haze.
+    fn dehaze(&mut self, block: usize, picture: TexId, amount: f32) -> TexId {
+        let u = [block as u32];
+        let size = self.size();
+        let linear = self.pass(Op::GlowExtract, &[picture], size, &u, &[0.0]);
+        let factor = size[1].div_ceil(360).clamp(1, 32);
+        let small = size.map(|s| s.div_ceil(factor));
+        let linear = match factor {
+            1 => linear,
+            _ => self.pass(Op::Down, &[linear], small, &[factor], &[]),
+        };
+        let most = small[0].max(small[1]).div_ceil(48).clamp(1, 32);
+        let tiny = small.map(|s| s.div_ceil(most));
+        let tiny = self.pass(Op::Down, &[linear], tiny, &[most], &[]);
+        let haze = self.pass(Op::HazeLight, &[tiny], [1, 1], &[], &[]);
+        let dark = self.pass(Op::HazeDark, &[linear, haze], small, &[], &[]);
+        let reach = (small[1] as f32 * 0.015).round().max(1.0);
+        let mut low = dark;
+        for turn in 0..2 {
+            low = self.pass(Op::Morph, &[low], small, &[turn, reach as u32], &[-1.0]);
+        }
+        let both = self.pass(Op::HazePack, &[dark, low], small, &[], &[]);
+        let mean = self.average(both, reach * 2.0);
+        let fit = self.pass(Op::HazeSolve, &[mean], small, &[], &[1e-4]);
+        let fit = self.average(fit, reach * 2.0);
+        self.pass(Op::Dehaze, &[picture, fit, haze], size, &u, &[amount])
+    }
+
+    fn lens_blur(&mut self, c: &Corrector, block: usize, picture: TexId) -> TexId {
+        let l = &c.lens_blur;
+        let radius = self.pixels(l.radius);
+        let depth = if l.by_depth { self.depth() } else { None };
+        if radius < 0.5 || (l.by_depth && depth.is_none()) {
+            return picture;
+        }
+        let depth = depth.map(|d| self.moved(&c.sizing, d));
+        let factor = (radius / LARGEST_DISC).ceil().max(1.0) as u32;
+        let size = self.size();
+        let small = size.map(|s| s.div_ceil(factor));
+        let u = [block as u32, factor, depth.is_some() as u32];
+        let f = [radius / factor as f32, l.focus, l.sharp, l.highlights];
+        let near = depth.unwrap_or(picture);
+        let light = self.pass(Op::LensPrepare, &[picture, near], small, &u, &f);
+        let blades = l.blades as f32;
+        let area = match l.blades {
+            0..3 => std::f32::consts::PI,
+            _ => 0.5 * blades * (std::f32::consts::TAU / blades).sin(),
+        };
+        let reach = f[0].ceil() as u32;
+        let mut gather = |front| {
+            let u = [front, reach, l.blades];
+            self.pass(Op::LensBlur, &[light], small, &u, &[area])
+        };
+        let rest = gather(0);
+        let mut all = vec![picture, rest];
+        if let Some(depth) = depth {
+            all.extend([depth, gather(1)]);
+        }
+        self.pass(Op::LensApply, &all, size, &u, &f)
     }
 
     /// How near everything in the framed picture is, if that is known.
@@ -1567,6 +1658,9 @@ impl<'a> Builder<'a> {
             clean = self.pass(Op::Lerp, &[source, clean], size, &[], &[nr.blend]);
         }
 
+        if c.dehaze.amount != 0.0 {
+            clean = self.dehaze(b as usize, clean, c.dehaze.amount.clamp(-1.0, 1.0));
+        }
         if c.relight.enabled {
             clean = self.relight(c, clean);
         }
@@ -1621,6 +1715,9 @@ impl<'a> Builder<'a> {
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
             g = self.upsample(soft);
+        }
+        if c.lens_blur.radius > 0.0 {
+            g = self.lens_blur(c, b as usize, g);
         }
         if c.glow.amount > 0.0 {
             let threshold = 0.18 * c.glow.threshold.exp2();
@@ -2304,6 +2401,8 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.skin.amount > 0.0
+        || c.dehaze.amount != 0.0
+        || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0
         || c.motion_blur.shutter > 0.0

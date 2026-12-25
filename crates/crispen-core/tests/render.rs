@@ -1283,6 +1283,75 @@ fn skin_smoothing_evens_out_blemishes_and_keeps_texture_and_edges() {
 }
 
 #[test]
+fn dehazing_brings_back_what_haze_hides() {
+    let t = Transfer::Srgb;
+    // Colored blocks behind haze that thickens to the right, and the sky above.
+    let scene = |x: u32, y: u32| {
+        let k = ((x / 6 + y / 6 * 5) % 7) as f32 / 7.0;
+        [
+            0.02 + 0.5 * k,
+            0.02 + 0.3 * (1.0 - k),
+            0.02 + 0.2 * (k * 9.0).sin().abs(),
+        ]
+    };
+    let haze = [0.7, 0.75, 0.8];
+    let clear = |x: u32| 1.0 - 0.8 * x as f32 / 240.0;
+    let picture = |hazy: bool| {
+        Image::from_fn(240, 160, |x, y| {
+            let lin = scene(x, y);
+            let k = match (y < 30, hazy) {
+                (true, _) => 0.0,
+                (_, true) => clear(x),
+                _ => 1.0,
+            };
+            let [r, g, b] = std::array::from_fn(|c| t.encode(lin[c] * k + haze[c] * (1.0 - k)));
+            [r, g, b, 1.0]
+        })
+    };
+    let (clean, hazy) = (picture(false), picture(true));
+    let error = |i: &Image| {
+        let below = |i: &Image| i.pixels[240 * 40..].to_vec();
+        let pairs = below(i).into_iter().zip(below(&clean));
+        pairs.map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / (240.0 * 120.0)
+    };
+    let out = srgb(&edited(|c| c.dehaze.amount = 1.0), &hazy);
+    assert!(
+        error(&out) < 0.5 * error(&hazy),
+        "{} {}",
+        error(&out),
+        error(&hazy)
+    );
+    let more = srgb(&edited(|c| c.dehaze.amount = -0.5), &hazy);
+    assert!(error(&more) > 1.1 * error(&hazy));
+}
+
+#[test]
+fn a_lens_blur_makes_even_discs_and_keeps_the_light() {
+    let t = Transfer::Srgb;
+    let src = Image::from_fn(200, 200, |x, y| {
+        let c = if x == 100 && y == 100 { 1.0 } else { 0.1 };
+        [c, c, c, 1.0]
+    });
+    let out = |blades| {
+        let g = edited(|c| (c.lens_blur.radius, c.lens_blur.blades) = (0.04, blades));
+        srgb(&g, &src)
+    };
+    let lin = |i: &Image, x, y| t.decode(i.at(x, y)[1]) - t.decode(0.1);
+    let round = out(0);
+    let middle = lin(&round, 100, 100);
+    assert!(
+        (lin(&round, 106, 100) / middle - 1.0).abs() < 0.02,
+        "even inside"
+    );
+    assert!(lin(&round, 110, 100).abs() < 1e-3, "nothing outside");
+    let light = |i: &Image| i.pixels.iter().map(|p| t.decode(p[1])).sum::<f32>();
+    assert!((light(&round) / light(&src) - 1.0).abs() < 0.002);
+    // The corner of a triangle points right; the opposite side is nearer.
+    let three = out(3);
+    assert!(lin(&three, 107, 100) > middle && lin(&three, 94, 100).abs() < 1e-3);
+}
+
+#[test]
 fn despill_neutralizes_the_screen_and_spares_other_colors() {
     let colors: [[f32; 3]; 5] = [
         [0.2, 0.8, 0.25],
@@ -1495,7 +1564,7 @@ fn depth_selects_and_relights() {
         let v = if ball { 0.5 } else { 0.4 };
         [v, v, v, 1.0]
     });
-    let render = |g: &NodeGraph, frame| {
+    let render_of = |g: &NodeGraph, frame, src: &Image| {
         let rq = RenderRequest {
             graphs: &[g],
             luts: &LutLibrary::default(),
@@ -1516,8 +1585,9 @@ fn depth_selects_and_relights() {
             view: View::Final,
             keep_timeline: false,
         };
-        cpu::render(&plan(&rq).unwrap(), &src)
+        cpu::render(&plan(&rq).unwrap(), src)
     };
+    let render = |g: &NodeGraph, frame| render_of(g, frame, &src);
     let level = |i: &Image, x, y| i.at(x, y)[0];
 
     let mut g = edited(|c| {
@@ -1532,6 +1602,26 @@ fn depth_selects_and_relights() {
     assert!((level(&o, 50, 50) - 0.5).abs() < 0.01 && level(&o, 5, 50) > 0.5);
     // Where the depth is not known, nothing happens.
     assert!(max_error(&render(&g, 1), &src) < 0.01);
+
+    // Focused on the ball, the wall behind it is blurred but not into the ball.
+    let mut line = src.clone();
+    for y in 0..100 {
+        for x in [5, 50] {
+            line.pixels[y * 100 + x] = [0.9, 0.9, 0.9, 1.0];
+        }
+    }
+    let blurred = |focus| {
+        let g = edited(|c| {
+            (c.lens_blur.radius, c.lens_blur.by_depth) = (0.05, true);
+            c.lens_blur.focus = focus;
+        });
+        render_of(&g, 0, &line)
+    };
+    let ball_sharp = blurred(1.0);
+    assert!(level(&ball_sharp, 50, 50) > 0.88 && level(&ball_sharp, 5, 50) < 0.75);
+    assert!((level(&ball_sharp, 40, 50) - 0.5).abs() < 0.01);
+    let wall_sharp = blurred(0.0);
+    assert!(level(&wall_sharp, 50, 50) < 0.75 && level(&wall_sharp, 5, 50) > 0.88);
 
     let lit = |kind, position, height| {
         edited(|c| {

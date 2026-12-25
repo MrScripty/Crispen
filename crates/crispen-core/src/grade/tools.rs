@@ -1066,6 +1066,33 @@ params! {
 }
 
 params! {
+    /// Clears haze and fog, whose color and thickness it finds in the picture.
+    Dehaze {
+        /// -1..1; below 0 adds to the haze that is there.
+        amount: f32 = 0.0,
+    }
+}
+
+params! {
+    /// The blur of a lens that is out of focus: lights become discs. With a known
+    /// depth, only what is nearer or farther than the focus is blurred.
+    LensBlur {
+        /// Radius of the discs as a fraction of the picture's height; with depth,
+        /// of what is half the range of depths away from the focus.
+        radius: f32 = 0.0,
+        /// 0..1, makes bright lights stand out more.
+        highlights: f32 = 0.0,
+        /// Blades of the aperture, which give the discs corners. Below 3 it is round.
+        blades: u32 = 0,
+        by_depth: bool = false,
+        /// Depth that is sharp: 0 is the farthest and 1 the nearest.
+        focus: f32 = 0.8,
+        /// How far from the focus things still are sharp.
+        sharp: f32 = 0.05,
+    }
+}
+
+params! {
     /// A diffusion filter in front of the lens: part of the light spreads around
     /// where it belongs, which softens contrast and gives highlights a halo.
     Mist {
@@ -1149,6 +1176,8 @@ params! {
         key: KeyOutput = KeyOutput::default(),
         blur: BlurSharpen = BlurSharpen::default(),
         skin: SkinSmoothing = SkinSmoothing::default(),
+        dehaze: Dehaze = Dehaze::default(),
+        lens_blur: LensBlur = LensBlur::default(),
         glow: Glow = Glow::default(),
         mist: Mist = Mist::default(),
         grain: Grain = Grain::default(),
@@ -1292,6 +1321,8 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "key": KeyOutput,
         "blur": BlurSharpen,
         "skin": SkinSmoothing,
+        "dehaze": Dehaze,
+        "lens_blur": LensBlur,
         "glow": Glow,
         "mist": Mist,
         "grain": Grain,

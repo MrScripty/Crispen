@@ -150,6 +150,56 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 });
                 with_alpha(o, g[3])
             }
+            Op::HazeLight => haze_light(src[0]),
+            Op::HazeDark => [haze_dark(rgb(at(0)), rgb(src[1].at(0, 0))); 4],
+            Op::HazePack => {
+                let (d, low) = (at(0)[0], at(1)[0]);
+                [d, low, d * d, d * low]
+            }
+            Op::HazeSolve => {
+                let [d, low, square, product] = at(0);
+                let a = (product - d * low) / ((square - d * d).max(0.0) + p.f[0]);
+                [a, low - a * d, 0.0, 1.0]
+            }
+            Op::Dehaze => {
+                let b = p.u[0] as usize;
+                let lin = point::node_decode(q, b, rgb(at(0)));
+                let (fit, haze) = (soft(1), rgb(src[2].at(0, 0)));
+                let veil = (fit[0] * haze_dark(lin, haze) + fit[1]).clamp(0.0, 1.0);
+                let clear = if p.f[0] > 0.0 {
+                    (1.0 - 0.95 * p.f[0] * veil).max(0.1)
+                } else {
+                    1.0 - 2.0 * p.f[0] * veil
+                };
+                // Values below 0 are colors outside the gamut, and stay.
+                let freed: Rgb = std::array::from_fn(|c| {
+                    ((lin[c] - haze[c]) / clear + haze[c]).max(lin[c].min(0.0))
+                });
+                // Haze washes colors out, so a strong one is not hazy: only its
+                // brightness changes.
+                let peak = lin[0].max(lin[1]).max(lin[2]).max(1e-6);
+                let strong = ramp(0.2, 0.8, 1.0 - lin[0].min(lin[1]).min(lin[2]) / peak);
+                let light = dot(LUMA, freed).max(0.0) / dot(LUMA, lin).max(1e-6);
+                let o = std::array::from_fn(|c| mix(freed[c], lin[c] * light, strong));
+                with_alpha(point::node_encode(q, b, o), 1.0)
+            }
+            Op::LensPrepare => lens_prepare(q, src[0], src[1], p, x, y),
+            Op::LensBlur => lens_blur(src[0], p, x, y),
+            Op::LensApply => {
+                let b = p.u[0] as usize;
+                let size = if p.u[2] != 0 {
+                    disc(p, at(2)[0])
+                } else {
+                    -p.f[0]
+                };
+                let own = ramp(0.25, 1.25, -size);
+                let (sharp, rest) = (point::node_decode(q, b, rgb(at(0))), soft(1));
+                let front = if p.u[2] != 0 { soft(3) } else { [0.0; 4] };
+                let o = std::array::from_fn(|c| {
+                    mix(sharp[c], rest[c], own) * (1.0 - front[3]) + front[c]
+                });
+                with_alpha(point::node_encode(q, b, o), 1.0)
+            }
             Op::Sharpen => {
                 let (g, s) = (rgb(at(0)), rgb(soft(1)));
                 let o = std::array::from_fn(|c| {
@@ -711,6 +761,107 @@ fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
         }
     }
     [sum[0] / total[0], sum[1] / total[1], sum[2] / total[2], 1.0]
+}
+
+/// The color of the haziest places, which count more the hazier they are, so that
+/// it does not jump from frame to frame.
+fn haze_light(src: &Image) -> [f32; 4] {
+    let dark = |v: &[f32; 4]| v[0].min(v[1]).min(v[2]);
+    let most = src.pixels.iter().map(dark).fold(1e-4, f32::max);
+    let (mut sum, mut total) = ([0.0f32; 3], 0.0);
+    for v in &src.pixels {
+        let w = ramp(0.7 * most, most, dark(v));
+        sum = std::array::from_fn(|c| sum[c] + v[c] * w);
+        total += w;
+    }
+    let light = sum.map(|v| (v / total).max(1e-4));
+    // Haze has little color of its own. A strong one is more likely that of a wall.
+    let peak = light[0].max(light[1]).max(light[2]);
+    with_alpha(light.map(|v| mix(v, peak, 0.6)), 1.0)
+}
+
+fn haze_dark(lin: Rgb, haze: Rgb) -> f32 {
+    let of = |c: usize| lin[c] / haze[c];
+    of(0).min(of(1)).min(of(2)).clamp(0.0, 1.0)
+}
+
+/// Size of the disc at a depth, below 0 behind the focus.
+fn disc(p: &Pass, depth: f32) -> f32 {
+    let d = depth - p.f[1];
+    let away = ((d.abs() - p.f[2]).max(0.0) / 0.5).min(1.0);
+    p.f[0] * away * d.signum()
+}
+
+fn lens_prepare(q: Params, src: &Image, near: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let factor = p.u[1];
+    let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+    for j in 0..factor {
+        for i in 0..factor {
+            let (x, y) = ((x * factor + i) as i32, (y * factor + j) as i32);
+            let lin = point::node_decode(q, p.u[0] as usize, rgb(src.clamped(x, y)));
+            let peak = lin[0].max(lin[1]).max(lin[2]);
+            let k = 1.0 + 8.0 * p.f[3] * ramp(0.5, 1.0, peak);
+            let size = if p.u[2] != 0 {
+                disc(p, near.clamped(x, y)[0])
+            } else {
+                -p.f[0]
+            };
+            // What is sharp stays out of the blur around it.
+            let w = size.abs() + 0.01;
+            for c in 0..3 {
+                sum[c] += lin[c] * k * w;
+            }
+            sum[3] += size * w;
+            total += w;
+        }
+    }
+    sum.map(|v| v / total)
+}
+
+fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let (front, reach) = (p.u[0] != 0, p.u[1] as i32);
+    let center = src.at(x, y);
+    let sign = if front { 1.0 } else { -1.0 };
+    let limit = if !front && center[3] < -1.0 {
+        -center[3]
+    } else {
+        f32::MAX
+    };
+    let (mut sum, mut total) = ([0.0f32; 3], 0.0);
+    for j in -reach..=reach {
+        for i in -reach..=reach {
+            let v = src.clamped(x as i32 + i, y as i32 + j);
+            // What is behind does not spread over what is less blurred before it.
+            let size = (v[3] * sign).min(limit);
+            let cover = (size - corners(i, j, p.u[2]) + 0.5).clamp(0.0, 1.0);
+            let size = size.max(0.5);
+            let w = cover * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
+            sum = std::array::from_fn(|c| sum[c] + v[c] * w);
+            total += w;
+        }
+    }
+    if front {
+        // Slightly more than 1 where all is in front, to be sure to cover it.
+        let cover = (total * 1.05).min(1.0);
+        return with_alpha(sum.map(|v| v / total.max(1e-6) * cover), cover);
+    }
+    if total < 1e-6 {
+        return center;
+    }
+    with_alpha(sum.map(|v| v / total), 1.0)
+}
+
+/// Distance from the center of a disc, or of a polygon as its corners count it.
+fn corners(x: i32, y: i32, blades: u32) -> f32 {
+    let (x, y) = (x as f32, y as f32);
+    let r = (x * x + y * y).sqrt();
+    if blades < 3 {
+        return r;
+    }
+    let half = std::f32::consts::PI / blades as f32;
+    let turn = (y.atan2(x) + std::f32::consts::PI) / (2.0 * half);
+    let from_middle = (turn - turn.floor() - 0.5) * 2.0 * half;
+    r * from_middle.cos() / half.cos()
 }
 
 /// B3-spline taps weighted by how alike the pixels are, in luma and chroma.
