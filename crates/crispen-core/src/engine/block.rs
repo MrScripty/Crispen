@@ -81,13 +81,15 @@ block! {
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
-        Q_MODE: 1, Q_INVERT: 1, Q_CENTER: 1, Q_HUE: 4, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
+        Q_MODE: 1, Q_CENTER: 1, Q_HUE: 4, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
         // Q_NEAR: tolerance and softness in chroma, then the samples' middle
         // luminance with its tolerance, softness and roundness.
         Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 6,
         Q_TONE: 3, Q_LEVELS: 2, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,
-        KEY_GAIN: 1, KEY_OFFSET: 1, KEY_INVERT: 1,
+        // Gain, offset, whether to invert, then whether to add: of the qualifier, of
+        // the connected node's key, and of all together.
+        KEY_QUALIFIER: 4, KEY_INPUT: 4, KEY_OUTPUT: 3,
         BLEND: 1, CHANNELS: 3,
         GRAIN: 1, GRAIN_SIZE: 1, GRAIN_SAT: 1, GRAIN_SEED: 1,
         LUT: 1, LUT_KIND: 1, LUT_SIZE: 1, LUT_MIX: 1, LUT_MIN: 3, LUT_SCALE: 3,
@@ -144,6 +146,8 @@ pub mod flag {
     pub const JOIN: u32 = 1 << 21;
     pub const DESPILL: u32 = 1 << 22;
     pub const SLICE: u32 = 1 << 23;
+    /// The external key is a connected node's, not a mask of the node itself.
+    pub const LINKED: u32 = 1 << 24;
 
     pub const ALL: &[(&str, u32)] = &[
         ("CONVERT", CONVERT),
@@ -168,6 +172,7 @@ pub mod flag {
         ("JOIN", JOIN),
         ("DESPILL", DESPILL),
         ("SLICE", SLICE),
+        ("LINKED", LINKED),
     ];
 }
 

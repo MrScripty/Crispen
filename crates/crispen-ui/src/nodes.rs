@@ -162,8 +162,13 @@ impl App {
         };
         for n in &g.nodes {
             let b = body(n.position);
+            let keys = n.kind == NodeKind::KeyMixer;
             for (i, from) in n.inputs.iter().enumerate() {
-                wire(ui, out_port(*from), in_port(b, i, n.inputs.len()), DIM);
+                let (start, color) = match box_of(*from) {
+                    Some(from) if keys => (key_out(from), KEY_COLOR),
+                    _ => (out_port(*from), DIM),
+                };
+                wire(ui, start, in_port(b, i, n.inputs.len()), color);
             }
             if let Some(from) = n.key_input.and_then(box_of) {
                 wire(ui, key_out(from), key_in(b), KEY_COLOR);
@@ -189,7 +194,12 @@ impl App {
             }
             // Ports lie on the edge and win over the body.
             for (key, at) in [(false, out_port(n.id)), (true, key_out(b))] {
-                if key && n.corrector().is_none() {
+                let mixer = n.kind == NodeKind::KeyMixer;
+                if if key {
+                    n.corrector().is_none() && !mixer
+                } else {
+                    mixer
+                } {
                     continue;
                 }
                 let res = ui.interact(
@@ -267,10 +277,16 @@ impl App {
                 if on { 2.0 } else { 1.0 },
                 if on { ACCENT } else { LINE },
             );
+            let keys = n.kind == NodeKind::KeyMixer;
             for i in 0..n.inputs.len() {
-                ui.d.disc(in_port(b, i, n.inputs.len()), 3.5, GREEN);
+                let color = if keys { KEY_COLOR } else { GREEN };
+                ui.d.disc(in_port(b, i, n.inputs.len()), 3.5, color);
             }
-            ui.d.disc(out_port(n.id), 3.5, GREEN);
+            if keys {
+                ui.d.disc(key_out(b), 3.0, KEY_COLOR);
+            } else {
+                ui.d.disc(out_port(n.id), 3.5, GREEN);
+            }
             if n.corrector().is_some() {
                 ui.d.disc(key_in(b), 3.0, KEY_COLOR);
                 ui.d.disc(key_out(b), 3.0, KEY_COLOR);
@@ -314,8 +330,18 @@ impl App {
                 out_port(from)
             };
             wire(ui, start, ui.i.mouse, if key { KEY_COLOR } else { GREEN });
+            let keyed = |to| {
+                g.node(to)
+                    .is_ok_and(|n| n.key_input.is_some_and(|k| k != from))
+            };
+            if key && drop_on.is_some_and(|(to, _)| keyed(to)) {
+                let note = rect(r.x, r.bottom() - 24.0, r.w, 16.0);
+                let text = "Hold Shift to add this key to the connected one.";
+                ui.note(note, text, Align::Center);
+            }
             if ui.i.released[0] || !ui.i.down[0] {
                 self.nodes.link = None;
+                let add = ui.i.mods.shift;
                 match drop_on {
                     _ if on_alpha => {
                         if key {
@@ -330,7 +356,9 @@ impl App {
                     }),
                     Some((to, slot)) if to != from && to != INPUT => self.act(move |_, s| {
                         s.edit_graph(t, |g| {
-                            if key {
+                            if key && add {
+                                g.add_key(from, to)
+                            } else if key {
                                 g.connect_key(Some(from), to)
                             } else {
                                 g.connect(from, to, slot)

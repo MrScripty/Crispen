@@ -806,9 +806,7 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let p = key_axes(x);
     let lum = band(q, b + node::Q_LUM, p[0]);
     if mode == 2 {
-        // Starts gently at the dark end and then rises in a straight line, as Resolve's.
-        let toe = (0.5 - lum).max(0.0);
-        return 1.0 - (1.0 - lum) * (8.0 / 7.0) + toe * toe * (4.0 / 7.0);
+        return lum;
     }
     if mode == 0 {
         let saturation = p[1].hypot(p[2]);
@@ -863,15 +861,10 @@ pub fn tone_matte(q: Params, b: usize, k: f32, x: Rgb) -> f32 {
     (k * (1.0 + more)).clamp(0.0, 1.0)
 }
 
-/// Move the edge of a blurred matte, and invert it.
+/// Move the edge of a blurred matte.
 pub fn finish_matte(q: Params, b: usize, k: f32) -> f32 {
     let edge = q.f(b + node::Q_IN_OUT);
-    let k = ((k - (-edge).max(0.0)) / (1.0 - edge.abs()).max(1e-4)).clamp(0.0, 1.0);
-    if q.f(b + node::Q_INVERT) != 0.0 {
-        1.0 - k
-    } else {
-        k
-    }
+    ((k - (-edge).max(0.0)) / (1.0 - edge.abs()).max(1e-4)).clamp(0.0, 1.0)
 }
 
 fn polygon_distance(q: Params, at: usize, n: usize, p: [f32; 2]) -> f32 {
@@ -941,10 +934,32 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
 
 /// Two selections as one. The larger value wins, and where the values are close
 /// the change between them is rounded off, so soft edges meet without a crease.
-/// Nothing with nothing stays 0; everything with anything stays 1.
+/// Nothing with nothing stays 0. Everything with something can exceed 1, which
+/// counts until all selections are joined.
 fn join_masks(a: f32, b: f32) -> f32 {
     let near = (0.5 - (a - b).abs()).max(0.0);
-    ((a.max(b) + 0.5 * near * near - 0.125) * (8.0 / 7.0)).clamp(0.0, 1.0)
+    (a.max(b) + 0.5 * near * near - 0.125) * (8.0 / 7.0)
+}
+
+/// The part that two selections share.
+fn limit_mask(a: f32, b: f32) -> f32 {
+    1.0 - join_masks(1.0 - a, 1.0 - b)
+}
+
+/// A key after its gain, offset and inversion.
+pub fn adjust_key(k: f32, gain: f32, offset: f32, invert: bool) -> f32 {
+    let k = (k * gain + offset).clamp(0.0, 1.0);
+    if invert { 1.0 - k } else { k }
+}
+
+/// The keys `a` and `b` as one. `mode` 0 multiplies them, 1 adds the second to the
+/// first, and 2 does so where `a` is the first of a key mixer.
+pub fn mix_keys(mode: u32, a: f32, b: f32) -> f32 {
+    match mode {
+        0 => a * b,
+        1 => join_masks(a, b).clamp(0.0, 1.0),
+        _ => join_masks(join_masks(a, 0.0), b).clamp(0.0, 1.0),
+    }
 }
 
 pub fn windows(q: Params, b: usize, s: Site) -> f32 {
@@ -963,29 +978,75 @@ pub fn windows(q: Params, b: usize, s: Site) -> f32 {
         m = match q.u(w + window::MODE) {
             0 => join_masks(m, k),
             1 => 1.0 - join_masks(1.0 - m, k),
-            _ => 1.0 - join_masks(1.0 - m, 1.0 - k),
+            _ => limit_mask(m, k),
         };
     }
     m
 }
 
 /// The node's final key. `matte` replaces the qualifier when it was already
-/// cleaned up by spatial passes; `external` is the linked node's key.
+/// cleaned up by spatial passes; `external` is the connected node's key, or else what
+/// the node's own masks select. The rules are those of DaVinci Resolve.
 pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f32) -> f32 {
     let flags = q.u(b + node::FLAGS);
     if flags & flag::KEYED == 0 {
         return 1.0;
     }
-    let mut k = windows(q, b, s) * external;
-    if flags & flag::QUALIFIER != 0 {
-        let matte =
-            matte.unwrap_or_else(|| tone_matte(q, b, clip_matte(q, b, qualify(q, b, x)), x));
-        k *= finish_matte(q, b, matte);
+    let adjusted = |k: f32, at: usize| {
+        let [gain, offset, invert] = q.v3(b + at);
+        adjust_key(k, gain, offset, invert != 0.0)
+    };
+    let windowed = q.u(b + node::WINDOW_COUNT) > 0;
+    let linked = flags & flag::LINKED != 0;
+    let qualified = flags & flag::QUALIFIER != 0;
+    let mut k = windows(q, b, s);
+    if qualified || linked {
+        let matte = if qualified {
+            let raw =
+                matte.unwrap_or_else(|| tone_matte(q, b, clip_matte(q, b, qualify(q, b, x)), x));
+            adjusted(finish_matte(q, b, raw), node::KEY_QUALIFIER)
+        } else {
+            0.0
+        };
+        let input = adjusted(external, node::KEY_INPUT);
+        // The first selection is joined with nothing, which bends it a little. Only a
+        // qualifier alone, as it comes, is taken without that.
+        let first = if windowed {
+            k
+        } else if linked {
+            input
+        } else {
+            matte
+        };
+        let plain = q.v3(b + node::KEY_QUALIFIER) == [1.0, 0.0, 0.0] && q.u(b + node::Q_MODE) != 2;
+        k = if windowed || linked || !plain {
+            join_masks(first, 0.0)
+        } else {
+            first
+        };
+        // What adds comes before what limits.
+        let matte_left = qualified && (windowed || linked);
+        let input_left = linked && windowed;
+        let matte_adds = q.f(b + node::KEY_QUALIFIER + 3) != 0.0;
+        let input_adds = q.f(b + node::KEY_INPUT + 3) != 0.0;
+        if matte_left && matte_adds {
+            k = join_masks(k, matte);
+        }
+        if input_left && input_adds {
+            k = join_masks(k, input);
+        }
+        if matte_left && !matte_adds {
+            k = limit_mask(k, matte);
+        }
+        if input_left && !input_adds {
+            k = limit_mask(k, input);
+        }
     }
-    if q.f(b + node::KEY_INVERT) != 0.0 {
-        k = 1.0 - k;
+    k = k.clamp(0.0, 1.0);
+    if !linked {
+        k *= external;
     }
-    (k * q.f(b + node::KEY_GAIN) + q.f(b + node::KEY_OFFSET)).clamp(0.0, 1.0)
+    adjusted(k, node::KEY_OUTPUT)
 }
 
 // ── Node output ─────────────────────────────────────────────────────────────

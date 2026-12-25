@@ -728,7 +728,11 @@ fn combine(@builtin(global_invocation_id) id: vec3<u32>) {
 fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let a = textureLoad(t0, vec2<i32>(id.xy), 0);
-    put(id, vec4<f32>(a.rgb, a.a * textureLoad(t1, vec2<i32>(id.xy), 0).a));
+    let b = adjust_key(textureLoad(t1, vec2<i32>(id.xy), 0).a, A.f0.xyz);
+    var k = a.a * b;
+    if A.u0.x == 1u { k = clamp(join_masks(a.a, b), 0.0, 1.0); }
+    if A.u0.x == 2u { k = clamp(join_masks(join_masks(a.a, 0.0), b), 0.0, 1.0); }
+    put(id, vec4<f32>(a.rgb, k));
 }
 
 // ── Object masks ────────────────────────────────────────────────────────────

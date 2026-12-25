@@ -1038,11 +1038,23 @@ params! {
 }
 
 params! {
-    /// The node's key: how strongly the correction applies at each pixel.
+    /// The node's key: how strongly the correction applies at each pixel. Windows,
+    /// the qualifier and the key of a connected node limit each other, or add to the
+    /// selection. Gain and offset come before an inversion.
     KeyOutput {
         gain: f32 = 1.0,
         offset: f32 = 0.0,
         invert: bool = false,
+        /// The key of the connected node.
+        input_gain: f32 = 1.0,
+        input_offset: f32 = 0.0,
+        input_invert: bool = false,
+        /// Add it to the selection instead of limiting that.
+        input_adds: bool = false,
+        /// The qualifier. Its own `invert` turns it around.
+        qualifier_gain: f32 = 1.0,
+        qualifier_offset: f32 = 0.0,
+        qualifier_adds: bool = false,
     }
 }
 

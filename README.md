@@ -266,6 +266,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
+| Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
 | Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
@@ -316,6 +317,9 @@ Crispen differs from Resolve on purpose here:
   one window's shape alters the edge of another; Crispen does not.
 - The saturation blend mode leaves pure greys grey, where Resolve turns them red.
   Linear dodge is called Add.
+- Object masks, mattes from files and depth ranges limit the rest of a node's key by
+  plain multiplication, so that their edges stay exact. How Resolve joins its Magic
+  Mask has not been measured.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in

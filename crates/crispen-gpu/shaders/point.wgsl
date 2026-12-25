@@ -519,11 +519,7 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     }
     let p = key_axes(x);
     let lum = band(b + N_Q_LUM, p.x);
-    if mode == 2u {
-        // Starts gently at the dark end and then rises in a straight line, as Resolve's.
-        let toe = max(0.5 - lum, 0.0);
-        return 1.0 - (1.0 - lum) * (8.0 / 7.0) + toe * toe * (4.0 / 7.0);
-    }
+    if mode == 2u { return lum; }
     if mode == 0u {
         let saturation = length(p.yz);
         let color = band(b + N_Q_SAT, saturation);
@@ -561,8 +557,7 @@ fn tone_matte(b: u32, k: f32, x: vec3<f32>) -> f32 {
 
 fn finish_matte(b: u32, matte: f32) -> f32 {
     let edge = P[b + N_Q_IN_OUT];
-    let k = clamp((matte - max(-edge, 0.0)) / max(1.0 - abs(edge), 1e-4), 0.0, 1.0);
-    return select(k, 1.0 - k, P[b + N_Q_INVERT] != 0.0);
+    return clamp((matte - max(-edge, 0.0)) / max(1.0 - abs(edge), 1e-4), 0.0, 1.0);
 }
 
 fn polygon_distance(at: u32, n: u32, p: vec2<f32>) -> f32 {
@@ -613,10 +608,17 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
     return select(m, 1.0 - m, P[w + W_INVERT] != 0.0) * P[w + W_OPACITY];
 }
 
-// Two selections as one, with a rounded change between close values.
+// Two selections as one, with a rounded change between close values. Can exceed 1.
 fn join_masks(a: f32, b: f32) -> f32 {
     let near = max(0.5 - abs(a - b), 0.0);
-    return clamp((max(a, b) + 0.5 * near * near - 0.125) * (8.0 / 7.0), 0.0, 1.0);
+    return (max(a, b) + 0.5 * near * near - 0.125) * (8.0 / 7.0);
+}
+
+fn limit_mask(a: f32, b: f32) -> f32 { return 1.0 - join_masks(1.0 - a, 1.0 - b); }
+
+fn adjust_key(k: f32, how: vec3<f32>) -> f32 {
+    let r = clamp(k * how.x + how.y, 0.0, 1.0);
+    return select(r, 1.0 - r, how.z != 0.0);
 }
 
 fn windows(b: u32, site: vec2<f32>, height: f32) -> f32 {
@@ -631,7 +633,7 @@ fn windows(b: u32, site: vec2<f32>, height: f32) -> f32 {
         switch pu(w + W_MODE) {
             case 0u: { m = join_masks(m, k); }
             case 1u: { m = 1.0 - join_masks(1.0 - m, k); }
-            default: { m = 1.0 - join_masks(1.0 - m, 1.0 - k); }
+            default: { m = limit_mask(m, k); }
         }
     }
     return m;
@@ -641,14 +643,36 @@ fn windows(b: u32, site: vec2<f32>, height: f32) -> f32 {
 fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f32) -> f32 {
     let flags = pu(b + N_FLAGS);
     if (flags & F_KEYED) == 0u { return 1.0; }
-    var k = windows(b, site, height) * linked;
-    if (flags & F_QUALIFIER) != 0u {
-        var q = matte;
-        if q < 0.0 { q = tone_matte(b, clip_matte(b, qualify(b, x)), x); }
-        k *= finish_matte(b, q);
+    let windowed = pu(b + N_WINDOW_COUNT) > 0u;
+    let has_input = (flags & F_LINKED) != 0u;
+    let qualified = (flags & F_QUALIFIER) != 0u;
+    var k = windows(b, site, height);
+    if qualified || has_input {
+        let how = p4(b + N_KEY_QUALIFIER);
+        var q = 0.0;
+        if qualified {
+            q = matte;
+            if q < 0.0 { q = tone_matte(b, clip_matte(b, qualify(b, x)), x); }
+            q = adjust_key(finish_matte(b, q), how.xyz);
+        }
+        let how_input = p4(b + N_KEY_INPUT);
+        let input = adjust_key(linked, how_input.xyz);
+        // The first selection is joined with nothing, which bends it a little. Only a
+        // qualifier alone, as it comes, is taken without that.
+        if !windowed { k = select(q, input, has_input); }
+        let plain = all(how.xyz == vec3<f32>(1.0, 0.0, 0.0)) && pu(b + N_Q_MODE) != 2u;
+        if windowed || has_input || !plain { k = join_masks(k, 0.0); }
+        // What adds comes before what limits.
+        let q_left = qualified && (windowed || has_input);
+        let input_left = has_input && windowed;
+        if q_left && how.w != 0.0 { k = join_masks(k, q); }
+        if input_left && how_input.w != 0.0 { k = join_masks(k, input); }
+        if q_left && how.w == 0.0 { k = limit_mask(k, q); }
+        if input_left && how_input.w == 0.0 { k = limit_mask(k, input); }
     }
-    if P[b + N_KEY_INVERT] != 0.0 { k = 1.0 - k; }
-    return clamp(k * P[b + N_KEY_GAIN] + P[b + N_KEY_OFFSET], 0.0, 1.0);
+    k = clamp(k, 0.0, 1.0);
+    if !has_input { k *= linked; }
+    return adjust_key(k, p3(b + N_KEY_OUTPUT));
 }
 
 // ── Node output ─────────────────────────────────────────────────────────────

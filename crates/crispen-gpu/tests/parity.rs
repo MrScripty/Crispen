@@ -423,6 +423,46 @@ fn every_tool_matches_the_reference() {
     g.add_outside(after).unwrap();
     cases.push(mixers);
 
+    // Every way to join a window, a qualifier and one, two or three connected keys.
+    for i in 0..48u32 {
+        let (adds, windowed, sources) = (i & 3, i & 4 != 0, i / 8 % 3 + 1);
+        let mut joined = Case::new("joined keys", |_| {});
+        let g = &mut joined.graph;
+        let window = |softness, size| Window {
+            shape: WindowShape::Circle { softness },
+            size: [size, size],
+            ..Default::default()
+        };
+        for n in 1..=sources {
+            if n > 1 {
+                g.append(Corrector::default());
+            }
+            let window = window(0.3, 0.15 * n as f32);
+            g.corrector_mut(n).unwrap().windows.push(window);
+        }
+        let last = g.append(Corrector::default());
+        for n in 1..=sources {
+            g.add_key(n, last).unwrap();
+        }
+        let c = g.corrector_mut(last).unwrap();
+        c.primaries.gain.master = 1.3;
+        if windowed {
+            c.windows.push(window(0.5, 0.35));
+        }
+        if i >= 24 {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Luma;
+            (c.qualifier.luminance.low, c.qualifier.luminance.low_soft) = (0.4, 0.6);
+            c.qualifier.invert = i & 1 != 0;
+        }
+        (c.key.input_adds, c.key.qualifier_adds) = (adds & 1 != 0, adds & 2 != 0);
+        (c.key.input_gain, c.key.input_offset) = (0.8, 0.1);
+        (c.key.qualifier_gain, c.key.gain, c.key.invert) = (0.9, 0.95, i % 5 == 0);
+        c.key.input_invert = i % 3 == 0;
+        joined.tolerance = 2e-3;
+        cases.push(joined);
+    }
+
     let mut sized = Case::new("sizing", |_| {});
     sized.sizing = Sizing {
         pan: 0.05,
