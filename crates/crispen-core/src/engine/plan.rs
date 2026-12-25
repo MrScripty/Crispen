@@ -174,6 +174,18 @@ pub enum Op {
     /// motion nearby. `u = [node, motion scale]`, `f = [half the exposure in
     /// frames, longest way in pixels]`.
     MotionBlur,
+    /// The logarithm of the light in blocks of `u[1]`² pixels, and in alpha how
+    /// far it is above black. `u = [node, factor]`.
+    FlickerLevel,
+    /// How much brighter a neighbouring frame is, times a weight in alpha.
+    /// Inputs: level, the neighbour's level, a first guess. With a guess (`u[0]`)
+    /// what is far from it counts less, since something else moved there.
+    FlickerShift,
+    /// Add up what frames differ by, and in alpha how many count. Inputs: sum,
+    /// first guess, final shift. `u = [is the first]`.
+    FlickerSum,
+    /// Inputs: picture, sum. `u = [node]`, `f = [amount]`.
+    FlickerFix,
     /// How much a pixel stands out from both neighbours. Inputs: picture,
     /// earlier, later. `f = [threshold]`.
     FindDirt,
@@ -1416,6 +1428,65 @@ impl<'a> Builder<'a> {
         Ok(self.pass(Op::FixDirt, &[source, a, b, found], size, &[], &[]))
     }
 
+    /// Bring the light of every area to its average over some frames. As many are
+    /// taken before as after, so that what changes steadily stays as it is.
+    fn even_out(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        amount: f32,
+        block: usize,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let at = self.frame;
+        let last = self.rq.frames.max(at + 1) - 1;
+        let reach = match at.min(last - at) {
+            // Close to the ends there is more to gain from other frames.
+            0 | 1 => MAX_TEMPORAL,
+            n => n.min(MAX_TEMPORAL),
+        };
+        let frames = at.saturating_sub(reach)..=(at + reach).min(last);
+        let factor = self.size()[1].div_ceil(90);
+        let small = self.size().map(|s| s.div_ceil(factor));
+        let sigma = small[1] as f32 * 0.2;
+        let u = [block as u32, factor];
+        let own = self.pass(Op::FlickerLevel, &[source], small, &u, &[]);
+        let levels = self.pyramid(source);
+        let mut sum = None;
+        for frame in frames.filter(|f| *f != at) {
+            let other = self.neighbour(g, node, frame)?;
+            // Motion is looked for in a frame of about the same light. Otherwise
+            // the search would find places as bright as here, and no flicker.
+            let level = self.pass(Op::FlickerLevel, &[other], small, &u, &[]);
+            let rough = self.pass(Op::FlickerShift, &[own, level, own], small, &[0], &[]);
+            let rough = self.average(rough, sigma);
+            let rough = self.pass(Op::FlickerSum, &[own, rough, rough], small, &[1], &[]);
+            let block = [block as u32];
+            // The sum of one frame counts half.
+            let alike = self.pass(
+                Op::FlickerFix,
+                &[other, rough],
+                self.size(),
+                &block,
+                &[-2.0],
+            );
+            let motion = self.motion(&levels, alike, false);
+            let scale = [motion_scale(&levels)];
+            let other = self.pass(Op::Warp, &[other, motion], self.size(), &scale, &[]);
+            let other = self.pass(Op::FlickerLevel, &[other], small, &u, &[]);
+            let guess = self.pass(Op::FlickerShift, &[own, other, own], small, &[0], &[]);
+            let guess = self.average(guess, sigma);
+            let shift = self.pass(Op::FlickerShift, &[own, other, guess], small, &[1], &[]);
+            let shift = self.average(shift, sigma);
+            let inputs = [sum.unwrap_or(own), guess, shift];
+            let first = [sum.is_none() as u32];
+            sum = Some(self.pass(Op::FlickerSum, &inputs, small, &first, &[]));
+        }
+        let Some(sum) = sum else { return Ok(source) };
+        let u = [block as u32];
+        Ok(self.pass(Op::FlickerFix, &[source, sum], self.size(), &u, &[amount]))
+    }
+
     /// Average a node's input with neighbouring frames along the motion.
     fn temporal(
         &mut self,
@@ -1529,6 +1600,10 @@ impl<'a> Builder<'a> {
                     let here = self.frame == self.rq.frame;
                     let dirt = corrector.repair.dirt;
                     let mut clean = source;
+                    let flicker = corrector.repair.flicker;
+                    if flicker > 0.0 && here {
+                        clean = self.even_out(g, n, flicker.min(1.0), block, clean)?;
+                    }
                     if dirt > 0.0 && here {
                         clean = self.remove_dirt(g, n, dirt, clean)?;
                     }
@@ -2398,6 +2473,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || looks_around(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
+        || c.repair.flicker > 0.0
         || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.skin.amount > 0.0

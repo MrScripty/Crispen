@@ -330,6 +330,66 @@ fn retouch(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(mix(g.rgb, smoothed, A.f0.x), g.a));
 }
 
+// ── Flicker ─────────────────────────────────────────────────────────────────
+
+@compute @workgroup_size(8, 8)
+fn flicker_level(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let factor = i32(A.u0.y);
+    var sum = vec3<f32>(0.0);
+    for (var j = 0; j < factor; j++) {
+        for (var i = 0; i < factor; i++) {
+            let v = load(t0, vec2<i32>(id.xy) * factor + vec2<i32>(i, j)).rgb;
+            sum += max(decode(t, v), vec3<f32>(0.0));
+        }
+    }
+    let lin = sum / f32(factor * factor);
+    let y = dot(LUMA, lin);
+    put(id, vec4<f32>(log2(lin + 1e-3), y / (y + 0.01)));
+}
+
+@compute @workgroup_size(8, 8)
+fn flicker_shift(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let a = textureLoad(t0, p, 0);
+    let b = textureLoad(t1, p, 0);
+    let shift = b.rgb - a.rgb;
+    var w = min(a.a, b.a);
+    if A.u0.x != 0u {
+        let guess = textureLoad(t2, p, 0);
+        let off = shift - guess.rgb / max(guess.a, 1e-6);
+        w *= exp(-dot(off, off) * 12.0);
+    }
+    put(id, vec4<f32>(shift * w, w));
+}
+
+@compute @workgroup_size(8, 8)
+fn flicker_sum(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var sum = vec4<f32>(0.0);
+    if A.u0.x == 0u { sum = textureLoad(t0, p, 0); }
+    let guess = textureLoad(t1, p, 0);
+    let shift = textureLoad(t2, p, 0);
+    let v = shift.rgb / max(shift.a, 1e-6);
+    // Not after a cut, where little agrees, nor in a fast fade.
+    let agree = ramp(0.1, 0.4, shift.a / max(guess.a, 1e-6));
+    let most = max(max(abs(v.r), abs(v.g)), abs(v.b));
+    put(id, sum + vec4<f32>(v, 1.0) * agree * (1.0 - ramp(0.8, 1.6, most)));
+}
+
+@compute @workgroup_size(8, 8)
+fn flicker_fix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let sum = soft(t1, id);
+    let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    // The frame itself counts too, and differs by nothing.
+    put(id, vec4<f32>(encode(t, lin * exp2(sum.rgb / (1.0 + sum.a) * A.f0.x)), 1.0));
+}
+
 // ── Haze ────────────────────────────────────────────────────────────────────
 
 fn darkest(v: vec3<f32>) -> f32 { return min(min(v.r, v.g), v.b); }

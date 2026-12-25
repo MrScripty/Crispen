@@ -83,6 +83,12 @@ makes undo work.
 Parts of a face are masks too, drawn as ovals around the eyes, nose and mouth that
 a small network finds on each frame.
 
+Flicker removal compares the light of each area with up to five frames on each side,
+lined up along the motion, and brings it to their average. Taking as many frames
+before as after leaves steady changes such as fades alone. Neighbouring frames are
+brought to about the same light before the search for motion, which would otherwise
+find places of equal brightness and hide the flicker.
+
 Lens blur gathers discs in linear light from a picture shrunk so far that no disc is
 wider than 24 pixels. What is in front of the focus and the rest are gathered
 separately, so a sharp thing does not smear into the blur behind it and a blurred

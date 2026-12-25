@@ -1084,7 +1084,8 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("lens blur", c.lens_blur.radius > 0.0);
     drop("mist", c.mist.amount > 0.0);
     drop("motion blur", c.motion_blur.shutter > 0.0);
-    drop("dirt removal", c.repair != d.repair);
+    drop("dirt removal", c.repair.dirt > 0.0);
+    drop("flicker removal", c.repair.flicker > 0.0);
     drop("grain", c.grain.amount > 0.0);
     drop("midtone detail", c.primaries.midtone_detail != 0.0);
     drop(
