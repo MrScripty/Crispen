@@ -1,0 +1,450 @@
+//! The second half of SAM 2.1 (small): draws the outline of what someone points at,
+//! from what the encoder made of the picture.
+//!
+//! A few tokens stand for the points and for the answers. In two rounds they look at
+//! each other and at the picture, and the picture looks at them. Then the picture is
+//! enlarged, and each answer tells which of its places belong to the object.
+
+use std::f32::consts::TAU;
+
+use crate::context::{Context, GpuError};
+use crate::encoder::{PICTURE_SIDE, VIEW_GROUPS};
+use crate::layers::{Kind, Layers, Machine, NOTHING, Step};
+use crate::network::Numbers;
+
+/// Rows and columns of an outline.
+pub const OUTLINE_SIDE: usize = 256;
+/// Outlines that are suggested for each question.
+const OUTLINES: usize = 3;
+/// Points that one question can have.
+pub const MOST_POINTS: usize = TOKENS as usize - OWN - 1;
+
+/// Tokens that there is room for. The first are the network's own: whether there is an
+/// object, how good the outlines are, and one for each of four outlines.
+const TOKENS: u32 = 64;
+const OWN: usize = 6;
+const CHANNELS: u32 = 256;
+/// Rows and columns of the coarsest view of the picture.
+const SIDE: u32 = 64;
+const HEADS: u32 = 8;
+
+/// Places for values, in groups of four channels. The view comes first: the fine, the
+/// middle and the coarse one.
+const FINE: u32 = 0;
+const MIDDLE: u32 = 256 * 256 * 8;
+const PICTURE: u32 = MIDDLE + 128 * 128 * 16;
+/// The tokens as they were given, which tell their places, and as they are now.
+const GIVEN: u32 = VIEW_GROUPS;
+const NOW: u32 = GIVEN + TOKENS * 64;
+/// How many tokens there are.
+const COUNT: u32 = NOW + TOKENS * 64;
+/// Both with their places added.
+const PLACED: u32 = COUNT + 4;
+const PICTURE_PLACED: u32 = PLACED + TOKENS * 64;
+const QUERIES: u32 = PICTURE_PLACED + SIDE * SIDE * 64;
+const KEYS: u32 = QUERIES + SIDE * SIDE * 32;
+const VALUES: u32 = KEYS + SIDE * SIDE * 32;
+const FOUND: u32 = VALUES + SIDE * SIDE * 32;
+/// Between two layers for each token by itself.
+const BETWEEN: u32 = FOUND + SIDE * SIDE * 32;
+const LARGE: u32 = BETWEEN + TOKENS * 512;
+const LARGER: u32 = LARGE + 128 * 128 * 16;
+/// What each outline looks for. All four tokens go through the layers of each.
+const WANTED: u32 = LARGER + 256 * 256 * 8;
+/// How good the outlines are, in the second of four tokens, and then the outlines.
+const RESULT: u32 = WANTED + 4 * 4 * 8;
+const TOTAL: u32 = RESULT + 4 + (OUTLINE_SIDE * OUTLINE_SIDE) as u32;
+
+/// Rows and columns, which only count together.
+const ALL_TOKENS: [u32; 2] = [TOKENS, 1];
+const WHOLE: [u32; 2] = [SIDE; 2];
+
+pub struct OutlineNetwork {
+    machine: Machine,
+    own: Vec<f32>,
+    /// For the places of points: how the waves run, and what is added for each kind.
+    waves: Vec<f32>,
+    kinds: Vec<f32>,
+    no_point: Vec<f32>,
+}
+
+/// Outlines of [`OUTLINE_SIDE`]² numbers one after the other, positive on the object,
+/// and how good the network thinks they are, 0 to 1.
+pub struct Outlines {
+    pub scores: Vec<f32>,
+    pub outlines: Vec<f32>,
+}
+
+impl OutlineNetwork {
+    /// From the decoder's ONNX file and the one with its weights. `None` if they are
+    /// not of the network that this was written for, or the GPU cannot hold it.
+    pub fn new(ctx: &Context, structure: &[u8], weights: &[u8]) -> Option<Self> {
+        Self::with_numbers(ctx, Numbers::of(&ctx.device), structure, weights)
+    }
+
+    pub(crate) fn with_numbers(
+        ctx: &Context,
+        numbers: Numbers,
+        structure: &[u8],
+        weights: &[u8],
+    ) -> Option<Self> {
+        if !Machine::fits(ctx, numbers, TOTAL) {
+            return None;
+        }
+        let mut l = Layers::new(structure, weights)?;
+        l.in_order_of_numbers();
+        network(&mut l)?;
+        let count = CHANNELS as usize;
+        let own = l.named("/mask_decoder/Expand_output_0", OWN * count)?;
+        let prompt = "prompt_encoder";
+        let waves = l.named(
+            &format!("{prompt}.shared_embedding.positional_embedding"),
+            count,
+        )?;
+        let kinds = l.named(&format!("{prompt}.point_embed.weight"), 4 * count)?;
+        let no_point = l.named(&format!("{prompt}.not_a_point_embed.weight"), count)?;
+        let parts = l.finish()?;
+        Some(Self {
+            machine: Machine::new(ctx, numbers, parts, CHANNELS / HEADS, TOTAL),
+            own,
+            waves,
+            kinds,
+            no_point,
+        })
+    }
+
+    /// Outlines for points in a picture that the encoder has studied. Points are places
+    /// in that picture and their kinds: 0 not on the object, 1 on it, 2 and 3 the top
+    /// left and bottom right corner of an area around it.
+    pub fn run(&self, view: &[f32], points: &[([f32; 2], u32)]) -> Result<Outlines, GpuError> {
+        let fits = view.len() == VIEW_GROUPS as usize * 4
+            && points.len() <= MOST_POINTS
+            && points.iter().all(|p| p.1 < 4);
+        if !fits {
+            return Err(GpuError::BadPixels);
+        }
+        let mut tokens = self.own.clone();
+        for (at, kind) in points {
+            let at = at.map(|v| (v + 0.5) / PICTURE_SIDE as f32 * 2.0 - 1.0);
+            let half = CHANNELS as usize / 2;
+            let angle = |i: usize| (at[0] * self.waves[i] + at[1] * self.waves[half + i]) * TAU;
+            let place = (0..half)
+                .map(|i| angle(i).sin())
+                .chain((0..half).map(|i| angle(i).cos()));
+            let kind = &self.kinds[*kind as usize * CHANNELS as usize..];
+            tokens.extend(place.zip(kind).map(|(p, k)| p + k));
+        }
+        // The network was trained with one that means nothing at the end.
+        tokens.extend(&self.no_point);
+        let count = [[(tokens.len() / CHANNELS as usize) as f32, 0.0, 0.0, 0.0]];
+        tokens.resize((TOKENS * CHANNELS) as usize, 0.0);
+        let inputs = [
+            (FINE, view.as_chunks().0),
+            (GIVEN, tokens.as_chunks().0),
+            (COUNT, &count),
+        ];
+        let out = self.machine.run(&inputs, RESULT..TOTAL)?;
+        let (scores, places) = out.split_at(4);
+        // The first of four is meant for questions with a single answer.
+        Ok(Outlines {
+            scores: scores[1][1..]
+                .iter()
+                .map(|v| 1.0 / (1.0 + (-v).exp()))
+                .collect(),
+            outlines: (1..=OUTLINES)
+                .flat_map(|k| places.iter().map(move |p| p[k]))
+                .collect(),
+        })
+    }
+}
+
+fn network(l: &mut Layers) -> Option<()> {
+    const DECODER: &str = "mask_decoder";
+    let cells = (SIDE * SIDE) as usize;
+    let count = CHANNELS as usize;
+    let nothing_drawn = l.named("onnx::Expand_2049", count)?;
+    let nothing_drawn = l.vectors(&nothing_drawn.repeat(cells));
+    let places = l.named("/Expand_22_output_0", cells * count)?;
+    let places: Vec<f32> = (0..cells * count)
+        .map(|i| places[i % count * cells + i / count])
+        .collect();
+    let places = l.vectors(&places);
+    l.sum(WHOLE, CHANNELS, [PICTURE, NOTHING, nothing_drawn], PICTURE);
+
+    let transformer = format!("{DECODER}.transformer");
+    for round in 0..2 {
+        let name = format!("{transformer}.layers.{round}");
+        let part = |p: &str| format!("{name}.{p}");
+        let norm = |l: &mut Layers, n, size, at| {
+            l.norm(
+                &part(&format!("layer_norm{n}")),
+                CHANNELS,
+                [size; 2],
+                [at; 2],
+            )
+        };
+        // Tokens look at each other. At first they are nothing but their places.
+        let (mut from, mut now) = (Side::tokens(GIVEN), GIVEN);
+        if round > 0 {
+            l.sum(ALL_TOKENS, CHANNELS, [NOW, GIVEN, NOTHING], PLACED);
+            (from, now) = (Side::tokens(PLACED), NOW);
+        }
+        look(
+            l,
+            &part("self_attn"),
+            CHANNELS,
+            from,
+            [from.at, now],
+            from,
+            NOW,
+        )?;
+        l.last().plus = if round > 0 { NOW } else { NOTHING };
+        norm(l, 1, ALL_TOKENS, NOW)?;
+
+        l.sum(ALL_TOKENS, CHANNELS, [NOW, GIVEN, NOTHING], PLACED);
+        l.sum(WHOLE, CHANNELS, [PICTURE, NOTHING, places], PICTURE_PLACED);
+        let (tokens, picture) = (Side::tokens(PLACED), Side::picture());
+        let cross = part("cross_attn_token_to_image");
+        look(
+            l,
+            &cross,
+            CHANNELS / 2,
+            tokens,
+            [PICTURE_PLACED, PICTURE],
+            picture,
+            NOW,
+        )?;
+        l.last().plus = NOW;
+        norm(l, 2, ALL_TOKENS, NOW)?;
+
+        let wide = [CHANNELS, CHANNELS * 8];
+        let bias = part("mlp.proj_in.bias");
+        l.linear(&bias, None, ALL_TOKENS, wide, [NOW, BETWEEN])?;
+        l.last().special = 2;
+        let bias = part("mlp.proj_out.bias");
+        l.linear(&bias, None, ALL_TOKENS, [wide[1], wide[0]], [BETWEEN, NOW])?;
+        l.last().plus = NOW;
+        norm(l, 3, ALL_TOKENS, NOW)?;
+
+        l.sum(ALL_TOKENS, CHANNELS, [NOW, GIVEN, NOTHING], PLACED);
+        let cross = part("cross_attn_image_to_token");
+        look(
+            l,
+            &cross,
+            CHANNELS / 2,
+            picture,
+            [PLACED, NOW],
+            tokens,
+            PICTURE,
+        )?;
+        l.last().plus = PICTURE;
+        norm(l, 4, WHOLE, PICTURE)?;
+    }
+    l.sum(ALL_TOKENS, CHANNELS, [NOW, GIVEN, NOTHING], PLACED);
+    l.sum(WHOLE, CHANNELS, [PICTURE, NOTHING, places], PICTURE_PLACED);
+    let last = format!("{transformer}.final_attn_token_to_image");
+    let (tokens, picture) = (Side::tokens(PLACED), Side::picture());
+    look(
+        l,
+        &last,
+        CHANNELS / 2,
+        tokens,
+        [PICTURE_PLACED, PICTURE],
+        picture,
+        NOW,
+    )?;
+    l.last().plus = NOW;
+    let last = format!("{transformer}.layer_norm_final_attn");
+    l.norm(&last, CHANNELS, [ALL_TOKENS; 2], [NOW; 2])?;
+
+    let first = format!("{DECODER}.upscale_conv1");
+    l.enlarge(&first, 2, SIDE, [CHANNELS, 64], [PICTURE, LARGE])?;
+    let (large, larger) = ([SIDE * 2; 2], [SIDE * 4; 2]);
+    l.sum(large, 64, [LARGE, MIDDLE, NOTHING], LARGE);
+    let norm = format!("{DECODER}.upscale_layer_norm");
+    l.norm(&norm, 64, [large; 2], [LARGE; 2])?;
+    l.sum(large, 64, [LARGE, NOTHING, NOTHING], LARGE);
+    l.last().special = 1;
+    let second = format!("{DECODER}.upscale_conv2");
+    l.enlarge(&second, 2, SIDE * 2, [64, 32], [LARGE, LARGER])?;
+    l.sum(larger, 32, [LARGER, FINE, NOTHING], LARGER);
+    l.last().special = 1;
+
+    // Three layers for each answer.
+    let mut answer = |name: &str, src: u32, to: u32, dst: u32| {
+        let bias = |p: &str| format!("{DECODER}.{name}.{p}.bias");
+        let (four, same) = ([4, 1], [CHANNELS; 2]);
+        let next = BETWEEN + 4 * 64;
+        l.linear(&bias("proj_in"), None, four, same, [src, BETWEEN])?;
+        l.last().special = 2;
+        l.linear(&bias("layers.0"), None, four, same, [BETWEEN, next])?;
+        l.last().special = 2;
+        l.linear(&bias("proj_out"), None, four, [CHANNELS, to], [next, dst])
+    };
+    for i in 0..4 {
+        let name = format!("output_hypernetworks_mlps.{i}");
+        answer(&name, NOW + 2 * 64, 32, WANTED + i * 4 * 8)?;
+    }
+    answer("iou_prediction_head", NOW, 4, RESULT)?;
+    let s = Step {
+        size: larger,
+        groups_in: 8,
+        src: LARGER,
+        plus: WANTED,
+        dst: RESULT + 4,
+        ..Step::default()
+    };
+    l.steps.push((Kind::Compare, s));
+    // Whether the object is there at all, which nobody asks.
+    l.leave_out(3)
+}
+
+/// One side of a look: tokens or the picture.
+#[derive(Clone, Copy)]
+struct Side {
+    size: [u32; 2],
+    at: u32,
+    /// Where it is kept how many of them mean something.
+    count: u32,
+}
+
+impl Side {
+    fn tokens(at: u32) -> Self {
+        Self {
+            size: ALL_TOKENS,
+            at,
+            count: COUNT,
+        }
+    }
+
+    fn picture() -> Self {
+        Self {
+            size: WHOLE,
+            at: PICTURE_PLACED,
+            count: NOTHING,
+        }
+    }
+}
+
+/// `asking` looks at `other`, whose keys and values are made of what is at two places.
+fn look(
+    l: &mut Layers,
+    name: &str,
+    channels: u32,
+    asking: Side,
+    [keys, values]: [u32; 2],
+    other: Side,
+    dst: u32,
+) -> Option<()> {
+    let bias = |p: &str| format!("{name}.{p}_proj.bias");
+    let to = [CHANNELS, channels];
+    let places = |src, dst| [src, dst];
+    l.linear(
+        &bias("q"),
+        None,
+        asking.size,
+        to,
+        places(asking.at, QUERIES),
+    )?;
+    l.linear(&bias("k"), None, other.size, to, places(keys, KEYS))?;
+    l.linear(&bias("v"), None, other.size, to, places(values, VALUES))?;
+    let s = Step {
+        size: asking.size,
+        groups_in: channels / 4 / HEADS,
+        heads: HEADS,
+        src: QUERIES,
+        plus: KEYS,
+        scores: VALUES,
+        offsets: other.count,
+        count: other.size[0] * other.size[1],
+        dst: FOUND,
+        ..Step::default()
+    };
+    let kind = match other.count {
+        NOTHING => Kind::ManyKeys,
+        _ => Kind::FewKeys,
+    };
+    l.steps.push((kind, s));
+    l.linear(
+        &bias("o"),
+        None,
+        asking.size,
+        [channels, CHANNELS],
+        [FOUND, dst],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crispen_segment::{Elsewhere, GRID, Model, Prompt, SIDE, Segment};
+
+    use super::*;
+    use crate::encoder::ObjectEncoder;
+
+    #[test]
+    fn outlines_are_those_of_the_cpu() {
+        let Some(folder) = std::env::var_os("CRISPEN_MODELS") else {
+            eprintln!("skipped: CRISPEN_MODELS is not set");
+            return;
+        };
+        let folder = std::path::Path::new(&folder);
+        // Two discs on a wall, one of which has a hole.
+        let pixel = |x: usize, y: usize| {
+            let away =
+                |cx: f32, cy: f32| (x as f32 / SIDE as f32 - cx).hypot(y as f32 / SIDE as f32 - cy);
+            match (away(0.35, 0.4), away(0.7, 0.65)) {
+                (r, _) if r < 0.15 && r > 0.05 => [0.8, 0.3, 0.2],
+                (_, r) if r < 0.12 => [0.2, 0.5, 0.8],
+                _ => [0.3 + y as f32 * 1e-4, 0.4, 0.45],
+            }
+        };
+        let some = |points: &[[f32; 2]], area| Prompt {
+            points: points.to_vec(),
+            area,
+        };
+        let questions = [
+            some(&[[0.35, 0.3]], None),
+            some(&[[0.35, 0.3], [0.45, 0.4]], None),
+            some(&[[0.7, 0.65]], Some([0.56, 0.5, 0.84, 0.8])),
+            some(&[[0.21, 0.4]; 30], None),
+            some(&[[0.9, 0.1]], None),
+        ];
+        let answers = |m: &Model| {
+            let view = m.view(1, &pixel).unwrap();
+            questions.each_ref().map(|q| m.outlines(&view, q).unwrap())
+        };
+        let ctx = Context::headless().unwrap();
+        assert!(OutlineNetwork::new(&ctx, &[], &[]).is_none());
+        let on_cpu = answers(&Model::open(folder).unwrap());
+        for numbers in [Numbers::of(&ctx.device), Numbers::Single] {
+            let model = Model::open_with(folder, |[a, b, c, d]| {
+                let study = ObjectEncoder::new(&ctx, a, b).unwrap();
+                let outline = OutlineNetwork::with_numbers(&ctx, numbers, c, d).unwrap();
+                let bad = outline.run(&[0.0; 8], &[]);
+                assert!(matches!(bad, Err(GpuError::BadPixels)));
+                Some(Elsewhere {
+                    study: Box::new(move |p| study.run(p).map_err(|e| e.to_string())),
+                    outline: Box::new(move |view, points| {
+                        let o = outline.run(&view.0, points).map_err(|e| e.to_string())?;
+                        Ok((o.scores, o.outlines))
+                    }),
+                })
+            });
+            for (n, (a, b)) in on_cpu.iter().zip(answers(&model.unwrap())).enumerate() {
+                assert_eq!((a.len(), b.len()), (OUTLINES, OUTLINES));
+                for (a, b) in a.iter().zip(&b) {
+                    let pairs = a.outline.iter().zip(&b.outline);
+                    let off = pairs.map(|(a, b)| (a - b).abs()).sum::<f32>();
+                    let off = off / (GRID * GRID) as f32;
+                    assert!(
+                        (a.score - b.score).abs() < 0.01,
+                        "{n}: {} {}",
+                        a.score,
+                        b.score
+                    );
+                    assert!(off < 0.005, "{n}: {off}");
+                }
+            }
+        }
+    }
+}

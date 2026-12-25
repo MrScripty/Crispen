@@ -106,19 +106,28 @@ fn good(
 
 /// Find an object again, given where its outline should be now. `None` means it
 /// is not there any more.
-pub fn follow(expected: &[f32], ask: Ask) -> Result<Option<Vec<f32>>, SegmentError> {
+pub fn follow(
+    expected: &[f32],
+    ask: &(dyn Fn(&Prompt) -> Result<Vec<Candidate>, SegmentError> + Sync),
+) -> Result<Option<Vec<f32>>, SegmentError> {
     let Some(area) = bounds(expected) else {
         return Ok(None);
     };
     let points = inner_points(expected, 3);
-    let mut found = ask(&Prompt {
-        points: points.clone(),
-        area: Some(area),
-    })?;
-    found.extend(ask(&Prompt {
-        points: points.clone(),
-        area: None,
-    })?);
+    let look = |area| {
+        ask(&Prompt {
+            points: points.clone(),
+            area,
+        })
+    };
+    let (inside, anywhere) = std::thread::scope(|threads| {
+        let inside = threads.spawn(|| look(Some(area)));
+        let anywhere = look(None);
+        let crashed = |_| Err(SegmentError::Model("it crashed".into()));
+        (inside.join().unwrap_or_else(crashed), anywhere)
+    });
+    let mut found = inside?;
+    found.extend(anywhere?);
     let best = found
         .into_iter()
         .map(|c| without_specks(c.outline, &points))
@@ -331,22 +340,24 @@ mod tests {
     #[test]
     fn an_object_is_followed_until_it_is_gone() {
         let now = disc(0.42, 0.4, 0.2);
-        let mut asked = Vec::new();
-        let mut ask = |p: &Prompt| {
-            asked.push(p.clone());
+        let asked = std::sync::Mutex::new(Vec::new());
+        let ask = |p: &Prompt| {
+            asked.lock().unwrap().push(p.clone());
             Ok(vec![
                 suggestion(disc(0.42, 0.3, 0.05), 0.99),
                 suggestion(now.clone(), 0.8),
             ])
         };
-        let found = follow(&disc(0.4, 0.4, 0.2), &mut ask).unwrap();
+        let found = follow(&disc(0.4, 0.4, 0.2), &ask).unwrap();
         assert_eq!(found, Some(now.clone()));
-        assert_eq!(follow(&disc(0.8, 0.8, 0.1), &mut ask).unwrap(), None);
-        assert_eq!(follow(&vec![0.0; GRID * GRID], &mut ask).unwrap(), None);
+        assert_eq!(follow(&disc(0.8, 0.8, 0.1), &ask).unwrap(), None);
+        assert_eq!(follow(&vec![0.0; GRID * GRID], &ask).unwrap(), None);
+        let asked = asked.into_inner().unwrap();
         for p in &asked[0].points {
             assert!(covers(&disc(0.4, 0.4, 0.2), p));
         }
-        let area = asked[0].area.unwrap();
+        // Asked with and without an area, in any order.
+        let area = asked[..2].iter().find_map(|p| p.area).unwrap();
         for (a, b) in area.iter().zip([0.2, 0.2, 0.6, 0.6]) {
             assert!((a - b).abs() < 0.01, "{area:?}");
         }

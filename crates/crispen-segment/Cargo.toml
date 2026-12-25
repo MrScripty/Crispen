@@ -7,6 +7,7 @@ license.workspace = true
 description = "Finds objects, faces and depth in pictures with small neural networks"
 
 [dependencies]
+rayon.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

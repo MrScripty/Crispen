@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use rayon::prelude::*;
 use tract_linalg::multithread::multithread_tract_scope;
 use tract_onnx::prelude::*;
 
@@ -32,7 +33,7 @@ pub trait SeeDepth: Send + Sync {
     fn depth(
         &self,
         sharing: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> Result<Vec<f32>, SegmentError>;
 }
 
@@ -90,10 +91,11 @@ impl SeeDepth for DepthModel {
     fn depth(
         &self,
         sharing: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> Result<Vec<f32>, SegmentError> {
         let n = self.side();
         let picture: Vec<[f32; 4]> = (0..n * n)
+            .into_par_iter()
             .map(|i| {
                 let c = pixel(i % n, i / n);
                 let scaled = |k: usize| (c[k].clamp(0.0, 1.0) - MEAN[k]) / SPREAD[k];

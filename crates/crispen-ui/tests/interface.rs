@@ -937,7 +937,7 @@ fn an_object_is_graded_alone_after_a_click() {
         fn view(
             &self,
             _: usize,
-            _: &dyn Fn(usize, usize) -> [f32; 3],
+            _: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
         ) -> Result<View, SegmentError> {
             Ok(View(Vec::new()))
         }
@@ -1004,7 +1004,7 @@ fn depth_is_found_and_a_light_is_dragged() {
         fn depth(
             &self,
             _: usize,
-            _: &dyn Fn(usize, usize) -> [f32; 3],
+            _: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
         ) -> Result<Vec<f32>, SegmentError> {
             Ok((0..DEPTH_GRID * DEPTH_GRID)
                 .map(|i| (i % DEPTH_GRID) as f32)

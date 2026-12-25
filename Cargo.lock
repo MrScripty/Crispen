@@ -867,6 +867,7 @@ version = "0.2.0"
 dependencies = [
  "bytemuck",
  "crispen-core",
+ "crispen-segment",
  "half",
  "pollster",
  "rayon",
@@ -966,6 +967,7 @@ dependencies = [
 name = "crispen-segment"
 version = "0.2.0"
 dependencies = [
+ "rayon",
  "serde",
  "sha2",
  "thiserror 2.0.18",

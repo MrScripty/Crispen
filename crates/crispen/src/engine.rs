@@ -232,15 +232,29 @@ impl Engine {
         (kind != crispen_gpu::wgpu::DeviceType::Cpu).then(|| r.context())
     }
 
-    /// Runs the slow part of finding objects on this engine's GPU, if it can.
+    /// Finds objects on this engine's GPU, if it can.
     #[cfg(all(feature = "objects", feature = "gpu"))]
-    pub(crate) fn encoder(
+    pub(crate) fn object_network(
         &self,
-        structure: &[u8],
-        weights: &[u8],
-    ) -> Option<crispen_segment::Encode> {
-        let e = crispen_gpu::ObjectEncoder::new(self.network_gpu()?, structure, weights)?;
-        Some(Box::new(move |p| e.run(p).map_err(|e| e.to_string())))
+        [study, study_weights, outline, outline_weights]: [&[u8]; 4],
+    ) -> Option<crispen_segment::Elsewhere> {
+        let ctx = self.network_gpu()?;
+        let (study, outline) = rayon::join(
+            || crispen_gpu::ObjectEncoder::new(ctx, study, study_weights),
+            || crispen_gpu::OutlineNetwork::new(ctx, outline, outline_weights),
+        );
+        let (study, outline) = (study?, outline?);
+        Some(crispen_segment::Elsewhere {
+            study: Box::new(move |p| study.run(p).map_err(|e| e.to_string())),
+            outline: Box::new(move |view, points| {
+                let most = crispen_gpu::MOST_POINTS;
+                if points.len() > most {
+                    return Err(format!("no more than {most} points can be used"));
+                }
+                let o = outline.run(&view.0, points).map_err(|e| e.to_string())?;
+                Ok((o.scores, o.outlines))
+            }),
+        })
     }
 
     /// Judges depth on this engine's GPU, if it can. The side of the pictures that
@@ -253,7 +267,7 @@ impl Engine {
     }
 
     #[cfg(all(feature = "objects", not(feature = "gpu")))]
-    pub(crate) fn encoder(&self, _: &[u8], _: &[u8]) -> Option<crispen_segment::Encode> {
+    pub(crate) fn object_network(&self, _: [&[u8]; 4]) -> Option<crispen_segment::Elsewhere> {
         None
     }
 

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use tract_linalg::multithread::{Executor, multithread_tract_scope};
 use tract_onnx::prelude::*;
@@ -36,11 +37,11 @@ const STEEPNESS: f32 = 4.0;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 
-const ON_OBJECT: i64 = 1;
-const TOP_LEFT: i64 = 2;
-const BOTTOM_RIGHT: i64 = 3;
+const ON_OBJECT: u32 = 1;
+const TOP_LEFT: u32 = 2;
+const BOTTOM_RIGHT: u32 = 3;
 
-/// Shapes of the parts of a [`View`], from fine to coarse.
+/// Shapes of the parts of a [`View`] made on the CPU, from fine to coarse.
 const VIEW: [[usize; 4]; 3] = [[1, 32, 256, 256], [1, 64, 128, 128], [1, 256, 64, 64]];
 
 pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
@@ -50,16 +51,28 @@ pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 /// all results one after the other.
 pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
 
-enum Encoder {
-    Cpu(Runnable),
-    Other(Encode),
+/// Answers a question about a picture that was studied: points in it, up to [`SIDE`],
+/// and their kinds, as SAM numbers them. Returns how good each outline is, and the
+/// [`GRID`]² numbers of the outlines one after the other, positive on the object.
+pub type Outline =
+    Box<dyn Fn(&View, &[([f32; 2], u32)]) -> Result<(Vec<f32>, Vec<f32>), String> + Send + Sync>;
+
+/// Both halves of the model, run in another way.
+pub struct Elsewhere {
+    pub study: Encode,
+    pub outline: Outline,
 }
 
-pub struct Model {
-    encoder: Encoder,
-    decoder: Runnable,
-    threads: Executor,
+enum Way {
+    Cpu {
+        encoder: Runnable,
+        decoder: Runnable,
+        threads: Executor,
+    },
+    Other(Elsewhere),
 }
+
+pub struct Model(Way);
 
 /// What the model made of a picture. Outlines of any object in it are quick to
 /// get from here.
@@ -74,7 +87,7 @@ pub trait Segment: Send + Sync {
     fn view(
         &self,
         sharing: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> Result<View, SegmentError>;
 
     /// Possible outlines of the object that the prompt points at.
@@ -151,30 +164,26 @@ pub(crate) fn share(sharing: usize) -> Executor {
 
 impl Model {
     pub fn open(folder: &Path) -> Result<Self, SegmentError> {
-        Self::open_with(folder, |_, _| None)
+        Self::open_with(folder, |_| None)
     }
 
-    /// Open the model, and run its encoder with what `other` makes of its two files,
-    /// the structure and the weights. `None` runs it on the CPU.
+    /// Open the model, and run it with what `other` makes of its files: the structure
+    /// and the weights of the half that studies pictures, and the same of the half that
+    /// outlines objects. `None` runs it on the CPU.
     pub fn open_with(
         folder: &Path,
-        other: impl FnOnce(&[u8], &[u8]) -> Option<Encode>,
+        other: impl FnOnce([&[u8]; 4]) -> Option<Elsewhere>,
     ) -> Result<Self, SegmentError> {
-        let (structure, weights) = (read(folder, ENCODER[0])?, read(folder, ENCODER[1])?);
-        for file in DECODER {
-            read(folder, file)?;
+        let names = [ENCODER[0], ENCODER[1], DECODER[0], DECODER[1]];
+        let files: Vec<_> = names.into_par_iter().map(|n| read(folder, n)).collect();
+        // Of several problems, the first in this order is reported.
+        let files = files.into_iter().collect::<Result<Vec<_>, _>>()?;
+        if let Some(o) = other(std::array::from_fn(|i| files[i].as_slice())) {
+            return Ok(Self(Way::Other(o)));
         }
-        let other = other(&structure, &weights);
-        drop((structure, weights));
+        drop(files);
         let model = |half: [(&str, &str); 2]| reader().model_for_path(folder.join(half[0].0));
         let fact = |shape: &[usize]| f32::fact(shape).into();
-        let encoder = match other {
-            Some(o) => Encoder::Other(o),
-            None => {
-                let input = vec![fact(&[1, 3, SIDE, SIDE])];
-                Encoder::Cpu(prepare(model(ENCODER)?, input)?)
-            }
-        };
         let decoder = model(DECODER)?;
         let points: TDim = decoder.symbols.sym("points").into();
         let mut inputs = vec![
@@ -184,35 +193,65 @@ impl Model {
             fact(&[1, 0, 4]),
         ];
         inputs.extend(VIEW.iter().map(|shape| fact(shape)));
-        Ok(Self {
-            encoder,
+        Ok(Self(Way::Cpu {
+            encoder: prepare(model(ENCODER)?, vec![fact(&[1, 3, SIDE, SIDE])])?,
             decoder: prepare(decoder, inputs)?,
             threads: Executor::multithread(cores().div_ceil(2)),
-        })
+        }))
     }
+}
+
+/// The same outlines from the CPU.
+fn outline(
+    decoder: &Runnable,
+    threads: &Executor,
+    view: &View,
+    points: &[([f32; 2], u32)],
+) -> Result<(Vec<f32>, Vec<f32>), SegmentError> {
+    let n = points.len();
+    let places: Vec<f32> = points.iter().flat_map(|p| p.0).collect();
+    let kinds: Vec<i64> = points.iter().map(|p| p.1.into()).collect();
+    let mut inputs = tvec!(
+        Tensor::from_shape(&[1, 1, n, 2], &places)?.into_tvalue(),
+        Tensor::from_shape(&[1, 1, n], &kinds)?.into_tvalue(),
+        Tensor::zero::<f32>(&[1, 0, 4])?.into_tvalue(),
+    );
+    let mut rest = view.0.as_slice();
+    for shape in VIEW {
+        let part = rest.split_off(..shape.iter().product());
+        let part = part.ok_or_else(|| SegmentError::Model("not a view of this model".into()))?;
+        inputs.push(Tensor::from_shape(&shape, part)?.into_tvalue());
+    }
+    let out = multithread_tract_scope(threads.clone(), || decoder.run(inputs))?;
+    let numbers = |i: usize| Ok::<_, TractError>(out[i].to_plain_array_view::<f32>()?.to_owned());
+    Ok((
+        numbers(0)?.into_iter().collect(),
+        numbers(1)?.into_iter().collect(),
+    ))
 }
 
 impl Segment for Model {
     fn view(
         &self,
         sharing: usize,
-        pixel: &dyn Fn(usize, usize) -> [f32; 3],
+        pixel: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
     ) -> Result<View, SegmentError> {
         let plane = SIDE * SIDE;
         let scaled = |i: usize| {
             let c = pixel(i % SIDE, i / SIDE);
             std::array::from_fn::<_, 3, _>(|k| (c[k].clamp(0.0, 1.0) - MEAN[k]) / SPREAD[k])
         };
-        let encoder = match &self.encoder {
-            Encoder::Cpu(e) => e,
-            Encoder::Other(encode) => {
+        let encoder = match &self.0 {
+            Way::Cpu { encoder, .. } => encoder,
+            Way::Other(other) => {
                 let picture: Vec<[f32; 4]> = (0..plane)
+                    .into_par_iter()
                     .map(|i| {
                         let [r, g, b] = scaled(i);
                         [r, g, b, 0.0]
                     })
                     .collect();
-                let view = encode(&picture).map_err(SegmentError::Model)?;
+                let view = (other.study)(&picture).map_err(SegmentError::Model)?;
                 return Ok(View(view));
             }
         };
@@ -236,34 +275,22 @@ impl Segment for Model {
         let corners = prompt
             .area
             .map(|[l, t, r, b]| [([l, t], TOP_LEFT), ([r, b], BOTTOM_RIGHT)]);
-        let (points, labels): (Vec<_>, Vec<_>) = corners
+        let points: Vec<_> = corners
             .into_iter()
             .flatten()
             .chain(prompt.points.iter().map(|p| (*p, ON_OBJECT)))
-            .map(|(p, label)| (p.map(|v| v.clamp(0.0, 1.0) * SIDE as f32), label))
-            .unzip();
-        let n = points.len();
-        let mut inputs = tvec!(
-            Tensor::from_shape(&[1, 1, n, 2], points.as_flattened())?.into_tvalue(),
-            Tensor::from_shape(&[1, 1, n], &labels)?.into_tvalue(),
-            Tensor::zero::<f32>(&[1, 0, 4])?.into_tvalue(),
-        );
-        let mut rest = view.0.as_slice();
-        for shape in VIEW {
-            let part = rest.split_off(..shape.iter().product());
-            let part =
-                part.ok_or_else(|| SegmentError::Model("not a view of this model".into()))?;
-            inputs.push(Tensor::from_shape(&shape, part)?.into_tvalue());
-        }
-        let out = multithread_tract_scope(self.threads.clone(), || self.decoder.run(inputs))?;
-        let (scores, outlines) = (
-            out[0].to_plain_array_view::<f32>()?,
-            out[1].to_plain_array_view::<f32>()?,
-        );
+            .map(|(p, kind)| (p.map(|v| v.clamp(0.0, 1.0) * SIDE as f32), kind))
+            .collect();
+        let (scores, outlines) = match &self.0 {
+            Way::Cpu {
+                decoder, threads, ..
+            } => outline(decoder, threads, view, &points)?,
+            Way::Other(other) => (other.outline)(view, &points).map_err(SegmentError::Model)?,
+        };
         // Steeper than the model's own probabilities, which leave faint traces of
         // things it was unsure about.
         let strength = |v: &f32| 1.0 / (1.0 + (-STEEPNESS * v).exp());
-        let values: Vec<f32> = outlines.iter().map(strength).collect();
+        let values: Vec<f32> = outlines.par_iter().map(strength).collect();
         if values.len() != scores.len() * GRID * GRID || values.iter().any(|v| v.is_nan()) {
             return Err(SegmentError::Model("unexpected output".into()));
         }
