@@ -106,7 +106,7 @@ fn good(
 
 /// Find an object again, given where its outline should be now. `None` means it
 /// is not there any more.
-pub fn follow(
+pub(crate) fn follow(
     expected: &[f32],
     ask: &(dyn Fn(&Prompt) -> Result<Vec<Candidate>, SegmentError> + Sync),
 ) -> Result<Option<Vec<f32>>, SegmentError> {
@@ -114,21 +114,7 @@ pub fn follow(
         return Ok(None);
     };
     let points = inner_points(expected, 3);
-    let look = |area| {
-        ask(&Prompt {
-            points: points.clone(),
-            area,
-        })
-    };
-    let (inside, anywhere) = std::thread::scope(|threads| {
-        let inside = threads.spawn(|| look(Some(area)));
-        let anywhere = look(None);
-        let crashed = |_| Err(SegmentError::Model("it crashed".into()));
-        (inside.join().unwrap_or_else(crashed), anywhere)
-    });
-    let mut found = inside?;
-    found.extend(anywhere?);
-    let best = found
+    let best = suggestions(&points, Some(area), ask)?
         .into_iter()
         .map(|c| without_specks(c.outline, &points))
         .map(|outline| (overlap(&outline, expected), outline))
@@ -136,10 +122,33 @@ pub fn follow(
     Ok(best.filter(|(o, _)| *o >= LOST).map(|(_, m)| m))
 }
 
+/// What is suggested for points, both by themselves and with the area around the object.
+pub(crate) fn suggestions(
+    points: &[[f32; 2]],
+    area: Option<[f32; 4]>,
+    ask: &(dyn Fn(&Prompt) -> Result<Vec<Candidate>, SegmentError> + Sync),
+) -> Result<Vec<Candidate>, SegmentError> {
+    let look = |area| {
+        ask(&Prompt {
+            points: points.to_vec(),
+            area,
+        })
+    };
+    let (inside, anywhere) = std::thread::scope(|threads| {
+        let inside = threads.spawn(|| look(area));
+        let anywhere = look(None);
+        let crashed = |_| Err(SegmentError::Model("it crashed".into()));
+        (inside.join().unwrap_or_else(crashed), anywhere)
+    });
+    let mut found = inside?;
+    found.extend(anywhere?);
+    Ok(found)
+}
+
 /// Remove specks: areas that hold none of the points and are small next to those
 /// that do. A post in front of a person may well split them in two, so larger
 /// areas stay.
-fn without_specks(mut outline: Vec<f32>, points: &[[f32; 2]]) -> Vec<f32> {
+pub(crate) fn without_specks(mut outline: Vec<f32>, points: &[[f32; 2]]) -> Vec<f32> {
     const FAINT: f32 = 0.25;
     const SMALL: usize = 10;
     let around = |i: usize| {
@@ -203,7 +212,7 @@ fn overlap(a: &[f32], b: &[f32]) -> f32 {
     if any > 0.0 { both / any } else { 0.0 }
 }
 
-fn bounds(outline: &[f32]) -> Option<[f32; 4]> {
+pub(crate) fn bounds(outline: &[f32]) -> Option<[f32; 4]> {
     let mut r: Option<[usize; 4]> = None;
     for (i, _) in outline.iter().enumerate().filter(|(_, v)| **v >= 0.5) {
         let (x, y) = (i % GRID, i / GRID);
@@ -214,7 +223,7 @@ fn bounds(outline: &[f32]) -> Option<[f32; 4]> {
 }
 
 /// Points deep inside an outline and far from each other.
-fn inner_points(outline: &[f32], count: usize) -> Vec<[f32; 2]> {
+pub(crate) fn inner_points(outline: &[f32], count: usize) -> Vec<[f32; 2]> {
     // Steps to the nearest cell outside, in two sweeps.
     let mut depth: Vec<i32> = outline
         .iter()

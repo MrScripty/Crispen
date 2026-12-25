@@ -41,8 +41,9 @@ crispen-rpc call get_exports
 - Look with `view_frame` (final, ungraded, one node's output, its matte, or
   highlighted), judge with `measure_frame` and `view_scope`.
 - `select_object` limits a node to the person or thing at a point, and
-  `track_object` follows it through the shot. A long track goes on in the
-  background; `get_object` reports on it. View `highlight` to check.
+  `track_object` follows it through the shot, also when it is hidden for a while. A
+  long track goes on in the background; `get_object` reports on it. View `highlight` to
+  check, above all where it comes back.
 - A key, object or depth range with a rough edge: raise `post_filter`, which fits the
   edge to the picture. A noisy key: raise `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole

@@ -9,14 +9,17 @@ use crispen::core::grade::ObjectPoint;
 use crispen::core::{ColorSpace, Image};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::segment::{
-    Candidate, DEPTH_GRID, FACE_SIDE, Face, FacePart, FindFaces, GRID, Prompt, SIDE, SeeDepth,
-    Segment, SegmentError, View,
+    Candidate, DEPTH_GRID, FACE_SIDE, Face, FacePart, FindFaces, GRID, Looks, Prompt, SIDE,
+    SeeDepth, Segment, SegmentError, View,
 };
 use crispen::*;
 use serde_json::json;
 
-/// Outlines whatever has the color at the first point.
-struct ByColor;
+/// Outlines whatever has the color at the first point, and can tell what places look like
+/// if it is asked to.
+struct ByColor {
+    looks: bool,
+}
 
 impl Segment for ByColor {
     fn view(
@@ -43,6 +46,15 @@ impl Segment for ByColor {
             score: 0.9,
         }])
     }
+
+    fn looks(&self, view: &View) -> Option<Looks> {
+        const PLACES: usize = 64;
+        let step = GRID / PLACES;
+        let cells = view.0.as_chunks::<3>().0;
+        let cell = |i: usize| cells[i / PLACES * step * GRID + i % PLACES * step];
+        let places = (0..PLACES * PLACES).flat_map(cell).collect();
+        self.looks.then(|| Looks::new(PLACES, places)).flatten()
+    }
 }
 
 const FRAMES: u32 = 8;
@@ -56,18 +68,24 @@ struct Scene {
 impl Scene {
     /// A red ball crossing a textured grey wall.
     fn new(name: &str) -> Self {
+        Self::paint(name, FRAMES, |n, x, y| {
+            ball(n, x, y).then_some([0.7, 0.2, 0.2])
+        })
+    }
+
+    /// Things in front of the wall, as their color at a place of a frame.
+    fn paint(name: &str, frames: u32, thing: impl Fn(u32, f32, f32) -> Option<[f32; 3]>) -> Self {
         let folder =
             std::env::temp_dir().join(format!("crispen-objects-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (w, h) = (320, 180);
-        for n in 0..FRAMES {
+        for n in 0..frames {
             let px = (0..w * h).map(|i| {
                 let (x, y) = (i % w, i / w);
                 let t = 0.04 * ((x / 7 * 5 + y / 5 * 3) % 4) as f32;
-                let c = if ball(n, x as f32 + 0.5, y as f32 + 0.5) {
-                    [0.7 + t * 0.5, 0.2, 0.2]
-                } else {
-                    [0.4 + t * 0.5; 3]
+                let c = match thing(n, x as f32 + 0.5, y as f32 + 0.5) {
+                    Some([r, g, b]) => [r + t * 0.5, g, b],
+                    None => [0.4 + t * 0.5; 3],
                 };
                 let [r, g, b] = c.map(|v: f32| (v * 65535.0) as u16);
                 [r, g, b, u16::MAX]
@@ -80,7 +98,11 @@ impl Scene {
     }
 
     fn open(&self) -> (Session, Target) {
-        let mut s = Session::new().with_object_model(Arc::new(ByColor));
+        self.open_with(ByColor { looks: false })
+    }
+
+    fn open_with(&self, model: ByColor) -> (Session, Target) {
+        let mut s = Session::new().with_object_model(Arc::new(model));
         let clip = s.import(&self.folder.join("src.####.png"), None).unwrap();
         (s, Target::clip(clip))
     }
@@ -176,6 +198,50 @@ fn an_object_is_selected_followed_and_saved() {
     std::fs::write(&file, format!("{}AAAA{}", &text[..start], &text[start..])).unwrap();
     let e = again.open(&file).unwrap_err().to_string();
     assert!(e.contains("is damaged"), "{e}");
+}
+
+#[test]
+fn an_object_is_found_again_after_it_was_out_of_sight() {
+    // The ball is away on frames 8 to 11 and returns in another place. A green one
+    // rolls by all the time.
+    let red = |n: u32, x: f32, y: f32| {
+        let at = match n {
+            0..8 => 60.0 + 6.0 * n as f32,
+            12.. => 220.0,
+            _ => return false,
+        };
+        (x - at).hypot(y - 90.0) < 30.0
+    };
+    let scene = Scene::paint("return", 18, |n, x, y| {
+        let green = (x - 20.0 - 16.0 * n as f32).hypot(y - 150.0) < 20.0;
+        let colors = [(red(n, x, y), [0.7, 0.2, 0.2]), (green, [0.2, 0.6, 0.2])];
+        colors.into_iter().find_map(|(is, c)| is.then_some(c))
+    });
+    let (mut s, t) = scene.open_with(ByColor { looks: true });
+    finish(
+        s.select_object(t, 1, 0, &click(60.0 / 320.0, 0.5), false)
+            .unwrap(),
+    );
+    let status = finish(s.track_object(t, 1, 0, 17).unwrap());
+    assert_eq!((status.lost, status.missed), (false, 0));
+    assert_eq!((status.done, status.reached), (17, 17));
+    for f in 0..18 {
+        let m = matte(&mut s, t, f);
+        if (8..12).contains(&f) {
+            assert!(m.pixels.iter().all(|p| p[0] == 0.0), "frame {f}");
+        } else {
+            let e = error(&m, |x, y| red(f, x, y));
+            assert!(e < 0.05, "frame {f}: {e}");
+        }
+    }
+    let e = s.track_object(t, 1, 9, 17).err().unwrap().to_string();
+    assert!(e.contains("out of sight"), "{e}");
+
+    // Where it does not return, the outlines end.
+    finish(s.track_object(t, 1, 0, 11).unwrap());
+    let status = finish(s.track_object(t, 1, 7, 11).unwrap());
+    assert_eq!((status.lost, status.missed), (true, 4));
+    assert_eq!(status.reached, 7);
 }
 
 #[test]

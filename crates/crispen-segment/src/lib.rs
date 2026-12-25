@@ -10,13 +10,15 @@
 mod choose;
 mod depth;
 mod face;
+mod memory;
 mod model;
 
 use std::path::PathBuf;
 
-pub use choose::{Point, follow, select};
+pub use choose::{Point, select};
 pub use depth::{DepthModel, SeeDepth};
 pub use face::{FACE_SIDE, Face, FaceModel, FacePart, FindFaces};
+pub use memory::{Follower, Looks};
 pub use model::{Candidate, Elsewhere, Encode, Model, Outline, Prompt, Segment, View};
 
 /// Rows and columns of an outline. It spans the whole picture, whatever its shape.

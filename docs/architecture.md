@@ -78,7 +78,16 @@ of its own, and rendering only reads the result. The network's first half studie
 picture and takes most of the time; the second half answers clicks. Both have shaders
 in `crispen-gpu` (`encoder.rs` and `outline.rs`) and fall back to the CPU together.
 Several pictures are in the works at the same time, so that the graphics card does not
-wait for the CPU. Masks are kept beside the project, belong to
+wait for the CPU.
+
+While an object is followed, `memory.rs` in `crispen-segment` keeps what the first half
+found at some places on it, and at the places elsewhere that resemble it most. If the
+object goes out of sight, these tell where in the next frames it may be back. That
+counts only when enough of it has been seen for a few frames, and is as close to the
+object as it was before; until then nothing is stored. Frames in between get an empty
+outline, unlike frames that were never reached, which have none.
+
+Masks are kept beside the project, belong to
 one clip, and are saved with it. A new selection gets a new name, which is what
 makes undo work.
 

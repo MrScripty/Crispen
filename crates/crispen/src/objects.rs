@@ -10,8 +10,8 @@ use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
-    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point, SIDE,
-    SeeDepth, Segment, SegmentError, View, follow, select,
+    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, Follower, GRID, Looks, Model,
+    Point, SIDE, SeeDepth, Segment, SegmentError, View, select,
 };
 use serde::Serialize;
 
@@ -240,6 +240,8 @@ pub struct ObjectStatus {
     pub total: u32,
     /// The last frame that got an outline.
     pub reached: u32,
+    /// Frames that were searched since then without finding the object.
+    pub missed: u32,
     /// The object could not be found again after `reached`.
     pub lost: bool,
     #[serde(flatten)]
@@ -256,6 +258,7 @@ pub struct ObjectJob {
     total: u32,
     done: AtomicU32,
     reached: AtomicU32,
+    missed: AtomicU32,
     lost: AtomicBool,
     cancelled: AtomicBool,
     state: Mutex<JobState>,
@@ -279,6 +282,7 @@ impl ObjectJob {
             done: self.done.load(Ordering::Relaxed),
             total: self.total,
             reached: self.reached.load(Ordering::Relaxed),
+            missed: self.missed.load(Ordering::Relaxed),
             lost: self.lost.load(Ordering::Relaxed),
         }
     }
@@ -548,25 +552,38 @@ impl Work {
     fn follow(&mut self, from: u32, frames: &[u32]) -> Result<()> {
         let model = self.finder.model(&self.engine)?;
         let start = self.masks.get(self.clip.id, &self.mask, from);
-        let mut outline = start.ok_or_else(|| no_outline(from))?.values();
+        let outline = start.ok_or_else(|| no_outline(from))?.values();
         let mut last = self.picture(from)?;
         let look = |sharing, frame, picture: &Image| {
             let (finder, clip) = (&self.finder, &self.clip);
-            finder.view(&*model, sharing, clip, frame, picture)
+            let view = finder.view(&*model, sharing, clip, frame, picture)?;
+            Ok((model.looks(&view), view))
         };
-        let mut find = |frame, picture: Arc<Image>, view: Arc<View>| {
-            let expected = moved(&outline, &last, &picture);
-            let Some(next) = follow(&expected, &|p| model.outlines(&view, p))? else {
-                self.job.lost.store(true, Ordering::Relaxed);
-                return Ok(false);
-            };
-            let mask = Mask::new(&next);
-            self.masks.insert(self.clip.id, &self.mask, frame, mask);
-            self.job.found(frame);
-            (outline, last) = (next, picture);
-            Ok(true)
+        let (looks, _) = look(1, from, &last)?;
+        let mut follower = Follower::new(from, looks.as_ref(), outline);
+        let mut find = |frame, picture: Arc<Image>, (looks, view): (Option<Looks>, Arc<View>)| {
+            let found = follower.next(
+                frame,
+                looks.as_ref(),
+                |outline| moved(outline, &last, &picture),
+                &|p| model.outlines(&view, p),
+            )?;
+            for (f, outline) in found {
+                let mask = Mask::new(&outline);
+                self.masks.insert(self.clip.id, &self.mask, f, mask);
+                self.job.found(f);
+            }
+            let missed = follower.missed();
+            self.job.missed.store(missed as u32, Ordering::Relaxed);
+            last = picture;
+            // Without knowing its looks, there is no point in searching on.
+            Ok(missed == 0 || looks.is_some())
         };
-        self.sibling().study(frames, &look, &mut find)
+        self.sibling().study(frames, &look, &mut find)?;
+        if follower.missed() > 0 {
+            self.job.lost.store(true, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// The same work, to be done on another thread.
@@ -823,8 +840,11 @@ impl Session {
         let info = self.media_info(t.clip)?;
         self.check_frame(&info, from.max(to))?;
         let old = &self.project().grade(t)?.graph.corrector(node)?.object.mask;
-        if self.masks.get(t.clip, old, from).is_none() {
-            return Err(no_outline(from));
+        let start = self.masks.get(t.clip, old, from);
+        if start.ok_or_else(|| no_outline(from))?.coverage() == 0.0 {
+            return Err(Error::Invalid(format!(
+                "the object is out of sight at frame {from}"
+            )));
         }
         self.finder.model(&self.engine)?;
         let mask = self.masks.fork(t.clip, Some(old));
@@ -872,6 +892,7 @@ impl Session {
             total,
             done: AtomicU32::new(0),
             reached: AtomicU32::new(at),
+            missed: AtomicU32::new(0),
             lost: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             state: Mutex::new(JobState::Running),
