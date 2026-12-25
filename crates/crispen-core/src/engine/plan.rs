@@ -19,6 +19,7 @@ use crate::color::perceptual;
 use crate::color::render::{self, OutputTransform, ToneMap, ToneScale};
 use crate::color::space::ColorSpace;
 use crate::color::white;
+use crate::depth::DEPTH_SIZE;
 use crate::grade::curve::{Curve, Domain};
 use crate::grade::graph::{
     BlendMode, Effect, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
@@ -51,8 +52,16 @@ pub enum Op {
     Qualify,
     /// Tones, clipping and cleaning of a matte. `u = [node]`.
     MatteLevels,
-    /// Per-pixel tools into node space. `u = [node]`.
+    /// Per-pixel tools into node space. Inputs: picture, solution of
+    /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
+    /// The luminance that shadows and highlights go by, and its square.
+    /// `u = [node]`.
+    ToneLevel,
+    /// How the brightness of an area follows from that of a pixel, `a·y + b`: all
+    /// of it at strong edges, little in texture. Input: averages of
+    /// [`Op::ToneLevel`]. `f = [variance that counts as an edge]`.
+    ToneSolve,
     /// Grow or shrink a matte along a line. `u = [axis, reach]`, `f = [sign]`.
     Morph,
     /// Average blocks of `u[0]`² pixels.
@@ -61,6 +70,18 @@ pub enum Op {
     Blur,
     /// Edge-aware wavelet step. `u = [spacing]`, `f = [luma, chroma]`.
     Atrous,
+    /// Gaussian averages for [`Op::GuideSolve`] of a guide in RGB with a matte in
+    /// alpha. `u = [axis, reach, what]`, `f = [sigma]`; averages the values (0),
+    /// guide times matte (1), or products of the guide with itself: rr, gg, bb
+    /// (2) and rg, rb, gb (3).
+    GuideMean,
+    /// How the matte follows from the guide around each pixel: the share of red,
+    /// green and blue, and a constant. Inputs: the four averages. `f = [variance
+    /// that counts as noise]`.
+    GuideSolve,
+    /// The matte as it follows from the guide. Inputs: guide, solution, matte.
+    /// `f = [amount]`.
+    GuideApply,
     /// `mix(in0, in1, f0)`.
     Lerp,
     /// Local contrast against a blurred image. `f = [amount]`.
@@ -672,6 +693,19 @@ const MAX_TEMPORAL: u32 = 5;
 /// Farthest that motion blur reaches to each side, as a fraction of image height.
 const MAX_STREAK: f32 = 0.05;
 
+/// How far a post-filter looks for edges at most, as a fraction of image height.
+const GUIDE_REACH: f32 = 0.012;
+
+/// Differences of the picture that a post-filter takes for noise, squared.
+const GUIDE_NOISE: f32 = 2e-5;
+
+/// From this strength on, cleaning black or white also removes specks or holes.
+pub(crate) const SPECKS_FROM: f32 = 0.2;
+
+/// Differences in brightness that shadows and highlights take for the edge of an
+/// area, squared. Fitted to DaVinci Resolve, like the default reach.
+const TONE_EDGE: f32 = 0.01;
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -762,18 +796,23 @@ impl<'a> Builder<'a> {
         self.pass(Op::Resample, &[source], self.size(), &[], &f)
     }
 
-    /// The ungraded picture as framed and as small as an outline, and where a
-    /// framed pixel lies in the small one. Outlines and depth are fitted to it.
-    fn guides(&mut self) -> ([TexId; 2], [f32; 6]) {
+    /// The ungraded picture as framed.
+    fn framed(&mut self) -> TexId {
+        if self.frame == self.rq.frame {
+            return self.base;
+        }
         let source = self.source(self.frame);
-        let framed = if self.frame == self.rq.frame {
-            self.base
-        } else {
-            self.resample(source)
-        };
-        let [w, h] = self.rq.source_size.map(|s| s as f32 / MASK_SIZE as f32);
+        self.resample(source)
+    }
+
+    /// The ungraded picture as framed and as small as an outline or depth map, and
+    /// where a framed pixel lies in the small one. The maps are fitted to it.
+    fn guides(&mut self, cells: usize) -> ([TexId; 2], [f32; 6]) {
+        let source = self.source(self.frame);
+        let framed = self.framed();
+        let [w, h] = self.rq.source_size.map(|s| s as f32 / cells as f32);
         let f = [w, 0.0, 0.0, 0.0, h, 0.0, w.min(h).max(1.0)];
-        let small = self.pass(Op::Resample, &[source], [MASK_SIZE as u32; 2], &[], &f);
+        let small = self.pass(Op::Resample, &[source], [cells as u32; 2], &[], &f);
         let [a, b, x, c, d, y, _] = self.framing().placement(self.rq.source_size, self.size());
         ([framed, small], [a / w, b / w, x / w, c / h, d / h, y / h])
     }
@@ -787,9 +826,10 @@ impl<'a> Builder<'a> {
         };
         let at = self.params.len();
         self.params.extend(mask.values());
-        let (guides, f) = self.guides();
+        let (guides, f) = self.guides(MASK_SIZE);
         let k = self.pass(Op::Object, &guides, size, &[at as u32], &f);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
+        let k = self.fit_to_source(k, o.post_filter);
         self.key_of(k, o.invert, linked)
     }
 
@@ -817,7 +857,7 @@ impl<'a> Builder<'a> {
         let depth = self.rq.masks.depth(self.frame)?;
         let at = self.params.len();
         self.params.extend(depth.values());
-        let (guides, f) = self.guides();
+        let (guides, f) = self.guides(DEPTH_SIZE);
         Some(self.pass(Op::Depth, &guides, self.size(), &[at as u32], &f))
     }
 
@@ -829,6 +869,7 @@ impl<'a> Builder<'a> {
         let f = [d.low, d.high, d.low_soft.max(0.0), d.high_soft.max(0.0)];
         let k = self.pass(Op::DepthRange, &[depth], self.size(), &[], &f);
         let k = self.refine_matte(k, d.shrink_grow, d.blur);
+        let k = self.fit_to_source(k, d.post_filter);
         self.key_of(k, d.invert, linked)
     }
 
@@ -930,6 +971,24 @@ impl<'a> Builder<'a> {
         self.soften(k, blur)
     }
 
+    /// Take away specks (`sign` −1) or holes (1) of a pixel or two at HD size.
+    fn without_specks(&mut self, k: TexId, strength: f32, sign: f32) -> TexId {
+        let share = crate::math::ramp(SPECKS_FROM, 0.5, strength);
+        let size = self.size();
+        // In a small preview such specks have disappeared already.
+        let reach = (size[1] as f32 / 1080.0).round() as u32;
+        if share == 0.0 || reach == 0 {
+            return k;
+        }
+        let mut clean = k;
+        for sign in [sign, -sign] {
+            for axis in 0..2 {
+                clean = self.pass(Op::Morph, &[clean], size, &[axis, reach], &[sign]);
+            }
+        }
+        self.pass(Op::Lerp, &[k, clean], size, &[], &[share])
+    }
+
     /// Grow a matte by a radius, or shrink it by a negative one. Lines along
     /// four directions add up to an octagon, which is close to a circle.
     fn grow(&mut self, mut k: TexId, radius: f32) -> TexId {
@@ -947,6 +1006,76 @@ impl<'a> Builder<'a> {
             }
         }
         k
+    }
+
+    fn fit_to_source(&mut self, k: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return k;
+        }
+        let picture = self.framed();
+        self.fit_to(picture, k, strength)
+    }
+
+    /// The brightness of areas for shadows and highlights: a guided filter (He,
+    /// Sun and Tang, 2010) of the picture by itself.
+    fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
+        if !looks_around(c) {
+            return None;
+        }
+        let sigma = self.pixels(c.primaries.tone_reach);
+        if sigma < 0.5 {
+            return None;
+        }
+        let size = self.size();
+        let mut level = self.pass(Op::ToneLevel, &[picture], size, &[block as u32], &[]);
+        let factor = (sigma / 3.0).floor().clamp(1.0, 16.0) as u32;
+        let small = size.map(|s| s.div_ceil(factor));
+        if factor > 1 {
+            level = self.pass(Op::Down, &[level], small, &[factor], &[]);
+        }
+        let sigma = sigma / factor as f32;
+        let mean = self.average(level, sigma);
+        let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[TONE_EDGE]);
+        Some(self.average(fit, sigma))
+    }
+
+    /// Gaussian average of all four channels.
+    fn average(&mut self, mut t: TexId, sigma: f32) -> TexId {
+        let size = self.textures[t];
+        let reach = (sigma * 2.5).ceil() as u32;
+        for axis in 0..2 {
+            t = self.pass(Op::GuideMean, &[t], size, &[axis, reach, 0], &[sigma]);
+        }
+        t
+    }
+
+    /// Fit a matte to the edges of a picture, after the guided filter of He, Sun
+    /// and Tang (2010): around each pixel, find how colors inside and outside
+    /// differ, and take the matte from the picture that way.
+    fn fit_to(&mut self, picture: TexId, k: TexId, strength: f32) -> TexId {
+        let strength = strength.clamp(0.0, 1.0);
+        if strength == 0.0 {
+            return k;
+        }
+        let sigma = self.pixels(GUIDE_REACH * strength).max(1.0);
+        let factor = (sigma / 2.0).floor().clamp(1.0, 16.0) as u32;
+        let size = self.size();
+        let small = size.map(|s| s.div_ceil(factor));
+        let mut both = self.pass(Op::ObjectKey, &[picture, k], size, &[], &[]);
+        if factor > 1 {
+            both = self.pass(Op::Down, &[both], small, &[factor], &[]);
+        }
+        let sigma = [sigma / factor as f32];
+        let reach = (sigma[0] * 2.5).ceil() as u32;
+        let mut mean = |from, what| {
+            let row = self.pass(Op::GuideMean, &[from], small, &[0, reach, what], &sigma);
+            self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &sigma)
+        };
+        let means = [0, 1, 2, 3].map(|what| mean(both, what));
+        let fit = self.pass(Op::GuideSolve, &means, small, &[], &[GUIDE_NOISE]);
+        let fit = self.average(fit, sigma[0]);
+        let amount = [(strength * 10.0).min(1.0)];
+        self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
     }
 
     fn soften(&mut self, k: TexId, blur: f32) -> TexId {
@@ -1408,7 +1537,14 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let mut k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
+            let mut even = clean;
+            if finesse.pre_filter > 0.0 {
+                for i in 0..3 {
+                    let t = finesse.pre_filter * 0.7f32.powi(i);
+                    even = self.pass(Op::Atrous, &[even], size, &[1 << i], &[t * 0.1, t * 0.2]);
+                }
+            }
+            let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             if finesse.denoise > 0.0 {
                 for i in 0..4 {
                     let f = [finesse.denoise.sqrt() * 0.7f32.powi(i), 1.0];
@@ -1418,11 +1554,17 @@ impl<'a> Builder<'a> {
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
+            k = self.without_specks(k, finesse.clean_black, -1.0);
+            k = self.without_specks(k, finesse.clean_white, 1.0);
             k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
-            self.soften(k, finesse.blur)
+            k = self.soften(k, finesse.blur);
+            self.fit_to(clean, k, finesse.post_filter)
         });
 
-        let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);
+        let mut g = match self.tone(c, block, clean) {
+            Some(areas) => self.pass(Op::Grade, &[clean, areas], size, &[b, 1], &[]),
+            None => self.pass(Op::Grade, &[clean], size, &[b], &[]),
+        };
         if c.primaries.midtone_detail != 0.0 {
             let soft = self.blur(g, [self.pixels(0.02); 3]);
             g = self.pass(
@@ -2010,15 +2152,10 @@ impl<'a> Builder<'a> {
             let f = &q.finesse;
             let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
             self.put(at + node::Q_TONE, &tone);
-            let clean = |v: f32| 0.6 * v.max(0.0).sqrt();
+            let [black, white] = f.cleaning();
             self.put(
                 at + node::Q_LEVELS,
-                &[
-                    f.black_clip,
-                    f.white_clip,
-                    clean(f.clean_black),
-                    clean(f.clean_white),
-                ],
+                &[f.black_clip, f.white_clip, black, white],
             );
             self.params[at + node::Q_IN_OUT] = f.in_out;
         }
@@ -2113,9 +2250,16 @@ fn uses_time(nr: &NoiseReduction) -> bool {
     nr.temporal_frames > 0 && (nr.temporal_luma > 0.0 || nr.temporal_chroma > 0.0) && nr.blend > 0.0
 }
 
+/// Whether shadows and highlights go by areas instead of pixels.
+fn looks_around(c: &Corrector) -> bool {
+    let p = &c.primaries;
+    (p.shadows != 0.0 || p.highlights != 0.0) && p.tone_reach > 0.0
+}
+
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     c.primaries.midtone_detail != 0.0
+        || looks_around(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.blur.detail().is_some()

@@ -9,7 +9,7 @@ use crispen::core::grade::ObjectPoint;
 use crispen::core::{ColorSpace, Image};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::segment::{
-    Candidate, DEPTH_SIDE, FACE_SIDE, Face, FacePart, FindFaces, GRID, Prompt, SIDE, SeeDepth,
+    Candidate, DEPTH_GRID, FACE_SIDE, Face, FacePart, FindFaces, GRID, Prompt, SIDE, SeeDepth,
     Segment, SegmentError, View,
 };
 use crispen::*;
@@ -229,17 +229,21 @@ fn points_are_on_the_framed_picture_and_refine_a_selection() {
 struct ByRed;
 
 impl SeeDepth for ByRed {
+    fn side(&self) -> usize {
+        100
+    }
+
     fn depth(
         &self,
         _: usize,
         pixel: &dyn Fn(usize, usize) -> [f32; 3],
     ) -> std::result::Result<Vec<f32>, SegmentError> {
-        let at = |i: usize| (i as f32 + 0.5) * DEPTH_SIDE as f32 / GRID as f32;
+        let at = |i: usize| (i as f32 + 0.5) * 100.0 / DEPTH_GRID as f32;
         let near = |i: usize| {
-            let [r, g, _] = pixel(at(i % GRID) as usize, at(i / GRID) as usize);
+            let [r, g, _] = pixel(at(i % DEPTH_GRID) as usize, at(i / DEPTH_GRID) as usize);
             5.0 + 3.0 * (r - g)
         };
-        Ok((0..GRID * GRID).map(near).collect())
+        Ok((0..DEPTH_GRID * DEPTH_GRID).map(near).collect())
     }
 }
 

@@ -10,8 +10,8 @@ use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
-    DEPTH_SIDE, DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point,
-    SIDE, SeeDepth, Segment, SegmentError, View, follow, select,
+    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, GRID, Model, Point, SIDE,
+    SeeDepth, Segment, SegmentError, View, follow, select,
 };
 use serde::Serialize;
 
@@ -62,10 +62,12 @@ struct ViewKey {
 }
 
 impl Finder {
-    /// Reads the model files the first time.
-    fn model(&self) -> Result<Arc<dyn Segment>> {
+    /// Reads the model files the first time. Pictures are then studied where
+    /// `engine` renders.
+    fn model(&self, engine: &Engine) -> Result<Arc<dyn Segment>> {
         opened(&self.model, || {
-            Ok(Arc::new(Model::open(&crate::model_folder())?))
+            let other = |structure: &[u8], weights: &[u8]| engine.encoder(structure, weights);
+            Ok(Arc::new(Model::open_with(&crate::model_folder(), other)?))
         })
     }
 
@@ -75,15 +77,23 @@ impl Finder {
         })
     }
 
-    fn depth_model(&self) -> Result<Arc<dyn SeeDepth>> {
+    fn depth_model(&self, engine: &Engine) -> Result<Arc<dyn SeeDepth>> {
         opened(&self.depth, || {
-            Ok(Arc::new(DepthModel::open(&crate::model_folder())?))
+            let other = |file: &[u8]| engine.depth_network(file);
+            Ok(Arc::new(DepthModel::open_with(
+                &crate::model_folder(),
+                other,
+            )?))
         })
     }
 
     /// What the model makes of pictures of a clip.
-    fn views(&self, clip: &Arc<Clip>, pictures: &[(u32, Arc<Image>)]) -> Result<Vec<Arc<View>>> {
-        let model = self.model()?;
+    fn views(
+        &self,
+        model: &dyn Segment,
+        clip: &Arc<Clip>,
+        pictures: &[(u32, Arc<Image>)],
+    ) -> Result<Vec<Arc<View>>> {
         let known = |frame: u32| {
             let views = guard(&self.views);
             let hit = views
@@ -99,7 +109,7 @@ impl Finder {
                 .zip(found)
                 .map(|((_, picture), known)| match known {
                     Some(v) => Ok(v),
-                    None => Err(threads.spawn(|| study(&*model, sharing, picture))),
+                    None => Err(threads.spawn(|| study(model, sharing, picture))),
                 })
                 .collect();
             let crashed = |_| Err(SegmentError::Model("it crashed".into()));
@@ -334,7 +344,7 @@ impl Work {
     }
 
     fn depth(&mut self, frames: &[u32]) -> Result<()> {
-        let model = self.finder.depth_model()?;
+        let model = self.finder.depth_model(&self.engine)?;
         let mut steady = Steady::default();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
@@ -346,7 +356,7 @@ impl Work {
                 pictures.push(self.picture(*f)?);
             }
             let judged = std::thread::scope(|threads| {
-                let judge = |p| model.depth(some.len(), &square(p, DEPTH_SIDE));
+                let judge = |p| model.depth(some.len(), &square(p, model.side()));
                 let started: Vec<_> = pictures
                     .iter()
                     .map(|p| threads.spawn(move || judge(p)))
@@ -493,10 +503,10 @@ impl Work {
 
     fn select(&mut self, frame: u32, points: &[Point]) -> Result<()> {
         let picture = self.picture(frame)?;
-        let model = self.finder.model()?;
+        let model = self.finder.model(&self.engine)?;
         let view = self
             .finder
-            .views(&self.clip, &[(frame, picture)])?
+            .views(&*model, &self.clip, &[(frame, picture)])?
             .remove(0);
         let outline = select(points, &mut |p| model.outlines(&view, p))?;
         let mask = Mask::new(&outline);
@@ -511,38 +521,77 @@ impl Work {
     }
 
     fn follow(&mut self, from: u32, frames: &[u32]) -> Result<()> {
-        let model = self.finder.model()?;
+        let model = self.finder.model(&self.engine)?;
         let start = self.masks.get(self.clip.id, &self.mask, from);
         let mut outline = start.ok_or_else(|| no_outline(from))?.values();
         let mut last = self.picture(from)?;
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
-            let mut pictures = Vec::new();
-            for f in some {
-                if self.job.is_cancelled() {
-                    return Ok(());
+        // Pictures are studied ahead, while the object is found in earlier ones.
+        let (send, studied) = std::sync::mpsc::sync_channel(1);
+        let mut ahead = self.sibling();
+        std::thread::scope(|threads| {
+            // Ends when nobody listens any more.
+            threads.spawn(|| {
+                let send = send;
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                for some in frames.chunks(cores.div_ceil(2).min(AT_ONCE)) {
+                    let result = ahead.study(&*model, some);
+                    let failed = result.is_err();
+                    if send.send(result).is_err() || failed {
+                        return;
+                    }
                 }
-                pictures.push((*f, self.picture(*f)?));
-            }
-            let views = self.finder.views(&self.clip, &pictures)?;
-            for ((frame, picture), view) in pictures.into_iter().zip(views) {
-                if self.job.is_cancelled() {
-                    return Ok(());
+            });
+            for some in studied {
+                for (frame, picture, view) in some? {
+                    if self.job.is_cancelled() {
+                        return Ok(());
+                    }
+                    let expected = moved(&outline, &last, &picture);
+                    let Some(next) = follow(&expected, &mut |p| model.outlines(&view, p))? else {
+                        self.job.lost.store(true, Ordering::Relaxed);
+                        return Ok(());
+                    };
+                    self.masks
+                        .insert(self.clip.id, &self.mask, frame, Mask::new(&next));
+                    self.job.found(frame);
+                    (outline, last) = (next, picture);
                 }
-                let expected = moved(&outline, &last, &picture);
-                let Some(next) = follow(&expected, &mut |p| model.outlines(&view, p))? else {
-                    self.job.lost.store(true, Ordering::Relaxed);
-                    return Ok(());
-                };
-                self.masks
-                    .insert(self.clip.id, &self.mask, frame, Mask::new(&next));
-                self.job.found(frame);
-                (outline, last) = (next, picture);
             }
+            Ok(())
+        })
+    }
+
+    /// Pictures of the clip, and what the model makes of them.
+    fn study(&mut self, model: &dyn Segment, frames: &[u32]) -> Result<Vec<Studied>> {
+        let mut pictures = Vec::new();
+        for f in frames {
+            if self.job.is_cancelled() {
+                return Ok(Vec::new());
+            }
+            pictures.push((*f, self.picture(*f)?));
         }
-        Ok(())
+        let views = self.finder.views(model, &self.clip, &pictures)?;
+        let both = pictures.into_iter().zip(views);
+        Ok(both
+            .map(|((f, picture), view)| (f, picture, view))
+            .collect())
+    }
+
+    /// The same work, to be done on another thread.
+    fn sibling(&self) -> Self {
+        Self {
+            job: self.job.clone(),
+            engine: self.engine.sibling(),
+            finder: self.finder.clone(),
+            project: self.project.clone(),
+            masks: self.masks.clone(),
+            clip: self.clip.clone(),
+            mask: self.mask.clone(),
+        }
     }
 }
+
+type Studied = (u32, Arc<Image>, Arc<View>);
 
 /// Frames in a row on which a face may be out of sight.
 const MISSES: usize = 12;
@@ -575,7 +624,7 @@ impl Session {
                 "the first frame comes after the last".into(),
             ));
         }
-        self.finder.depth_model()?;
+        self.finder.depth_model(&self.engine)?;
         for job in &self.objects {
             if job.search == Search::Depth && job.target.clip == clip {
                 job.cancel();
@@ -641,7 +690,7 @@ impl Session {
         if all.iter().all(|p| p.exclude) {
             return Err(Error::Invalid("give a point on the object".into()));
         }
-        self.finder.model()?;
+        self.finder.model(&self.engine)?;
         let mask = self
             .masks
             .fork(t.clip, refines.then_some(before.mask.as_str()));
@@ -732,7 +781,7 @@ impl Session {
         if self.masks.get(t.clip, old, from).is_none() {
             return Err(no_outline(from));
         }
-        self.finder.model()?;
+        self.finder.model(&self.engine)?;
         let mask = self.masks.fork(t.clip, Some(old));
         self.edit_node(t, node, None, |c| c.object.mask = mask.clone())?;
         let frames: Vec<u32> = if to >= from {

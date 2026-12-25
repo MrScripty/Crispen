@@ -85,10 +85,14 @@ params! {
         midtone_detail: f32 = 0.0,
         /// −1..1 saturation of weakly saturated colors.
         color_boost: f32 = 0.0,
-        /// −1..1. Brightens or darkens dark colors and keeps their hue.
+        /// −1..1. Brightens or darkens dark areas and keeps their texture.
         shadows: f32 = 0.0,
-        /// −1..1. Brightens or darkens bright colors and keeps their hue.
+        /// −1..1. Brightens or darkens bright areas and keeps their texture.
         highlights: f32 = 0.0,
+        /// How far `shadows` and `highlights` look around to tell dark areas from
+        /// bright ones, as a fraction of image height. They stop at strong edges.
+        /// 0 judges each pixel by itself, which flattens texture.
+        tone_reach: f32 = 0.011,
         /// 0..2, neutral 1.
         saturation: f32 = 1.0,
         /// Rotation in degrees; positive turns red toward yellow.
@@ -618,6 +622,9 @@ params! {
     /// Cleanup of the qualifier's matte, in the order of the controls. Radii are
     /// fractions of image height.
     MatteFinesse {
+        /// 0..1 evens out the picture that the key is made from, for noise and
+        /// the blocks of strong compression. What the node shows stays sharp.
+        pre_filter: f32 = 0.0,
         /// 0..1 evens out noise and keeps edges.
         denoise: f32 = 0.0,
         /// Negative shrinks, positive grows.
@@ -631,20 +638,52 @@ params! {
         highlight: f32 = 1.0,
         black_clip: f32 = 0.0,
         white_clip: f32 = 1.0,
-        /// 0..1 removes stray low values, quickly at first.
+        /// 0..1 removes stray low values, quickly at first. Above 0.2 the
+        /// smallest specks go too, however strong they are.
         clean_black: f32 = 0.0,
-        /// 0..1 fills holes.
+        /// 0..1 fills up high values, and above 0.2 the smallest holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
+        /// 0..1 fits the finished matte to the edges in the picture, such as hair.
+        /// Larger values look for edges farther away.
+        post_filter: f32 = 0.0,
         /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
 }
 
 impl MatteFinesse {
+    /// The part of the range that cleaning black and white takes away.
+    pub(crate) fn cleaning(&self) -> [f32; 2] {
+        [self.clean_black, self.clean_white].map(|v| 0.6 * v.max(0.0).sqrt())
+    }
+
+    /// Leave out what needs neighbouring pixels.
+    pub fn strip_spatial(&mut self) {
+        // Clipping alone does the same to a single pixel.
+        let [black, white] = self.cleaning();
+        self.black_clip += (self.white_clip - self.black_clip) * black;
+        self.white_clip -= (self.white_clip - self.black_clip) * white;
+        *self = Self {
+            shadow: self.shadow,
+            midtone: self.midtone,
+            highlight: self.highlight,
+            black_clip: self.black_clip,
+            white_clip: self.white_clip,
+            in_out: self.in_out,
+            ..Self::default()
+        };
+    }
+
     /// Whether the matte needs neighbouring pixels.
     pub fn is_spatial(&self) -> bool {
-        self.blur > 0.0 || self.denoise > 0.0 || self.shrink_grow != 0.0 || self.open_close != 0.0
+        self.blur > 0.0
+            || self.denoise > 0.0
+            || self.pre_filter > 0.0
+            || self.post_filter > 0.0
+            || self.clean_black.max(self.clean_white) > crate::engine::plan::SPECKS_FROM
+            || self.shrink_grow != 0.0
+            || self.open_close != 0.0
     }
 }
 
@@ -782,6 +821,9 @@ params! {
         shrink_grow: f32 = 0.0,
         /// Edge softness as a fraction of image height.
         blur: f32 = 0.0,
+        /// 0..1 fits the edge to the picture, such as hair. Larger values look for
+        /// edges farther away.
+        post_filter: f32 = 0.0,
     }
 }
 
@@ -808,6 +850,9 @@ params! {
         shrink_grow: f32 = 0.0,
         /// Edge softness as a fraction of image height.
         blur: f32 = 0.0,
+        /// 0..1 fits the edge to the picture, such as hair. Larger values look for
+        /// edges farther away.
+        post_filter: f32 = 0.0,
     }
 }
 

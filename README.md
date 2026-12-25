@@ -69,8 +69,9 @@ and everything runs on the CPU.
   curve and gradient windows with tracking; objects selected with a click and
   followed through the shot; the skin, eyes or lips of a
   face; mattes from other files, OpenEXR layers and Cryptomattes; keys and
-  matte finesse; a key as the transparency of the finished picture; a range of
-  depth
+  matte finesse; pre- and post-filters that fit keys, objects and depth to the
+  edges in the picture; a key as the transparency of the finished picture; a range
+  of depth
 - **Relighting** a sun or a lamp that follows the shapes in the picture
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
@@ -141,9 +142,13 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
-They run on the CPU. On a 24-core machine that was also doing other work, a click
-took about four seconds, following two to three a frame, depth about one and a
-half a frame, and a face a tenth of a second a frame.
+The slow part of selecting objects, and all of finding depth, run on the graphics
+card if there is one, and the rest on the CPU. On a laptop with an RTX 5090 and 24
+cores, both busy with other work, the first click on a frame took one to two seconds
+and further clicks a tenth to half a second. Following took about 0.4 seconds a
+frame, depth a quarter to a third, and a face a tenth. Without a graphics card the first click takes
+five seconds or more, so does each frame while following, and depth takes one to one
+and a half and is less fine.
 
 ### AI noise reduction
 
@@ -225,6 +230,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 |---|---|---|
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
 | Shadows, highlights, on even grey areas | 0.001 | 0.008 |
+| Shadows, highlights, on two real shots | up to 0.003 | 0.008 for 99 percent of pixels |
 | Log wheels, one at a time, up to ±0.4 | 0.0005 | 0.008 |
 | Contrast, up to 1.5 | 0.001 | 0.015 |
 | Contrast from 1.5 to 1.8 | 0.002 to 0.005 | 0.037 |
@@ -262,8 +268,9 @@ Crispen differs from Resolve on purpose here:
   percent off.
 - ACES and P3-DCI whites are adapted with Bradford, as the Academy does. Resolve
   uses CAT02.
-- Shadows and highlights judge each pixel by itself; Resolve looks at its
-  surroundings.
+- Shadows and highlights go by the brightness of the area around a pixel, as
+  Resolve's do, so texture keeps its contrast. `tone_reach` sets how far they look;
+  0 judges each pixel by itself, which is also what an exported LUT has to do.
 - HDR saturation above 1 fades out toward strong colors on a curve of its own,
   which leaves fewer of them outside the gamut. At 1.5, half of the moderate
   colors are within 0.007 of Resolve and nine in ten within 0.032. Below 1, very
@@ -287,10 +294,14 @@ Crispen differs from Resolve on purpose here:
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard. A key on luminance alone can
   differ by 0.08.
-- Matte: clean black and clean white judge each pixel by itself; Resolve also
-  removes the smallest specks and holes, which `open_close` does here. Tones and
-  clipping combine a little differently. Resolve's pre-filter and post-filter,
-  which smooth a matte slightly, have no counterpart.
+- Matte: clean black and clean white also remove the smallest specks and holes, as
+  in Resolve, but the strength at which one disappears can differ. Tones and
+  clipping combine a little differently.
+- The pre-filter calms the picture before it is keyed and the post-filter fits a
+  matte to the edges in the picture. They do the work of Resolve's with methods of
+  their own. A sharp key was blurred by two pixels to see how much of its edge
+  comes back: the average error fell from 0.027 to 0.015 with the post-filter at
+  full strength, while Resolve's raised it to 0.041. That is one key in one shot.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
@@ -332,9 +343,9 @@ right answer to measure against. On the same shots:
 
 - Three or four clicks select a whole person in both, and the selections overlap by
   69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
-- Both order the picture by depth nearly alike, with a rank correlation of 0.94 to
-  0.98, and 0.82 in a shot with a large blurred head in front. Resolve's edges are
-  cleaner.
+- Both order the picture by depth nearly alike, with a rank correlation of 0.97 to
+  0.98, and 0.94 in a shot with a large blurred head in front. Edges lie in nearly
+  the same places; Resolve shows a few more thin things, such as stands far away.
 
 ## Speed
 
@@ -347,6 +358,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 3 nodes: primaries, curves and HDR wheels, a keyed window | 0.8 ms | 2.7 ms | 9.6 ms |
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
+| Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 

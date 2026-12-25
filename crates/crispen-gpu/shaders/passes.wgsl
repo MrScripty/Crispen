@@ -155,7 +155,27 @@ fn qualify_matte(@builtin(global_invocation_id) id: vec3<u32>) {
 fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let b = A.u0.x;
-    put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb)), 1.0));
+    var area = ALONE;
+    if A.u0.y != 0u { area = soft(t1, id).xy; }
+    put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb), area), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    let x = to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let y = dot(LUMA, before_tone(b, pu(b + N_FLAGS), x));
+    put(id, vec4<f32>(y, y * y, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn tone_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let mean = textureLoad(t0, vec2<i32>(id.xy), 0).xy;
+    let spread = max(mean.y - mean.x * mean.x, 0.0);
+    let own = spread / (spread + A.f0.x);
+    put(id, vec4<f32>(own, mean.x * (1.0 - own), 0.0, 1.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -234,6 +254,64 @@ fn atrous(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = sum / total.xyy;
     let g = -(LUMA.x * v.y + LUMA.z * v.z) / LUMA.y;
     put(id, vec4<f32>(v.x + v.y, v.x + g, v.x + v.z, center.a));
+}
+
+@compute @workgroup_size(8, 8)
+fn guide_mean(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.y);
+    let rate = 1.0 / (2.0 * A.f0.x * A.f0.x);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = -reach; i <= reach; i++) {
+        var v = load(t0, vec2<i32>(id.xy) + axis() * i);
+        switch A.u0.z {
+            case 0u: {}
+            case 1u: { v = vec4<f32>(v.rgb * v.a, 0.0); }
+            case 2u: { v = vec4<f32>(v.rgb * v.rgb, 0.0); }
+            default: { v = vec4<f32>(v.rrg * v.gbb, 0.0); }
+        }
+        let w = exp(-f32(i * i) * rate);
+        sum += v * w;
+        total += w;
+    }
+    put(id, sum / total);
+}
+
+// See guide_solve in cpu.rs.
+@compute @workgroup_size(8, 8)
+fn guide_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let mean = textureLoad(t0, p, 0);
+    let m = mean.rgb;
+    let v = textureLoad(t1, p, 0).rgb - m * mean.a;
+    var own = max(textureLoad(t2, p, 0).rgb - m * m, vec3<f32>(0.0));
+    let noise = A.f0.x + 0.002 * (own.r + own.g + own.b);
+    own += noise;
+    let mixed = textureLoad(t3, p, 0).rgb - m.rrg * m.gbb;
+    let rg = mixed.x;
+    let rb = mixed.y;
+    let gb = mixed.z;
+    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
+    let d = own.r * own.b - rb * rb;
+    let e = rg * rb - own.r * gb;
+    let f = own.r * own.g - rg * rg;
+    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
+    var share = vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
+    let both = max(mean.a * (1.0 - mean.a), 1e-4);
+    let explained = dot(share, v) / both;
+    share *= ramp(0.02, 0.1, explained) * ramp(0.0, 0.08, both) / sqrt(max(explained, 0.02));
+    put(id, vec4<f32>(share, mean.a - dot(share, m)));
+}
+
+@compute @workgroup_size(8, 8)
+fn guide_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let fit = soft(t1, id);
+    let k = textureLoad(t2, vec2<i32>(id.xy), 0).x;
+    let fitted = dot(fit.rgb, textureLoad(t0, vec2<i32>(id.xy), 0).rgb) + fit.a;
+    put(id, vec4<f32>(mix(k, clamp((fitted - 0.06) / 0.88, 0.0, 1.0), A.f0.x)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -328,6 +406,7 @@ fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
 // ── Object masks ────────────────────────────────────────────────────────────
 
 const MASK_SIZE: i32 = 256;
+const DEPTH_SIZE: i32 = 512;
 
 @compute @workgroup_size(8, 8)
 fn object_mask(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -386,7 +465,7 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let s = vec3<f32>(site(id), 1.0);
     let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
-    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE))) {
+    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(DEPTH_SIZE))) {
         put(id, vec4<f32>(0.0));
         return;
     }
@@ -408,7 +487,11 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     mean /= total;
     let spread = max(squares / total - dot(mean, mean), 0.0);
-    let here = load(t0, vec2<i32>(id.xy)).rgb;
+    // Film grain must not decide between two cells.
+    var here = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) { here += load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j)).rgb / 9.0; }
+    }
     var sum = 0.0;
     var weight = 0.0;
     for (var j = -2; j <= 2; j++) {
@@ -418,8 +501,8 @@ fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
             let g = load(t1, cell).rgb - here;
             let unlike = 1.0 + dot(g, g) / (0.1 * spread + 1e-5);
             let w = exp(-0.5 * dot(d, d)) / (unlike * unlike);
-            let c = clamp(cell, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
-            sum += w * P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
+            let c = clamp(cell, vec2<i32>(0), vec2<i32>(DEPTH_SIZE - 1));
+            sum += w * P[A.u0.x + u32(c.y * DEPTH_SIZE + c.x)];
             weight += w;
         }
     }

@@ -8,6 +8,7 @@ use super::block::{light, output};
 use super::plan::{EffectError, EffectHost, NoEffects, Op, Pass, Plan};
 use super::point::{self, LUMA, Params, Site};
 use crate::color::transfer::{decode_rgb, encode_rgb};
+use crate::depth::DEPTH_SIZE;
 use crate::image::Image;
 use crate::mask::MASK_SIZE;
 use crate::math::{Rgb, dot, mix, mix3, ramp};
@@ -103,11 +104,33 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
             Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
             Op::MatteLevels => [point::matte_levels(q, p.u[0] as usize, at(0)[0]); 4],
-            Op::Grade => with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0))), 1.0),
+            Op::Grade => {
+                let area = (p.u[1] != 0).then(|| soft(1)).map(|a| [a[0], a[1]]);
+                with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
+            }
+            Op::ToneLevel => {
+                let y = point::tone_level(q, p.u[0] as usize, rgb(at(0)));
+                [y, y * y, 0.0, 1.0]
+            }
+            Op::ToneSolve => {
+                let [y, square, ..] = at(0);
+                let spread = (square - y * y).max(0.0);
+                let own = spread / (spread + p.f[0]);
+                [own, y * (1.0 - own), 0.0, 1.0]
+            }
             Op::Morph => morph(src[0], p, x, y),
             Op::Down => down(src[0], p.u[0], x, y),
             Op::Blur => blur(src[0], p, x, y),
             Op::Atrous => atrous(src[0], p, x, y),
+            Op::GuideMean => guide_mean(src[0], p, x, y),
+            Op::GuideSolve => guide_solve([at(0), at(1), at(2), at(3)], p.f[0]),
+            Op::GuideApply => {
+                let (fit, k) = (soft(1), at(2)[0]);
+                let fitted = dot(rgb(fit), rgb(at(0))) + fit[3];
+                // Faint traces are noise.
+                let fitted = ((fitted - 0.06) / 0.88).clamp(0.0, 1.0);
+                [mix(k, fitted, p.f[0]); 4]
+            }
             Op::Lerp => {
                 let (a, b) = (soft(0), soft(1));
                 std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
@@ -368,6 +391,56 @@ fn resample(src: &Image, f: &[f32; 8], s: Site) -> [f32; 4] {
     sharp(src, x, y)
 }
 
+fn guide_mean(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let reach = p.u[1] as i32;
+    let rate = 1.0 / (2.0 * p.f[0] * p.f[0]);
+    let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+    for i in -reach..=reach {
+        let (dx, dy) = if p.u[0] == 0 { (i, 0) } else { (0, i) };
+        let [r, g, b, k] = src.clamped(x as i32 + dx, y as i32 + dy);
+        let v = match p.u[2] {
+            0 => [r, g, b, k],
+            1 => [r * k, g * k, b * k, 0.0],
+            2 => [r * r, g * g, b * b, 0.0],
+            _ => [r * g, r * b, g * b, 0.0],
+        };
+        let w = (-((i * i) as f32) * rate).exp();
+        sum = std::array::from_fn(|c| sum[c] + v[c] * w);
+        total += w;
+    }
+    sum.map(|v| v / total)
+}
+
+/// Least squares, the covariance of the guide, inverted, times its covariance with
+/// the matte, gives the direction in which colors turn from outside to inside.
+/// It is scaled up by as much as blurring took from the matte's contrast, which
+/// restores the edge. Where colors say little about the matte, its average stays.
+fn guide_solve([mean, with, squares, mixed]: [[f32; 4]; 4], noise: f32) -> [f32; 4] {
+    let m = rgb(mean);
+    let v: Rgb = std::array::from_fn(|c| with[c] - m[c] * mean[3]);
+    let own: Rgb = std::array::from_fn(|c| (squares[c] - m[c] * m[c]).max(0.0));
+    // A share of the variance keeps colors along one line solvable.
+    let noise = noise + 0.002 * (own[0] + own[1] + own[2]);
+    let [rr, gg, bb] = own.map(|v| v + noise);
+    let (rg, rb, gb) = (
+        mixed[0] - m[0] * m[1],
+        mixed[1] - m[0] * m[2],
+        mixed[2] - m[1] * m[2],
+    );
+    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
+    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
+    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
+    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    let k = mean[3];
+    let both = (k * (1.0 - k)).max(1e-4);
+    let explained = dot(share, v) / both;
+    // Far inside and outside there is nothing to find.
+    let trust = ramp(0.02, 0.1, explained) * ramp(0.0, 0.08, both);
+    let gain = trust / explained.max(0.02).sqrt();
+    let share = share.map(|s| s * gain);
+    with_alpha(share, k - dot(share, m))
+}
+
 /// Undo a lens: every point is fetched from where the lens put it.
 fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
     let (w, h) = (src.width as f32, src.height as f32);
@@ -426,7 +499,7 @@ fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
 
 /// Depth at a pixel, taken from the cells around it that look like it.
 fn depth(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
-    let n = MASK_SIZE as i32;
+    let n = DEPTH_SIZE as i32;
     let x = p.f[0] * s.x + p.f[1] * s.y + p.f[2];
     let y = p.f[3] * s.x + p.f[4] * s.y + p.f[5];
     if x < 0.0 || y < 0.0 || x > n as f32 || y > n as f32 {
@@ -448,7 +521,12 @@ fn depth(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
     }
     let mean = mean.map(|m| m / total);
     let spread = (squares / total - dot(mean, mean)).max(0.0);
-    let here = rgb(src[0].clamped(s.x as i32, s.y as i32));
+    // Film grain must not decide between two cells.
+    let around = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j)));
+    let here = around.fold([0.0f32; 3], |sum, (i, j)| {
+        let v = src[0].clamped(s.x as i32 + i, s.y as i32 + j);
+        std::array::from_fn(|k| sum[k] + v[k] / 9.0)
+    });
     let (mut sum, mut weight) = (0.0, 0.0);
     for c in cells() {
         let g = rgb(src[1].clamped(c.0, c.1));

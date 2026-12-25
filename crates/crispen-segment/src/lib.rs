@@ -1,7 +1,8 @@
 //! Finds the outline of an object from a click and follows it between frames,
 //! judges how near everything in a picture is, and finds faces and their parts.
 //!
-//! The work is done by small published models that run on the CPU,
+//! The work is done by small published models that run on the CPU, though the
+//! slowest parts can run elsewhere ([`Model::open_with`], [`DepthModel::open_with`]):
 //! SAM 2.1, Depth Anything V2 and YuNet. Their files are not part of this crate:
 //! [`Model::open`], [`DepthModel::open`] and [`FaceModel::open`] read them from a folder and accept
 //! only the exact files they were written for.
@@ -14,12 +15,14 @@ mod model;
 use std::path::PathBuf;
 
 pub use choose::{Point, follow, select};
-pub use depth::{DEPTH_SIDE, DepthModel, SeeDepth};
+pub use depth::{DepthModel, SeeDepth};
 pub use face::{FACE_SIDE, Face, FaceModel, FacePart, FindFaces};
-pub use model::{Candidate, Model, Prompt, Segment, View};
+pub use model::{Candidate, Encode, Model, Prompt, Segment, View};
 
-/// Rows and columns of an outline or depth map. It spans the whole picture, whatever its shape.
+/// Rows and columns of an outline. It spans the whole picture, whatever its shape.
 pub const GRID: usize = 256;
+/// Rows and columns of a depth map, which spans the whole picture too.
+pub const DEPTH_GRID: usize = 512;
 /// Rows and columns of the pictures a model looks at.
 pub const SIDE: usize = 1024;
 
