@@ -634,6 +634,54 @@ fn temporal_noise_reduction_uses_the_neighbouring_frames() {
 }
 
 #[test]
+fn ai_noise_reduction_needs_a_gpu_and_keeps_its_result() {
+    let dir = Dir::new("ai");
+    let path = dir.sequence(1, |_, x, y| {
+        let h = (x * 73 + y * 179).wrapping_mul(2654435761) >> 16;
+        [0.4 + ((h & 255) as f32 / 255.0 - 0.5) * 0.1; 3]
+    });
+    let patch = json!({"noise_reduction": {"ai": 0.2}});
+    let prepare = |engine| {
+        let mut s = Session::with_engine(engine);
+        let clip = s.import(&path, None).unwrap();
+        s.set_params(Target::clip(clip), 1, &patch, None).unwrap();
+        (s, clip)
+    };
+    let (mut s, clip) = prepare(Engine::on_cpu());
+    let Err(refused) = s.render(clip, 0, &FrameOptions::default()) else {
+        panic!("rendered without a GPU");
+    };
+    assert!(refused.to_string().contains("needs a GPU"), "{refused}");
+
+    if std::env::var_os("CRISPEN_MODELS").is_none() {
+        eprintln!("skipped: CRISPEN_MODELS is not set");
+        return;
+    }
+    let (mut s, clip) = prepare(Engine::new());
+    let clean = render(&mut s, clip, 0);
+    let spread = |i: &Image| {
+        let n = i.pixels.len() as f32;
+        let mean = i.pixels.iter().map(|p| p[1]).sum::<f32>() / n;
+        (i.pixels.iter().map(|p| (p[1] - mean).powi(2)).sum::<f32>() / n).sqrt()
+    };
+    assert!(spread(&clean) < 0.005, "{}", spread(&clean));
+    // A later node changes; the denoised picture is used again.
+    let more = json!({"primaries": {"offset": {"y": 0.0}, "saturation": 1.2}});
+    s.set_params(Target::clip(clip), 1, &more, None).unwrap();
+    let start = std::time::Instant::now();
+    render(&mut s, clip, 0);
+    eprintln!("again: {:?}", start.elapsed());
+    s.set_params(
+        Target::clip(clip),
+        1,
+        &json!({"noise_reduction": {"blend": 0.0}}),
+        None,
+    )
+    .unwrap();
+    assert!(spread(&render(&mut s, clip, 0)) > 0.02);
+}
+
+#[test]
 fn a_color_chart_corrects_the_camera() {
     use crispen::core::chart::reference;
     use crispen::core::color::{Gamut, Transfer};

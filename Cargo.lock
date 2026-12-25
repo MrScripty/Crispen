@@ -867,8 +867,10 @@ version = "0.2.0"
 dependencies = [
  "bytemuck",
  "crispen-core",
+ "half",
  "pollster",
  "rayon",
+ "sha2",
  "thiserror 2.0.18",
  "tracing",
  "wgpu",

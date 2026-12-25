@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::block::{
-    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, WARP_HUES, WARP_SATS, flag, input, light,
-    node, output, window,
+    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, flag,
+    input, light, node, output, window,
 };
 use crate::color::aces2;
 use crate::color::gamut::Gamut;
@@ -49,9 +49,11 @@ pub enum Op {
     Chain,
     /// Raw qualifier matte. `u = [node]`.
     Qualify,
+    /// Tones, clipping and cleaning of a matte. `u = [node]`.
+    MatteLevels,
     /// Per-pixel tools into node space. `u = [node]`.
     Grade,
-    /// Grow or shrink a matte. `u = [axis, radius]`, `f = [sign]`.
+    /// Grow or shrink a matte along a line. `u = [axis, reach]`, `f = [sign]`.
     Morph,
     /// Average blocks of `u[0]`² pixels.
     Down,
@@ -136,10 +138,26 @@ pub enum Op {
     Effect,
 }
 
-/// A plug-in to run on an image in the timeline's space.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectKind {
+    Plugin(Effect),
+    /// Neural noise reduction for noise of this standard deviation.
+    Denoise(f32),
+}
+
+impl EffectKind {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Plugin(e) => &e.plugin,
+            Self::Denoise(_) => "AI noise reduction",
+        }
+    }
+}
+
+/// Something to run on an image in the timeline's space, or a node's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectCall {
-    pub effect: Effect,
+    pub kind: EffectKind,
     /// Frame of the clip that is being processed.
     pub frame: u32,
     /// Height of the image relative to the source at full resolution.
@@ -164,7 +182,7 @@ pub struct NoEffects;
 impl EffectHost for NoEffects {
     fn run(&mut self, call: &EffectCall, _: Image) -> Result<Image, EffectError> {
         Err(EffectError {
-            plugin: call.effect.plugin.clone(),
+            plugin: call.kind.name().to_owned(),
             message: "this renderer does not run effects".into(),
         })
     }
@@ -444,6 +462,10 @@ struct Builder<'a> {
     /// Graphs already applied, and the node each one ended at.
     done: Vec<(&'a NodeGraph, NodeId)>,
 }
+
+/// The strongest noise that the network was trained with, as a standard
+/// deviation of code values.
+const AI_NOISE: f32 = 50.0 / 255.0;
 
 /// Light that a black offset of 1 adds to black.
 const BLACK_OFFSET: f32 = 0.01125;
@@ -903,14 +925,31 @@ impl<'a> Builder<'a> {
     }
 
     /// Grow and soften a matte.
-    fn refine_matte(&mut self, mut k: TexId, shrink_grow: f32, blur: f32) -> TexId {
+    fn refine_matte(&mut self, k: TexId, shrink_grow: f32, blur: f32) -> TexId {
+        let k = self.grow(k, shrink_grow);
+        self.soften(k, blur)
+    }
+
+    /// Grow a matte by a radius, or shrink it by a negative one. Lines along
+    /// four directions add up to an octagon, which is close to a circle.
+    fn grow(&mut self, mut k: TexId, radius: f32) -> TexId {
         let size = self.size();
-        let reach = self.pixels(shrink_grow.abs()).round().min(64.0) as u32;
-        if reach > 0 {
-            let sign = shrink_grow.signum();
-            k = self.pass(Op::Morph, &[k], size, &[0, reach], &[sign]);
-            k = self.pass(Op::Morph, &[k], size, &[1, reach], &[sign]);
+        let reach = self.pixels(radius.abs()).round().min(128.0);
+        let diagonal = (reach * 0.293).round();
+        for (axis, reach) in [reach - 2.0 * diagonal, diagonal]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, reach)| *reach > 0.0)
+        {
+            for turn in 0..2 {
+                let u = [(axis * 2) as u32 + turn, reach as u32];
+                k = self.pass(Op::Morph, &[k], size, &u, &[radius.signum()]);
+            }
         }
+        k
+    }
+
+    fn soften(&mut self, k: TexId, blur: f32) -> TexId {
         let small = self.blur(k, [self.pixels(blur); 3]);
         // Bring a reduced matte back to full size.
         self.upsample(small)
@@ -1264,19 +1303,8 @@ impl<'a> Builder<'a> {
             }
             NodeKind::Effect { effect } => {
                 let source = self.realize(first);
-                self.effects.push(EffectCall {
-                    effect: effect.clone(),
-                    frame: self.frame,
-                    scale: size[1] as f64 / self.rq.source_size[1] as f64,
-                });
-                let u = [self.effects.len() as u32 - 1];
-                Ok(Lazy::texture(self.pass(
-                    Op::Effect,
-                    &[source],
-                    size,
-                    &u,
-                    &[],
-                )))
+                let kind = EffectKind::Plugin(effect.clone());
+                Ok(Lazy::texture(self.effect(kind, source)))
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
@@ -1331,6 +1359,21 @@ impl<'a> Builder<'a> {
         self.pass(Op::Resample, &[picture], size, &[], &f)
     }
 
+    /// Size of the picture relative to its source.
+    fn scale(&self) -> f64 {
+        self.size()[1] as f64 / self.rq.source_size[1] as f64
+    }
+
+    fn effect(&mut self, kind: EffectKind, input: TexId) -> TexId {
+        self.effects.push(EffectCall {
+            kind,
+            frame: self.frame,
+            scale: self.scale(),
+        });
+        let u = [self.effects.len() as u32 - 1];
+        self.pass(Op::Effect, &[input], self.size(), &u, &[])
+    }
+
     fn spatial_node(
         &mut self,
         c: &Corrector,
@@ -1342,6 +1385,11 @@ impl<'a> Builder<'a> {
         let size = self.size();
         let b = block as u32;
         let nr = &c.noise_reduction;
+        if nr.ai > 0.0 && nr.blend > 0.0 {
+            // A smaller picture averages some noise away.
+            let level = nr.ai * AI_NOISE * self.scale().min(1.0) as f32;
+            clean = self.effect(EffectKind::Denoise(level), clean);
+        }
         if nr.luma > 0.0 || nr.chroma > 0.0 {
             for i in 0..nr.radius.clamp(1, 5) {
                 // Later, coarser scales see less noise, so the threshold drops.
@@ -1360,8 +1408,18 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
-            self.refine_matte(k, finesse.shrink_grow, finesse.blur)
+            let mut k = self.pass(Op::Qualify, &[clean], size, &[b], &[]);
+            if finesse.denoise > 0.0 {
+                for i in 0..4 {
+                    let f = [finesse.denoise.sqrt() * 0.7f32.powi(i), 1.0];
+                    k = self.pass(Op::Atrous, &[k], size, &[1 << i], &f);
+                }
+            }
+            k = self.grow(k, finesse.shrink_grow);
+            k = self.grow(k, finesse.open_close);
+            k = self.grow(k, -finesse.open_close);
+            k = self.pass(Op::MatteLevels, &[k], size, &[b], &[]);
+            self.soften(k, finesse.blur)
         });
 
         let mut g = self.pass(Op::Grade, &[clean], size, &[b], &[]);
@@ -1375,15 +1433,9 @@ impl<'a> Builder<'a> {
                 &[c.primaries.midtone_detail],
             );
         }
-        if c.blur.sharpen > 0.0 {
+        if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
-            g = self.pass(
-                Op::Sharpen,
-                &[g, soft],
-                size,
-                &[],
-                &[c.blur.sharpen, c.blur.coring],
-            );
+            g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
         }
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
@@ -1558,6 +1610,7 @@ impl<'a> Builder<'a> {
         flags |= self.pack_mixer(at, &c.mixer);
         flags |= self.pack_curves(at, &c.curves);
         flags |= self.pack_perceptual(at, c, space.gamut);
+        flags |= self.pack_slice(at, &c.slice);
         flags |= self.pack_key(at, c, linked_key);
         if c.despill.amount > 0.0 {
             flags |= flag::DESPILL;
@@ -1775,20 +1828,28 @@ impl<'a> Builder<'a> {
 
     fn pack_curves(&mut self, at: usize, c: &Curves) -> u32 {
         let mut flags = 0;
-        for (i, curve) in [&c.master, &c.y, &c.r, &c.g, &c.b].into_iter().enumerate() {
+        let last = (CURVE_SIZE - 1) as f32;
+        for (i, (curve, mirror)) in [&c.r, &c.g, &c.b, &c.y]
+            .into_iter()
+            .zip([1, 2, 3, 0].map(|k| c.mirror[k]))
+            .enumerate()
+        {
+            let strength = mirror * c.intensity;
+            let neutral = |c: &Curve| c.is_neutral(|x| x);
             let mut slot = -1.0;
-            let mirror = i.checked_sub(1).map_or(1.0, |i| c.mirror[i]);
-            let idle = curve.is_neutral(|x| x) && mirror == 1.0;
-            if !idle && c.intensity > 0.0 {
+            if strength != 0.0 && !(neutral(&c.master) && neutral(curve)) {
                 flags |= flag::CURVES;
                 slot = self.params.len() as f32;
-                let values = curve.sample(CURVE_SIZE, Domain::Open);
-                let values = values.into_iter().map(|v| 0.5 + (v - 0.5) * mirror);
+                let values = c.master.sample(CURVE_SIZE, Domain::Straight);
+                let values = curve.eval_all(&values, Domain::Straight);
+                let values = values.iter().enumerate().map(|(i, v)| {
+                    let x = i as f32 / last;
+                    x + (v - x) * strength
+                });
                 self.params.extend(values);
             }
             self.params[at + node::CURVES + i] = slot;
         }
-        self.params[at + node::CURVE_MIX] = c.intensity;
         if let Some(s) = c.soft_clip {
             flags |= flag::SOFT_CLIP;
             let soft = |v: f32| v.clamp(1e-5, 1.0) * 0.25;
@@ -1804,12 +1865,9 @@ impl<'a> Builder<'a> {
     fn pack_perceptual(&mut self, at: usize, c: &Corrector, gamut: Gamut) -> u32 {
         self.put_matrix(at + node::TO_LMS, &perceptual::rgb_to_lms(gamut));
         self.put_matrix(at + node::FROM_LMS, &perceptual::lms_to_rgb(gamut));
-        self.put(
-            at + node::HUE_LUT,
-            &[-1.0, -1.0, -1.0, -1.0, c.slice.density],
-        );
+        self.put(at + node::HUE_LUT, &[-1.0, -1.0, -1.0, -1.0]);
         let h = &c.hue_curves;
-        let mut active = c.slice.density != 0.0;
+        let mut active = false;
         let or_one = |curve: &Curve, n: usize, d: Domain| {
             if curve.is_empty() {
                 vec![1.0; n]
@@ -1819,15 +1877,10 @@ impl<'a> Builder<'a> {
         };
         let stops = |gain: f32| gain.max(1e-3).log2();
 
-        let slice_idle = c.slice.saturation == 1.0
-            && c.slice
-                .vectors()
-                .iter()
-                .all(|v| v.hue == 0.0 && v.saturation == 1.0 && v.density == 0.0);
         let hue_idle = h.hue_vs_hue.is_neutral(|_| 0.0)
             && h.hue_vs_sat.is_neutral(|_| 1.0)
             && h.hue_vs_lum.is_neutral(|_| 1.0);
-        if !(slice_idle && hue_idle) {
+        if !hue_idle {
             active = true;
             let shift = if h.hue_vs_hue.is_empty() {
                 vec![0.0; HUE_TABLE]
@@ -1838,10 +1891,8 @@ impl<'a> Builder<'a> {
             let lum = or_one(&h.hue_vs_lum, HUE_TABLE, Domain::Periodic);
             self.params[at + node::HUE_LUT] = self.params.len() as f32;
             for i in 0..HUE_TABLE {
-                let hue = i as f32 / (HUE_TABLE - 1) as f32;
-                let (dh, s, d) = slice_at(&c.slice, hue);
                 self.params
-                    .extend([shift[i] + dh, sat[i].max(0.0) * s, stops(lum[i]), d]);
+                    .extend([shift[i], sat[i].max(0.0), stops(lum[i])]);
             }
         }
         if !h.lum_vs_sat.is_neutral(|_| 1.0) {
@@ -1873,6 +1924,17 @@ impl<'a> Builder<'a> {
             let table = bake_warp(&c.warper);
             self.params.extend(table);
         }
+        if !c.warper.pins.iter().all(WarpPin::is_neutral) {
+            active = true;
+            let list = self.params.len() as f32;
+            let kept = c.warper.pins.len().min(MAX_PINS);
+            self.put(at + node::PINS, &[list, kept as f32]);
+            for p in &c.warper.pins[..kept] {
+                self.params.extend([
+                    p.x, p.y, p.dx, p.dy, p.exposure, p.range, p.low, p.high, p.pivot,
+                ]);
+            }
+        }
         for (i, w) in c.warper.chroma_luma.iter().enumerate() {
             self.params[at + node::AXIS + i] = -1.0;
             if w.points.iter().any(|p| p.dx != 0.0 || p.dy != 0.0) {
@@ -1884,6 +1946,19 @@ impl<'a> Builder<'a> {
             }
         }
         if active { flag::PERCEPTUAL } else { 0 }
+    }
+
+    fn pack_slice(&mut self, at: usize, s: &ColorSlice) -> u32 {
+        let vector = |v: &&SliceVector| v.hue == 0.0 && v.saturation == 1.0 && v.density == 0.0;
+        if (s.saturation, s.density, s.hue) == (1.0, 0.0, 0.0) && s.vectors().iter().all(vector) {
+            return 0;
+        }
+        self.params[at + node::SLICE] = self.params.len() as f32;
+        for i in 0..SLICE_TABLE {
+            let hue = i as f32 / (SLICE_TABLE - 1) as f32 * 360.0;
+            self.params.extend(slice_at(s, hue));
+        }
+        flag::SLICE
     }
 
     fn pack_key(&mut self, at: usize, c: &Corrector, linked: bool) -> u32 {
@@ -1898,9 +1973,16 @@ impl<'a> Builder<'a> {
                 QualifierMode::ThreeD => 3.0,
             };
             self.put(at + node::Q_MODE, &[mode, q.invert as u32 as f32]);
+            let [below, above] = q.hue_edges();
             self.put(
                 at + node::Q_HUE,
-                &[q.hue_center.rem_euclid(1.0), q.hue_width * 0.5, q.hue_soft],
+                &[
+                    q.hue_center.rem_euclid(1.0),
+                    below.0,
+                    above.0,
+                    below.1,
+                    above.1,
+                ],
             );
             let band = |b: &Band| [b.low, b.high, b.low_soft, b.high_soft];
             self.put(at + node::Q_SAT, &band(&q.saturation));
@@ -1915,10 +1997,28 @@ impl<'a> Builder<'a> {
                 at + node::Q_SAMPLES,
                 &[samples, kept as f32, q.tolerance, q.softness],
             );
+            let lum = q.samples[..kept].iter().map(|s| s[0]);
+            let low = lum.clone().fold(f32::INFINITY, f32::min);
+            let high = lum.fold(f32::NEG_INFINITY, f32::max);
+            if kept > 0 {
+                let reach = (high - low) * 0.5 + q.luma_tolerance;
+                self.put(
+                    at + node::Q_NEAR + 2,
+                    &[(low + high) * 0.5, reach, q.luma_softness],
+                );
+            }
             let f = &q.finesse;
+            let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
+            self.put(at + node::Q_TONE, &tone);
+            let clean = |v: f32| 0.6 * v.max(0.0).sqrt();
             self.put(
                 at + node::Q_LEVELS,
-                &[f.black_clip, f.white_clip, f.clean_black, f.clean_white],
+                &[
+                    f.black_clip,
+                    f.white_clip,
+                    clean(f.clean_black),
+                    clean(f.clean_white),
+                ],
             );
             self.params[at + node::Q_IN_OUT] = f.in_out;
         }
@@ -2018,43 +2118,44 @@ fn is_spatial(c: &Corrector) -> bool {
     c.primaries.midtone_detail != 0.0
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
-        || c.blur.sharpen > 0.0
+        || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0
         || c.motion_blur.shutter > 0.0
         || c.relight.enabled
-        || ((nr.luma > 0.0 || nr.chroma > 0.0) && nr.blend > 0.0)
+        || ((nr.luma > 0.0 || nr.chroma > 0.0 || nr.ai > 0.0) && nr.blend > 0.0)
         || uses_time(nr)
         || (c.qualifier.enabled && c.qualifier.finesse.is_spatial())
 }
 
-/// Hue shift (turns), saturation gain and density of the slice at a hue.
-fn slice_at(s: &ColorSlice, hue: f32) -> (f32, f32, f32) {
+/// Turn (radians), saturation, density and vibrance of the slice at a hue in
+/// degrees. Two neighbouring vectors share every hue.
+fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 4] {
     let vectors = s.vectors();
-    let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-15.0, 15.0) / 360.0;
     let n = vectors.len();
+    let center = |i: usize| SLICE_CENTERS[i] + vectors[i].center.clamp(-10.0, 10.0);
+    let of = |v: &SliceVector| {
+        let density = s.density + v.density;
+        [
+            (s.hue + v.hue).to_radians(),
+            (s.saturation + v.saturation - 1.0).max(0.0),
+            // Dye saturates, so more of it deepens a color less and less.
+            density.max(0.0) / (1.5 * density.max(0.0) + 0.3),
+            1.0 + 0.2 * (-density).max(0.0),
+        ]
+    };
     for i in 0..n {
         let j = (i + 1) % n;
-        let (a, mut b) = (center(i), center(j));
-        let mut h = hue;
-        if j == 0 {
-            b += 1.0;
-            if h < a {
-                h += 1.0;
-            }
-        }
-        if h >= a && h < b {
-            let w = math::ramp(a, b, h);
-            let m = |f: fn(&SliceVector) -> f32| math::mix(f(vectors[i]), f(vectors[j]), w);
-            return (
-                m(|v| v.hue) / 360.0,
-                m(|v| v.saturation).max(0.0) * s.saturation,
-                m(|v| v.density),
-            );
+        let width = (center(j) - center(i)).rem_euclid(360.0);
+        let along = (hue - center(i)).rem_euclid(360.0);
+        if along < width {
+            let w = (along / width * std::f32::consts::FRAC_PI_2).sin().powi(2);
+            let (a, b) = (of(vectors[i]), of(vectors[j]));
+            return std::array::from_fn(|k| math::mix(a[k], b[k], w));
         }
     }
-    (0.0, s.saturation, 0.0)
+    of(vectors[0])
 }
 
 /// Catmull–Rom surface through the values of a grid.

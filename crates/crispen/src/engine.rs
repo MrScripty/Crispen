@@ -125,6 +125,8 @@ pub struct Engine {
     pub(crate) stages: HashMap<PathBuf, crate::scene::Stage>,
     #[cfg(feature = "ofx")]
     effects: crispen_ofx::Effects,
+    #[cfg(feature = "gpu")]
+    denoise: crate::effects::Denoise,
 }
 
 /// The grades and settings that turn one source frame into a picture.
@@ -187,6 +189,8 @@ impl Engine {
             stages: HashMap::new(),
             #[cfg(feature = "ofx")]
             effects: crispen_ofx::Effects::default(),
+            #[cfg(feature = "gpu")]
+            denoise: Default::default(),
         }
     }
 
@@ -207,6 +211,10 @@ impl Engine {
         #[cfg(feature = "gpu")]
         for (path, s) in &self.stages {
             new.stages.insert(path.clone(), s.sibling());
+        }
+        #[cfg(feature = "gpu")]
+        {
+            new.denoise = self.denoise.sibling();
         }
         #[cfg(feature = "ofx")]
         let new = new.with_plugins(self.plugins().clone());
@@ -629,14 +637,18 @@ impl Engine {
     }
 
     fn run(&mut self, p: &Plan, sources: &[Loaded], frames: u32, fps: f64) -> Result<Rendered> {
-        #[cfg(feature = "ofx")]
-        let mut host = crate::ofx::Host {
-            effects: &mut self.effects,
+        let mut host = crate::effects::Host {
+            #[cfg(feature = "ofx")]
+            plugins: &mut self.effects,
+            #[cfg(feature = "gpu")]
+            denoise: match &self.backend {
+                Backend::Gpu(r) => Some((&mut self.denoise, r.context().clone())),
+                Backend::Cpu => None,
+            },
             frames,
             fps,
+            unused: Default::default(),
         };
-        #[cfg(not(feature = "ofx"))]
-        let (mut host, _) = (crispen_core::engine::plan::NoEffects, (frames, fps));
         // Sources are placed by the same engine, so all are of one kind.
         match &mut self.backend {
             #[cfg(feature = "gpu")]

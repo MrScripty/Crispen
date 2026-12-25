@@ -289,17 +289,19 @@ impl Default for SoftClip {
 }
 
 params! {
-    /// Custom curves. `master` shapes all three channels; `y` luminance alone.
+    /// Custom curves. `master` shapes red, green, blue and luminance, before the
+    /// curve of each. They run together with the primaries, so at a `lum_mix` of 1
+    /// luminance follows only `master` and `y`.
     Curves {
         master: Curve = Curve::default(),
         y: Curve = Curve::default(),
         r: Curve = Curve::default(),
         g: Curve = Curve::default(),
         b: Curve = Curve::default(),
-        /// 0..1 strength of the custom curves.
-        /// Scales the curves for luminance, red, green and blue around the
-        /// middle: 1 as drawn, 0 flat grey, −1 upside down.
+        /// How far luminance, red, green and blue follow their curves: 1 as drawn,
+        /// 0 not at all, −1 the opposite way.
         mirror: [f32; 4] = [1.0; 4],
+        /// 0..1 strength of the custom curves.
         intensity: f32 = 1.0,
         soft_clip: Option<SoftClip> = None,
     }
@@ -369,6 +371,52 @@ impl AxisWarp {
     }
 }
 
+/// Moves the colors around one place of the hue/saturation plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WarpPin {
+    /// The color to move: saturation times the cosine and sine of its hue.
+    pub x: f32,
+    pub y: f32,
+    /// Where it goes, relative to its place.
+    pub dx: f32,
+    pub dy: f32,
+    /// Distance at which colors are no longer affected.
+    pub range: f32,
+    /// Stops of brightness.
+    pub exposure: f32,
+    /// 0..1 effect on tones below and above the pivot.
+    pub low: f32,
+    pub high: f32,
+    /// Lightness where `low` meets `high`: 0.56 is mid grey and 1 is white.
+    pub pivot: f32,
+}
+
+impl Default for WarpPin {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            dx: 0.0,
+            dy: 0.0,
+            range: 0.25,
+            exposure: 0.0,
+            low: 1.0,
+            high: 1.0,
+            pivot: 0.56,
+        }
+    }
+}
+
+impl WarpPin {
+    pub fn is_neutral(&self) -> bool {
+        (self.dx, self.dy, self.exposure) == (0.0, 0.0, 0.0)
+    }
+}
+
+/// The most pins of a warper.
+pub const MAX_PINS: usize = 32;
+
 params! {
     /// Hue/saturation mesh warp. Each point names a grid vertex by `hue` column
     /// and `sat` ring and moves it by `dx`/`dy` (radius of the plane is 1) and
@@ -377,6 +425,12 @@ params! {
         hue_steps: u32 = 12,
         sat_steps: u32 = 6,
         points: Vec<WarpPoint> = Vec::new(),
+        /// Pins at any place of the same plane, applied after the mesh. Each has a
+        /// place `x`, `y` (saturation times the cosine and sine of the hue, as when
+        /// sampling a color), a movement `dx`, `dy`, `exposure` in stops, `range`,
+        /// and its effect on tones `low` and `high` around `pivot`. A pin that
+        /// changes nothing holds the colors around it in place.
+        pins: Vec<WarpPin> = Vec::new(),
         /// Two grids of chroma against luma. Each has an `axis` in degrees and
         /// `points` with `chroma` column 0 to 8 (4 is neutral), `luma` row 0 to
         /// 6, and the movement `dx` toward the color and `dy` toward white.
@@ -410,8 +464,9 @@ impl Default for SliceVector {
 
 params! {
     /// Seven-vector subtractive color control. Each vector has `center` and
-    /// `hue` in degrees, `saturation` (neutral 1) and `density` (positive
-    /// deepens saturated colors the way dye does).
+    /// `hue` in degrees around the grey axis, `saturation` (neutral 1; above it
+    /// pure colors stay in range) and `density` (positive deepens saturated colors
+    /// the way dye does). The settings for all colors add to those of the vectors.
     ColorSlice {
         red: SliceVector = SliceVector::default(),
         skin: SliceVector = SliceVector::default(),
@@ -422,11 +477,13 @@ params! {
         magenta: SliceVector = SliceVector::default(),
         saturation: f32 = 1.0,
         density: f32 = 0.0,
+        /// Degrees that all colors turn.
+        hue: f32 = 0.0,
     }
 }
 
-/// Hue centers of the slice vectors in turns of Oklab hue.
-pub const SLICE_CENTERS: [f32; 7] = [0.081, 0.155, 0.305, 0.396, 0.541, 0.733, 0.912];
+/// Hue centers of the slice vectors in degrees around the grey axis.
+pub const SLICE_CENTERS: [f32; 7] = [0.0, 20.16, 60.0, 120.0, 180.0, 240.0, 300.0];
 
 impl ColorSlice {
     pub fn vectors(&self) -> [&SliceVector; 7] {
@@ -442,7 +499,8 @@ impl ColorSlice {
     }
 }
 
-/// A soft-edged range along one axis.
+/// A range along one axis. Each softness is the full width of that edge, which is
+/// half selected at the limit. Limits of 0 and 1 leave their side open.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Band {
@@ -469,15 +527,16 @@ pub enum QualifierMode {
     Hsl,
     Rgb,
     Luma,
-    /// Distance from sampled colors.
+    /// Closeness to a path through sampled colors.
     #[serde(rename = "3d")]
     ThreeD,
 }
 
 params! {
-    /// Keys a region by color, limiting the node to it. Hue is in turns;
-    /// saturation, luminance and RGB use the values reported when sampling a
-    /// color. Bands have `low`, `high`, `low_soft` and `high_soft`.
+    /// Keys a region by color, limiting the node to it. Hue (in turns),
+    /// saturation and luminance are those reported as `key` when sampling a color,
+    /// and RGB those reported as `input`. Bands have `low`, `high`, `low_soft` and
+    /// `high_soft`.
     Qualifier {
         enabled: bool = false,
         mode: QualifierMode = QualifierMode::Hsl,
@@ -485,7 +544,10 @@ params! {
         hue_center: f32 = 0.0,
         /// Full width in turns; 1 selects every hue.
         hue_width: f32 = 1.0,
+        /// Full width of the soft edges, in turns.
         hue_soft: f32 = 0.0,
+        /// Below 0.5 hardens the edge above the center, above 0.5 the one below.
+        hue_symmetry: f32 = 0.5,
         saturation: Band = Band::default(),
         luminance: Band = Band::default(),
         red: Band = Band::default(),
@@ -493,25 +555,88 @@ params! {
         blue: Band = Band::default(),
         /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
         samples: Vec<[f32; 3]> = Vec::new(),
-        tolerance: f32 = 0.05,
-        softness: f32 = 0.05,
+        /// [`KeyShape`] has useful values for the next four.
+        ///
+        /// How far from the samples' hue and saturation a color is still fully
+        /// selected in 3D mode, and over what distance the key then fades out.
+        tolerance: f32 = 0.015,
+        softness: f32 = 0.2,
+        /// The same for luminance outside the range of the samples.
+        luma_tolerance: f32 = 0.0,
+        luma_softness: f32 = 0.22,
         finesse: MatteFinesse = MatteFinesse::default(),
     }
 }
 
+impl Qualifier {
+    /// Distance from the center and softness of the hue range's edges below and
+    /// above it. An edge that hardens stays fully selected as far as before.
+    pub fn hue_edges(&self) -> [(f32, f32); 2] {
+        let half = self.hue_width * 0.5;
+        [1.0 - self.hue_symmetry, self.hue_symmetry].map(|side| {
+            let soft = self.hue_soft * (2.0 * side).clamp(0.0, 1.0);
+            // A full circle has no edges.
+            let moved = if half < 0.5 {
+                self.hue_soft - soft
+            } else {
+                0.0
+            };
+            (half - moved * 0.5, soft)
+        })
+    }
+}
+
+/// Starting points for a 3D key, after DaVinci Resolve's shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyShape {
+    Flat,
+    Soft,
+    Tight,
+    /// Luminance alone.
+    Luma,
+}
+
+impl Qualifier {
+    pub fn set_shape(&mut self, shape: KeyShape) {
+        let d = Self::default();
+        let v = match shape {
+            KeyShape::Flat => [d.tolerance, d.softness, d.luma_tolerance, d.luma_softness],
+            KeyShape::Soft => [0.007, d.softness * 1.25, 0.037, 0.196],
+            KeyShape::Tight => [0.0125, 0.001, 0.0046, 0.0016],
+            KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043],
+        };
+        [
+            self.tolerance,
+            self.softness,
+            self.luma_tolerance,
+            self.luma_softness,
+        ] = v;
+    }
+}
+
 params! {
-    /// Cleanup of the qualifier's matte. Radii are fractions of image height.
+    /// Cleanup of the qualifier's matte, in the order of the controls. Radii are
+    /// fractions of image height.
     MatteFinesse {
+        /// 0..1 evens out noise and keeps edges.
+        denoise: f32 = 0.0,
+        /// Negative shrinks, positive grows.
+        shrink_grow: f32 = 0.0,
+        /// Negative removes specks up to this radius, positive closes holes and
+        /// gaps. Larger shapes keep their size.
+        open_close: f32 = 0.0,
+        /// 0..2 lowers or raises weak, medium and strong values; 1 is neutral.
+        shadow: f32 = 1.0,
+        midtone: f32 = 1.0,
+        highlight: f32 = 1.0,
         black_clip: f32 = 0.0,
         white_clip: f32 = 1.0,
-        /// 0..1 removes stray low values.
+        /// 0..1 removes stray low values, quickly at first.
         clean_black: f32 = 0.0,
         /// 0..1 fills holes.
         clean_white: f32 = 0.0,
-        /// Negative shrinks, positive grows.
-        shrink_grow: f32 = 0.0,
         blur: f32 = 0.0,
-        /// −1..1 moves the blurred edge inward or outward.
+        /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
 }
@@ -519,7 +644,7 @@ params! {
 impl MatteFinesse {
     /// Whether the matte needs neighbouring pixels.
     pub fn is_spatial(&self) -> bool {
-        self.blur > 0.0 || self.shrink_grow != 0.0
+        self.blur > 0.0 || self.denoise > 0.0 || self.shrink_grow != 0.0 || self.open_close != 0.0
     }
 }
 
@@ -814,11 +939,22 @@ params! {
     /// Blur and sharpening. Radii are fractions of image height.
     BlurSharpen {
         blur: [f32; 3] = [0.0; 3],
-        /// 0..2.
+        /// 0..4.
         sharpen: f32 = 0.0,
         sharpen_radius: f32 = 0.0015,
+        /// 0..1 share of the sharpened detail that is kept. Below 1 it softens
+        /// into a haze that still has sharp edges, the mist of DaVinci Resolve.
+        sharpen_mix: f32 = 1.0,
         /// Differences below this level are left alone.
         coring: f32 = 0.0,
+    }
+}
+
+impl BlurSharpen {
+    /// How much of the detail to add, or to take away if negative.
+    pub fn detail(&self) -> Option<f32> {
+        let amount = self.sharpen_mix * (1.0 + self.sharpen) - 1.0;
+        (amount != 0.0).then_some(amount)
     }
 }
 
@@ -841,6 +977,12 @@ params! {
         chroma: f32 = 0.0,
         /// 1..5 wavelet scales.
         radius: u32 = 3,
+        /// 0..1 noise to remove with a neural network, between the temporal and
+        /// the spatial part: about 0.2 for light and 0.5 for strong noise, or half
+        /// of that after the temporal part. Much
+        /// slower than the rest, so meant for finished renders. Needs a GPU and a
+        /// model file.
+        ai: f32 = 0.0,
         blend: f32 = 1.0,
     }
 }
@@ -1023,6 +1165,7 @@ impl Corrector {
             MAX_SAMPLES,
         )?;
         check("the color warper", self.warper.points.len(), 64 * 33)?;
+        check("the color warper's pins", self.warper.pins.len(), MAX_PINS)?;
         let cells = (AxisWarp::COLUMNS * AxisWarp::ROWS) as usize;
         for w in &self.warper.chroma_luma {
             check("a chroma and luma grid", w.points.len(), cells)?;

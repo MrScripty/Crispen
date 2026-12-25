@@ -29,9 +29,12 @@ pub const TF_LEN: usize = 9;
 pub const CURVE_SIZE: usize = 1024;
 pub const HUE_TABLE: usize = 512;
 pub const AXIS_TABLE: usize = 256;
+pub const SLICE_TABLE: usize = 2048;
 pub const WARP_HUES: usize = 64;
 pub const WARP_SATS: usize = 33;
 pub const AXIS_GRID: usize = 33;
+/// Numbers that describe a pin of the warper.
+pub const PIN: usize = 9;
 
 block! {
     /// The light of a node.
@@ -68,16 +71,20 @@ block! {
         SHADOWS: 1, HIGHLIGHTS: 1, HIGHLIGHT_KNEE: 1, BOOST: 1,
         SATURATION: 9,
         MIXER: 9,
-        CURVES: 5, CURVE_MIX: 1,
+        CURVES: 4,
         CLIP: 4,
         TO_LMS: 9, FROM_LMS: 9,
-        HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, DENSITY: 1,
+        HUE_LUT: 1, LUM_LUT: 1, SAT_LUT: 1, WARP: 1, SLICE: 1,
+        PINS: 1, PIN_COUNT: 1,
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
-        Q_MODE: 1, Q_INVERT: 1, Q_HUE: 3, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
-        Q_SAMPLES: 1, Q_COUNT: 1, Q_TOLERANCE: 1, Q_SOFT: 1,
-        Q_LEVELS: 4, Q_IN_OUT: 1,
+        Q_MODE: 1, Q_INVERT: 1, Q_HUE: 5, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
+        // Q_NEAR: tolerance and softness in chroma, then the samples' middle
+        // luminance with its tolerance and softness.
+        Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 5,
+        // Black, white, then what cleaning takes off below and above.
+        Q_TONE: 3, Q_LEVELS: 4, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,
         KEY_GAIN: 1, KEY_OFFSET: 1, KEY_INVERT: 1,
         BLEND: 1, CHANNELS: 3,
@@ -135,6 +142,7 @@ pub mod flag {
     /// The result is blended, or some channels stay as they were.
     pub const JOIN: u32 = 1 << 21;
     pub const DESPILL: u32 = 1 << 22;
+    pub const SLICE: u32 = 1 << 23;
 
     pub const ALL: &[(&str, u32)] = &[
         ("CONVERT", CONVERT),
@@ -158,6 +166,7 @@ pub mod flag {
         ("KEYED", KEYED),
         ("JOIN", JOIN),
         ("DESPILL", DESPILL),
+        ("SLICE", SLICE),
     ];
 }
 
@@ -183,9 +192,11 @@ pub fn wgsl_constants() -> String {
         ("CURVE_SIZE", CURVE_SIZE),
         ("HUE_TABLE", HUE_TABLE),
         ("AXIS_TABLE", AXIS_TABLE),
+        ("SLICE_TABLE", SLICE_TABLE),
         ("WARP_HUES", WARP_HUES),
         ("WARP_SATS", WARP_SATS),
         ("AXIS_GRID", AXIS_GRID),
+        ("PIN", PIN),
         ("A2_FORWARD_LIMIT", aces2::FORWARD_LIMIT),
         ("A2_F_L", aces2::F_L),
         ("A2_A_WHITE", aces2::A_WHITE),

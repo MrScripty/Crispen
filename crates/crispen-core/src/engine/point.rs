@@ -4,11 +4,11 @@
 //! the parity tests in `crispen-gpu` compare the two.
 
 use super::block::{
-    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, TF_LEN, WARP_HUES, WARP_SATS, flag, input, node,
-    output, window,
+    AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, PIN, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS,
+    flag, input, node, output, window,
 };
 use crate::color::aces2;
-use crate::color::perceptual::SATURATION_SCALE;
+use crate::color::perceptual::{SATURATION_SCALE, key_axes};
 use crate::color::render::{self, ToneScale};
 use crate::color::transfer::{TransferParams, decode_rgb, encode_rgb};
 use crate::math::{Rgb, apply, dot, mix, mix3, ramp};
@@ -288,6 +288,14 @@ fn primaries(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
         o = o.map(|v| contrast(q, b, flags, v));
         y = contrast(q, b, flags, y);
     }
+    if flags & flag::CURVES != 0 {
+        let shape = |c: usize, x: f32| match q.f(b + node::CURVES + c) {
+            at if at >= 0.0 => curve(q, at as usize, x),
+            _ => x,
+        };
+        o = std::array::from_fn(|c| shape(c, o[c]));
+        y = shape(3, y);
+    }
     add(o, (y - dot(LUMA, o)) * q.f(b + node::LUM_MIX))
 }
 
@@ -353,24 +361,6 @@ fn curve(q: Params, at: usize, x: f32) -> f32 {
     a + (b - a) * (p - i as f32)
 }
 
-fn custom_curves(q: Params, b: usize, x: Rgb) -> Rgb {
-    let at = |i: usize| q.f(b + node::CURVES + i);
-    let mut o = x;
-    if at(0) >= 0.0 {
-        o = o.map(|c| curve(q, at(0) as usize, c));
-    }
-    for c in 0..3 {
-        if at(2 + c) >= 0.0 {
-            o[c] = curve(q, at(2 + c) as usize, o[c]);
-        }
-    }
-    if at(1) >= 0.0 {
-        let y = dot(LUMA, o);
-        o = add(o, curve(q, at(1) as usize, y) - y);
-    }
-    mix3(x, o, q.f(b + node::CURVE_MIX))
-}
-
 fn soft_clip(q: Params, b: usize, x: Rgb) -> Rgb {
     let at = |i: usize| q.f(b + node::CLIP + i);
     x.map(|c| {
@@ -418,6 +408,31 @@ fn warp(q: Params, at: usize, hue: f32, sat: f32) -> Rgb {
     )
 }
 
+/// Movement and stops that the warper's pins give a color of the plane. Near a pin
+/// the others count less and less, so that every pin's color arrives exactly.
+fn pinned(q: Params, b: usize, at: [f32; 2], lightness: f32) -> Rgb {
+    let first = q.u(b + node::PINS) as usize;
+    let (mut sum, mut total, mut left) = ([0.0; 3], 0.0, 1.0);
+    for i in 0..q.f(b + node::PIN_COUNT) as usize {
+        let p = first + i * PIN;
+        let range = q.f(p + 5);
+        let d = (at[0] - q.f(p)).hypot(at[1] - q.f(p + 1));
+        let near = 1.0 - ramp(range * 0.2, range, d);
+        if near <= 0.0 {
+            continue;
+        }
+        let k = near / (1.0 - near).max(1e-4);
+        let pivot = q.f(p + 8);
+        let above = ramp(pivot - PIN_BLEND, pivot + PIN_BLEND, lightness);
+        let tone = mix(q.f(p + 6), q.f(p + 7), above) * k;
+        let change = q.v3(p + 2);
+        sum = std::array::from_fn(|c| sum[c] + change[c] * tone);
+        total += k;
+        left *= 1.0 - near;
+    }
+    sum.map(|v| v / total.max(1e-6) * (1.0 - left))
+}
+
 fn axis_warp(q: Params, at: usize, chroma: f32, luma: f32) -> [f32; 2] {
     let last = (AXIS_GRID - 1) as f32;
     let (c, l) = (
@@ -445,13 +460,11 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
     let (mut hue, mut sat, mut stops) = (v.hue, v.sat, 0.0);
     // Near-neutral pixels have no reliable hue, so hue-keyed brightness fades.
     let colored = ramp(0.0, 0.08, v.sat);
-    let mut density = q.f(b + node::DENSITY);
     if q.f(b + node::HUE_LUT) >= 0.0 {
         let at = q.u(b + node::HUE_LUT) as usize;
-        hue += table(q, at, HUE_TABLE, 4, v.hue, 0);
-        sat *= table(q, at, HUE_TABLE, 4, v.hue, 1);
-        stops += table(q, at, HUE_TABLE, 4, v.hue, 2) * colored;
-        density += table(q, at, HUE_TABLE, 4, v.hue, 3);
+        hue += table(q, at, HUE_TABLE, 3, v.hue, 0);
+        sat *= table(q, at, HUE_TABLE, 3, v.hue, 1);
+        stops += table(q, at, HUE_TABLE, 3, v.hue, 2) * colored;
     }
     if q.f(b + node::LUM_LUT) >= 0.0 {
         sat *= table(
@@ -468,12 +481,17 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
         sat *= table(q, at, AXIS_TABLE, 2, v.sat, 0);
         stops += table(q, at, AXIS_TABLE, 2, v.sat, 1);
     }
-    stops -= density * v.sat.min(1.5);
     let angle = hue * std::f32::consts::TAU;
     let (mut u, mut w) = (sat * angle.cos(), sat * angle.sin());
     if q.f(b + node::WARP) >= 0.0 {
         let hue = hue - hue.floor();
         let d = warp(q, q.u(b + node::WARP) as usize, hue, sat);
+        u += d[0];
+        w += d[1];
+        stops += d[2];
+    }
+    if q.f(b + node::PIN_COUNT) > 0.0 {
+        let d = pinned(q, b, [u, w], v.l);
         u += d[0];
         w += d[1];
         stops += d[2];
@@ -507,6 +525,50 @@ fn perceptual_tools(q: Params, b: usize, x: Rgb) -> Rgb {
     });
     add(encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms)), lift)
 }
+
+/// Turn, deepen and saturate a color by its hue around the grey axis. The turn and
+/// the density equal DaVinci Resolve's. Its compensation of the brightness that
+/// colors seem to gain with saturation is matched by the constants, to about 3% of
+/// the effect.
+fn color_slice(q: Params, b: usize, x: Rgb) -> Rgb {
+    let turns = (0.5 * 3f32.sqrt() * (x[1] - x[2])).atan2(x[0] - 0.5 * (x[1] + x[2]))
+        / std::f32::consts::TAU;
+    let at = q.u(b + node::SLICE) as usize;
+    let [turn, saturation, density, vibrance] =
+        std::array::from_fn(|k| table(q, at, SLICE_TABLE, 4, turns - turns.floor(), k));
+
+    let span = |x: Rgb| {
+        let (hi, lo) = (x[0].max(x[1]).max(x[2]), x[0].min(x[1]).min(x[2]));
+        (hi, lo, x[0] + x[1] + x[2] - hi - lo)
+    };
+    let (hi, lo, mid) = span(x);
+    let depth = density * ((hi - mid) + 0.5 * (mid - lo));
+    let x = x.map(|c| lo + (c - lo) * vibrance);
+    let (sn, cs) = turn.sin_cos();
+    let (own, side) = ((1.0 + 2.0 * cs) / 3.0, (1.0 - cs) / 3.0);
+    let lean = sn / 3f32.sqrt();
+    let x: Rgb = std::array::from_fn(|c| {
+        own * x[c] + (side - lean) * x[(c + 1) % 3] + (side + lean) * x[(c + 2) % 3] - depth
+    });
+
+    let (hi, lo, _) = span(x);
+    let luma = key_axes(x)[0];
+    let top = hi.max(0.0);
+    let pure = ((hi - lo) / top.max(1e-6)).clamp(0.0, 1.0);
+    let bright = (luma / top.max(1e-6)).clamp(0.0, 1.0);
+    let k = if saturation > 1.0 {
+        1.0 + 1.5 * (saturation - 1.0) * (1.0 - pure)
+    } else {
+        saturation
+    };
+    let lost = pure * pure * (1.0 - k * k);
+    let gain = (lost * 0.027 / (bright - 0.743 + 0.751 * pure).max(0.05)).exp();
+    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
+    x.map(|c| (k * c + grey) * gain)
+}
+
+/// Half the width in lightness over which a pin's tonal ranges meet.
+const PIN_BLEND: f32 = 0.2;
 
 /// How far beside the screen's hue a color may lean towards it: 32 degrees off,
 /// which leaves yellow and skin alone in front of a green screen.
@@ -551,7 +613,7 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
     if flags & flag::BOOST != 0 {
         o = color_boost(q, b, o);
     }
-    if flags & (flag::PRIMARY | flag::CONTRAST) != 0 {
+    if flags & (flag::PRIMARY | flag::CONTRAST | flag::CURVES) != 0 {
         o = primaries(q, b, flags, o);
     }
     if flags & flag::LOG_WHEELS != 0 {
@@ -568,8 +630,8 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
             m
         };
     }
-    if flags & flag::CURVES != 0 {
-        o = custom_curves(q, b, o);
+    if flags & flag::SLICE != 0 {
+        o = color_slice(q, b, o);
     }
     if flags & flag::PERCEPTUAL != 0 {
         o = perceptual_tools(q, b, o);
@@ -582,73 +644,103 @@ pub fn grade(q: Params, b: usize, x: Rgb) -> Rgb {
 
 // ── Key ─────────────────────────────────────────────────────────────────────
 
+/// Rises over `soft`, half way up at zero.
+#[inline]
+fn edge(d: f32, soft: f32) -> f32 {
+    ramp(-soft * 0.5, soft * 0.5, d)
+}
+
 #[inline]
 fn band(q: Params, at: usize, x: f32) -> f32 {
     let (lo, hi, ls, hs) = (q.f(at), q.f(at + 1), q.f(at + 2), q.f(at + 3));
-    let up = if lo <= 0.0 { 1.0 } else { ramp(lo - ls, lo, x) };
+    let up = if lo <= 0.0 { 1.0 } else { edge(x - lo, ls) };
     let down = if hi >= 1.0 {
         1.0
     } else {
-        1.0 - ramp(hi, hi + hs, x)
+        1.0 - edge(x - hi, hs)
     };
     up * down
 }
 
-fn segment_distance(p: Rgb, a: Rgb, b: Rgb) -> f32 {
-    let sub = |x: Rgb, y: Rgb| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
-    let (pa, ba) = (sub(p, a), sub(b, a));
-    let h = (dot(pa, ba) / dot(ba, ba).max(1e-9)).clamp(0.0, 1.0);
-    let d = [pa[0] - ba[0] * h, pa[1] - ba[1] * h, pa[2] - ba[2] * h];
-    dot(d, d).sqrt()
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (pa, ba) = ([p[0] - a[0], p[1] - a[1]], [b[0] - a[0], b[1] - a[1]]);
+    let along = pa[0] * ba[0] + pa[1] * ba[1];
+    let h = (along / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9)).clamp(0.0, 1.0);
+    (pa[0] - ba[0] * h).hypot(pa[1] - ba[1] * h)
+}
+
+/// 1 up to `reach`, then straight down to 0 over `soft`.
+fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
+    (1.0 - (d - reach) / soft.max(1e-4)).clamp(0.0, 1.0)
 }
 
 /// Raw qualifier matte of a node-space color.
 pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let mode = q.u(b + node::Q_MODE);
-    let luma = dot(LUMA, x);
     if mode == 1 {
         return (0..3)
             .map(|c| band(q, b + node::Q_RGB + c * 4, x[c]))
-            .product();
+            .fold(1.0, f32::min);
     }
+    let p = key_axes(x);
+    let lum = band(q, b + node::Q_LUM, p[0]);
     if mode == 2 {
-        return band(q, b + node::Q_LUM, luma);
+        return lum;
     }
-    let v = perceive(q, b, decode_rgb(&q.tf(b + node::TF), x));
     if mode == 0 {
-        let [center, half, soft] = q.v3(b + node::Q_HUE);
-        let d = (v.hue - center + 1.5).fract() - 0.5;
-        let hue = if half >= 0.5 {
-            1.0
-        } else {
-            1.0 - ramp(half, half + soft, d.abs())
-        };
-        return hue * band(q, b + node::Q_SAT, v.sat) * band(q, b + node::Q_LUM, luma);
+        let at = b + node::Q_HUE;
+        let (center, half) = (q.f(at), [q.f(at + 1), q.f(at + 2)]);
+        let mut color = band(q, b + node::Q_SAT, p[1].hypot(p[2]));
+        if half[0] + half[1] < 1.0 {
+            let turns = p[2].atan2(p[1]) / std::f32::consts::TAU;
+            let d = (turns - center + 2.5).fract() - 0.5;
+            let side = usize::from(d > 0.0);
+            color *= 1.0 - edge(d.abs() - half[side], q.f(at + 3 + side));
+        }
+        return lum.min(color);
     }
-    let angle = v.hue * std::f32::consts::TAU;
-    let p = [luma, v.sat * angle.cos(), v.sat * angle.sin()];
     let (at, n) = (
         q.u(b + node::Q_SAMPLES) as usize,
         q.u(b + node::Q_COUNT) as usize,
     );
     let mut d = 1e9f32;
     for i in 0..n {
-        let a = q.v3(at + i * 3);
-        let e = q.v3(at + (i + 1).min(n - 1) * 3);
-        d = d.min(segment_distance(p, a, e));
+        let sample = |i: usize| [q.f(at + i * 3 + 1), q.f(at + i * 3 + 2)];
+        let chroma = [p[1], p[2]];
+        d = d.min(segment_distance(
+            chroma,
+            sample(i),
+            sample((i + 1).min(n - 1)),
+        ));
     }
-    let t = q.f(b + node::Q_TOLERANCE);
-    1.0 - ramp(t, t + q.f(b + node::Q_SOFT), d)
+    let near = b + node::Q_NEAR;
+    let [middle, reach, soft] = q.v3(near + 2);
+    falloff(d, q.f(near), q.f(near + 1)) * falloff((p[0] - middle).abs(), reach, soft)
 }
 
-/// Clean, clip and invert a matte after any spatial cleanup.
-pub fn finish_matte(q: Params, b: usize, k: f32) -> f32 {
+/// Tones, clipping and cleaning of a matte, before it is blurred. The curves of
+/// the three tones and the order are fitted to DaVinci Resolve.
+pub fn matte_levels(q: Params, b: usize, k: f32) -> f32 {
+    let mut k = k.clamp(0.0, 1.0);
+    let [low, mid, high] = q.v3(b + node::Q_TONE);
+    if low != 0.0 || mid != 0.0 || high != 0.0 {
+        let rest = 1.0 - k;
+        let rise = 1.4688 * k.powf(0.7767) * (1.0 - 0.9726 * k).powf(-0.2543);
+        let p = k * rest;
+        let middle = p.sqrt() * (1.7841 + 1.9367 * p.sqrt() + 0.9784 * p);
+        k = (k + rise * (low * rest * rest + mid * middle + high * k * k)).clamp(0.0, 1.0);
+    }
     let at = b + node::Q_LEVELS;
-    let shift = q.f(b + node::Q_IN_OUT) * 0.5;
-    let k = ((k + shift).clamp(0.0, 1.0) - q.f(at)) / (q.f(at + 1) - q.f(at)).max(1e-4);
-    let k = k.clamp(0.0, 1.0);
-    let (black, white) = (q.f(at + 2) * 0.5, 1.0 - q.f(at + 3) * 0.5);
-    let k = ((k - black) / (white - black).max(1e-4)).clamp(0.0, 1.0);
+    let clip = |k: f32, lo: f32, hi: f32| ((k - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+    k = clip(k, q.f(at), q.f(at + 1));
+    k = clip(k, q.f(at + 2), 1.0);
+    clip(k, 0.0, 1.0 - q.f(at + 3))
+}
+
+/// Move the edge of a blurred matte, and invert it.
+pub fn finish_matte(q: Params, b: usize, k: f32) -> f32 {
+    let edge = q.f(b + node::Q_IN_OUT);
+    let k = ((k - (-edge).max(0.0)) / (1.0 - edge.abs()).max(1e-4)).clamp(0.0, 1.0);
     if q.f(b + node::Q_INVERT) != 0.0 {
         1.0 - k
     } else {
@@ -690,7 +782,6 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
     let soft = |i: usize| q.f(w + window::SOFT + i).max(px);
     let m = match q.u(w + window::KIND) {
         0 => {
-            let edge = |d: f32, s: f32| ramp(-s * 0.5, s * 0.5, d);
             edge(u + sx, soft(0))
                 * edge(sx - u, soft(1))
                 * edge(v + sy, soft(2))
@@ -753,7 +844,8 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
     }
     let mut k = windows(q, b, s) * external;
     if flags & flag::QUALIFIER != 0 {
-        k *= finish_matte(q, b, matte.unwrap_or_else(|| qualify(q, b, x)));
+        let matte = matte.unwrap_or_else(|| matte_levels(q, b, qualify(q, b, x)));
+        k *= finish_matte(q, b, matte);
     }
     if q.f(b + node::KEY_INVERT) != 0.0 {
         k = 1.0 - k;

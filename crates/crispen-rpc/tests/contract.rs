@@ -536,10 +536,7 @@ fn objects_need_the_model_and_are_then_selected() {
     let r = Running::start("no-model");
     r.ok("import_media", json!({"path": r.picture()}));
     let e = r.err("select_object", select.clone());
-    assert!(
-        e.message.contains("efficient_sam_vitt_encoder.onnx"),
-        "{e:?}"
-    );
+    assert!(e.message.contains("vision_encoder.onnx"), "{e:?}");
     let none = r.ok("get_object", json!({"clip": 1, "node": 1}));
     assert_eq!(
         (&none["object"]["mask"], &none["frames"]),

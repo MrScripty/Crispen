@@ -649,7 +649,8 @@ impl Ui<'_> {
     /// Label and number without a slider.
     pub fn field(&mut self, r: Rect, label: &str, path: &str, v: &mut f32, n: &Number) -> bool {
         let mut r = r;
-        let value = r.take_right(54.0);
+        // A narrow field keeps some room for its label.
+        let value = r.take_right(54.0f32.min(r.w * 0.56));
         self.d.text(r, label, SMALL, TEXT, Align::Left);
         self.value(
             rect(value.x, value.y + 2.0, value.w, value.h - 4.0),

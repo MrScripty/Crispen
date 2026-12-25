@@ -491,7 +491,7 @@ methods! {
         let (w, h, px) = plot(&s.scopes(&f)?, kind);
         picture(StillFormat::Png8, w, h, px, ColorSpace::SRGB, json!({"scope_kind": kind}))
     };
-    /// Read the color at a position (fractions of the picture): entering the node, as hue/saturation/luma for the qualifier, and as finally displayed.
+    /// Read the color at a position (fractions of the picture): entering the node, as hue/saturation/luminance for the qualifier (`key`) and for the hue curves, and as finally displayed.
     read sample_color(SampleColor) = |s, p| {
         let v = s.sample(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?;
         data(serde_json::to_value(v).expect("plain data"))

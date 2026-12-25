@@ -1081,7 +1081,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("grain", c.grain.amount > 0.0);
     drop("midtone detail", c.primaries.midtone_detail != 0.0);
     drop(
-        "matte blur",
+        "matte finesse between pixels",
         c.qualifier.enabled && c.qualifier.finesse.is_spatial(),
     );
     drop("object mask", c.object.is_active());
@@ -1095,5 +1095,6 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);
     (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
     c.primaries.midtone_detail = 0.0;
-    (c.qualifier.finesse.blur, c.qualifier.finesse.shrink_grow) = (0.0, 0.0);
+    let f = &mut c.qualifier.finesse;
+    (f.denoise, f.blur, f.shrink_grow, f.open_close) = (0.0, 0.0, 0.0, 0.0);
 }

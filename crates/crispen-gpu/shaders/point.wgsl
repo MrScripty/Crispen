@@ -147,6 +147,12 @@ fn primaries(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
             vec4<f32>(p3(b + N_INV_GAMMA), P[b + N_Y_INV_GAMMA]));
     }
     if (flags & F_CONTRAST) != 0u { v = contrast(b, flags, v); }
+    if (flags & F_CURVES) != 0u {
+        for (var c = 0u; c < 4u; c++) {
+            let at = P[b + N_CURVES + c];
+            if at >= 0.0 { v[c] = curve(u32(at), v[c]); }
+        }
+    }
     return v.xyz + (v.w - dot(LUMA, v.xyz)) * P[b + N_LUM_MIX];
 }
 
@@ -200,25 +206,6 @@ fn curve(at: u32, x: f32) -> f32 {
     return a + (P[at + i + 1u] - a) * (p - f32(i));
 }
 
-fn custom_curves(b: u32, x: vec3<f32>) -> vec3<f32> {
-    var o = x;
-    let master = P[b + N_CURVES];
-    if master >= 0.0 {
-        let at = u32(master);
-        o = vec3<f32>(curve(at, o.x), curve(at, o.y), curve(at, o.z));
-    }
-    for (var c = 0u; c < 3u; c++) {
-        let at = P[b + N_CURVES + 2u + c];
-        if at >= 0.0 { o[c] = curve(u32(at), o[c]); }
-    }
-    let luma = P[b + N_CURVES + 1u];
-    if luma >= 0.0 {
-        let y = dot(LUMA, o);
-        o += curve(u32(luma), y) - y;
-    }
-    return mix(x, o, P[b + N_CURVE_MIX]);
-}
-
 fn soft_clip(b: u32, x: vec3<f32>) -> vec3<f32> {
     let c = p4(b + N_CLIP);
     return c.x + bend(x - bend(x - c.y, c.w) - c.x, c.z);
@@ -235,10 +222,10 @@ fn perceive(b: u32, lin: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(l, hue - floor(hue), length(vec2<f32>(u, v)) / max(l, 1e-4) * SATURATION_SCALE);
 }
 
-fn hue_table(at: u32, x: f32) -> vec4<f32> {
+fn hue_table(at: u32, x: f32) -> vec3<f32> {
     let p = clamp(x, 0.0, 1.0) * f32(HUE_TABLE - 1u);
     let i = min(u32(p), HUE_TABLE - 2u);
-    return mix(p4(at + i * 4u), p4(at + i * 4u + 4u), p - f32(i));
+    return mix(p3(at + i * 3u), p3(at + i * 3u + 3u), p - f32(i));
 }
 
 fn axis_table(at: u32, stride: u32, x: f32, k: u32) -> f32 {
@@ -259,6 +246,26 @@ fn warp(at: u32, hue: f32, sat: f32) -> vec3<f32> {
     return mix(mix(p3(a), p3(c), th), mix(p3(a + 3u), p3(c + 3u), th), s - f32(s0));
 }
 
+fn pinned(b: u32, at: vec2<f32>, lightness: f32) -> vec3<f32> {
+    let first = pu(b + N_PINS);
+    let count = pu(b + N_PIN_COUNT);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    var left = 1.0;
+    for (var i = 0u; i < count; i++) {
+        let p = first + i * PIN;
+        let range = P[p + 5u];
+        let near = 1.0 - ramp(range * 0.2, range, distance(at, vec2<f32>(P[p], P[p + 1u])));
+        if near <= 0.0 { continue; }
+        let k = near / max(1.0 - near, 1e-4);
+        let above = ramp(P[p + 8u] - PIN_BLEND, P[p + 8u] + PIN_BLEND, lightness);
+        sum += p3(p + 2u) * mix(P[p + 6u], P[p + 7u], above) * k;
+        total += k;
+        left *= 1.0 - near;
+    }
+    return sum / max(total, 1e-6) * (1.0 - left);
+}
+
 fn axis_warp(at: u32, chroma: f32, luma: f32) -> vec2<f32> {
     let p = clamp(vec2<f32>(chroma * 0.5 + 0.5, luma), vec2<f32>(0.0), vec2<f32>(1.0)) * f32(AXIS_GRID - 1u);
     let i = min(vec2<u32>(p), vec2<u32>(AXIS_GRID - 2u));
@@ -277,13 +284,11 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
     var sat = v.z;
     var stops = 0.0;
     let colored = ramp(0.0, 0.08, v.z);
-    var density = P[b + N_DENSITY];
     if P[b + N_HUE_LUT] >= 0.0 {
         let e = hue_table(pu(b + N_HUE_LUT), v.y);
         hue += e.x;
         sat *= e.y;
         stops += e.z * colored;
-        density += e.w;
     }
     if P[b + N_LUM_LUT] >= 0.0 { sat *= axis_table(pu(b + N_LUM_LUT), 1u, dot(LUMA, x), 0u); }
     if P[b + N_SAT_LUT] >= 0.0 {
@@ -291,10 +296,14 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
         sat *= axis_table(at, 2u, v.z, 0u);
         stops += axis_table(at, 2u, v.z, 1u);
     }
-    stops -= density * min(v.z, 1.5);
     var uv = sat * vec2<f32>(cos(hue * TAU), sin(hue * TAU));
     if P[b + N_WARP] >= 0.0 {
         let d = warp(pu(b + N_WARP), hue - floor(hue), sat);
+        uv += d.xy;
+        stops += d.z;
+    }
+    if P[b + N_PIN_COUNT] > 0.0 {
+        let d = pinned(b, uv, v.x);
         uv += d.xy;
         stops += d.z;
     }
@@ -317,6 +326,41 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
     return encode(t, apply(b + N_FROM_LMS, lms * lms * lms)) + lift;
 }
 
+fn color_slice(b: u32, source: vec3<f32>) -> vec3<f32> {
+    let side_ways = 0.8660254 * (source.y - source.z);
+    let along = source.x - 0.5 * (source.y + source.z);
+    var turns = 0.0;
+    if side_ways != 0.0 || along != 0.0 { turns = atan2(side_ways, along) / TAU; }
+    let p = (turns - floor(turns)) * f32(SLICE_TABLE - 1u);
+    let i = min(u32(p), SLICE_TABLE - 2u);
+    let at = pu(b + N_SLICE) + i * 4u;
+    let e = mix(p4(at), p4(at + 4u), p - f32(i));
+
+    var hi = max(source.x, max(source.y, source.z));
+    var lo = min(source.x, min(source.y, source.z));
+    let mid = source.x + source.y + source.z - hi - lo;
+    let depth = e.z * ((hi - mid) + 0.5 * (mid - lo));
+    var x = lo + (source - lo) * e.w;
+    let sn = sin(e.x);
+    let cs = cos(e.x);
+    let side = (1.0 - cs) / 3.0;
+    let lean = sn * 0.57735027;
+    x = (1.0 + 2.0 * cs) / 3.0 * x + (side - lean) * x.yzx + (side + lean) * x.zxy - depth;
+
+    hi = max(x.x, max(x.y, x.z));
+    lo = min(x.x, min(x.y, x.z));
+    let luma = key_axes(x).x;
+    let top = max(hi, 0.0);
+    let pure = clamp((hi - lo) / max(top, 1e-6), 0.0, 1.0);
+    let bright = clamp(luma / max(top, 1e-6), 0.0, 1.0);
+    let k = select(e.y, 1.0 + 1.5 * (e.y - 1.0) * (1.0 - pure), e.y > 1.0);
+    let lost = pure * pure * (1.0 - k * k);
+    let gain = exp(lost * 0.027 / max(bright - 0.743 + 0.751 * pure, 0.05));
+    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
+    return (k * x + grey) * gain;
+}
+
+const PIN_BLEND: f32 = 0.2;
 const SPILL_SLOPE: f32 = 1.6;
 
 fn despill(b: u32, x: vec3<f32>) -> vec3<f32> {
@@ -353,7 +397,7 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
     }
     if (flags & F_TONE) != 0u { o = shadows_highlights(b, o); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
-    if (flags & (F_PRIMARY | F_CONTRAST)) != 0u { o = primaries(b, flags, o); }
+    if (flags & (F_PRIMARY | F_CONTRAST | F_CURVES)) != 0u { o = primaries(b, flags, o); }
     if (flags & F_LOG_WHEELS) != 0u { o = log_wheels(b, o); }
     if (flags & F_SATURATION) != 0u { o = apply(b + N_SATURATION, o); }
     if (flags & F_MIXER) != 0u {
@@ -361,7 +405,7 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
         if (flags & F_PRESERVE_LUM) != 0u { m += dot(LUMA, o) - dot(LUMA, m); }
         o = m;
     }
-    if (flags & F_CURVES) != 0u { o = custom_curves(b, o); }
+    if (flags & F_SLICE) != 0u { o = color_slice(b, o); }
     if (flags & F_PERCEPTUAL) != 0u { o = perceptual_tools(b, o); }
     if (flags & F_SOFT_CLIP) != 0u { o = soft_clip(b, o); }
     return o;
@@ -369,53 +413,86 @@ fn grade(b: u32, x: vec3<f32>) -> vec3<f32> {
 
 // ── Key ─────────────────────────────────────────────────────────────────────
 
+// Rises over `soft`, half way up at zero.
+fn edge(d: f32, soft: f32) -> f32 { return ramp(-soft * 0.5, soft * 0.5, d); }
+
+fn key_axes(x: vec3<f32>) -> vec3<f32> {
+    let y = dot(vec3<f32>(0.299, 0.587, 0.114), x);
+    return vec3<f32>(y, (x.z - y) / 0.886, (x.x - y) / 0.701);
+}
+
 fn band(at: u32, x: f32) -> f32 {
     let r = p4(at);
     var k = 1.0;
-    if r.x > 0.0 { k = ramp(r.x - r.z, r.x, x); }
-    if r.y < 1.0 { k *= 1.0 - ramp(r.y, r.y + r.w, x); }
+    if r.x > 0.0 { k = edge(x - r.x, r.z); }
+    if r.y < 1.0 { k *= 1.0 - edge(x - r.y, r.w); }
     return k;
 }
 
-fn segment_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let pa = p - a;
     let ba = b - a;
     return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0));
 }
 
+fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
+    return clamp(1.0 - (d - reach) / max(soft, 1e-4), 0.0, 1.0);
+}
+
 fn qualify(b: u32, x: vec3<f32>) -> f32 {
     let mode = pu(b + N_Q_MODE);
-    let luma = dot(LUMA, x);
     if mode == 1u {
-        return band(b + N_Q_RGB, x.x) * band(b + N_Q_RGB + 4u, x.y) * band(b + N_Q_RGB + 8u, x.z);
+        return min(min(band(b + N_Q_RGB, x.x), band(b + N_Q_RGB + 4u, x.y)), band(b + N_Q_RGB + 8u, x.z));
     }
-    if mode == 2u { return band(b + N_Q_LUM, luma); }
-    let v = perceive(b, decode(tf(b + N_TF), x));
+    let p = key_axes(x);
+    let lum = band(b + N_Q_LUM, p.x);
+    if mode == 2u { return lum; }
     if mode == 0u {
         let h = p3(b + N_Q_HUE);
-        let d = abs(fract(v.y - h.x + 1.5) - 0.5);
-        var hue = 1.0;
-        if h.y < 0.5 { hue = 1.0 - ramp(h.y, h.y + h.z, d); }
-        return hue * band(b + N_Q_SAT, v.z) * band(b + N_Q_LUM, luma);
+        var color = band(b + N_Q_SAT, length(p.yz));
+        if h.y + h.z < 1.0 {
+            var turns = 0.0;
+            if p.y != 0.0 || p.z != 0.0 { turns = atan2(p.z, p.y) / TAU; }
+            let d = fract(turns - h.x + 2.5) - 0.5;
+            let side = select(0u, 1u, d > 0.0);
+            color *= 1.0 - edge(abs(d) - h[1u + side], P[b + N_Q_HUE + 3u + side]);
+        }
+        return min(lum, color);
     }
-    let p = vec3<f32>(luma, v.z * cos(v.y * TAU), v.z * sin(v.y * TAU));
     let at = pu(b + N_Q_SAMPLES);
     let n = pu(b + N_Q_COUNT);
     var d = 1e9;
     for (var i = 0u; i < n; i++) {
-        d = min(d, segment_distance(p, p3(at + i * 3u), p3(at + min(i + 1u, n - 1u) * 3u)));
+        d = min(d, segment_distance(p.yz, p3(at + i * 3u).yz, p3(at + min(i + 1u, n - 1u) * 3u).yz));
     }
-    let t = P[b + N_Q_TOLERANCE];
-    return 1.0 - ramp(t, t + P[b + N_Q_SOFT], d);
+    let near = b + N_Q_NEAR;
+    let lum_near = p3(near + 2u);
+    return falloff(d, P[near], P[near + 1u]) * falloff(abs(p.x - lum_near.x), lum_near.y, lum_near.z);
+}
+
+fn clip_matte(k: f32, lo: f32, hi: f32) -> f32 {
+    return clamp((k - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+}
+
+fn matte_levels(b: u32, matte: f32) -> f32 {
+    var k = clamp(matte, 0.0, 1.0);
+    let tone = p3(b + N_Q_TONE);
+    if any(tone != vec3<f32>(0.0)) {
+        let rest = 1.0 - k;
+        let rise = 1.4688 * pow(k, 0.7767) * pow(1.0 - 0.9726 * k, -0.2543);
+        let p = k * rest;
+        let middle = sqrt(p) * (1.7841 + 1.9367 * sqrt(p) + 0.9784 * p);
+        k = clamp(k + rise * dot(tone, vec3<f32>(rest * rest, middle, k * k)), 0.0, 1.0);
+    }
+    let r = p4(b + N_Q_LEVELS);
+    k = clip_matte(k, r.x, r.y);
+    k = clip_matte(k, r.z, 1.0);
+    return clip_matte(k, 0.0, 1.0 - r.w);
 }
 
 fn finish_matte(b: u32, matte: f32) -> f32 {
-    let r = p4(b + N_Q_LEVELS);
-    var k = clamp(matte + P[b + N_Q_IN_OUT] * 0.5, 0.0, 1.0);
-    k = clamp((k - r.x) / max(r.y - r.x, 1e-4), 0.0, 1.0);
-    let black = r.z * 0.5;
-    let white = 1.0 - r.w * 0.5;
-    k = clamp((k - black) / max(white - black, 1e-4), 0.0, 1.0);
+    let edge = P[b + N_Q_IN_OUT];
+    let k = clamp((matte - max(-edge, 0.0)) / max(1.0 - abs(edge), 1e-4), 0.0, 1.0);
     return select(k, 1.0 - k, P[b + N_Q_INVERT] != 0.0);
 }
 
@@ -437,7 +514,6 @@ fn polygon_distance(at: u32, n: u32, p: vec2<f32>) -> f32 {
     return select(sqrt(d), -sqrt(d), inside);
 }
 
-fn edge(d: f32, s: f32) -> f32 { return ramp(-s * 0.5, s * 0.5, d); }
 
 fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
     let px = 1.0 / height;
@@ -489,7 +565,7 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
     var k = windows(b, site, height) * linked;
     if (flags & F_QUALIFIER) != 0u {
         var q = matte;
-        if q < 0.0 { q = qualify(b, x); }
+        if q < 0.0 { q = matte_levels(b, qualify(b, x)); }
         k *= finish_matte(b, q);
     }
     if P[b + N_KEY_INVERT] != 0.0 { k = 1.0 - k; }

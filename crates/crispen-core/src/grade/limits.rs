@@ -58,6 +58,11 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("warper.points.hue", 0.0, 63.0),
     ("warper.points.sat", 0.0, 32.0),
     ("warper.points.lum", -6.0, 6.0),
+    ("warper.pins.range", 0.0, 2.0),
+    ("warper.pins.exposure", -6.0, 6.0),
+    ("warper.pins.low", 0.0, 1.0),
+    ("warper.pins.high", 0.0, 1.0),
+    ("warper.pins.pivot", 0.0, 2.0),
     ("warper.chroma_luma.points.chroma", 0.0, 8.0),
     ("warper.chroma_luma.points.luma", 0.0, 6.0),
     ("warper.*", -2.0, 2.0),
@@ -65,16 +70,24 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("slice.*.hue", -180.0, 180.0),
     ("slice.*.saturation", 0.0, 2.0),
     ("slice.saturation", 0.0, 2.0),
+    ("slice.hue", -180.0, 180.0),
     ("slice.*", -1.0, 1.0),
     ("qualifier.hue_center", -1.0, 2.0),
     ("qualifier.finesse.shrink_grow", -0.25, 0.25),
+    ("qualifier.finesse.open_close", -0.25, 0.25),
+    ("qualifier.finesse.shadow", 0.0, 2.0),
+    ("qualifier.finesse.midtone", 0.0, 2.0),
+    ("qualifier.finesse.highlight", 0.0, 2.0),
     ("qualifier.finesse.blur", 0.0, 0.25),
     ("qualifier.finesse.in_out", -1.0, 1.0),
     ("qualifier.finesse.*", 0.0, 1.0),
     ("qualifier.hue_width", 0.0, 1.0),
     ("qualifier.hue_soft", 0.0, 1.0),
+    ("qualifier.hue_symmetry", 0.0, 1.0),
     ("qualifier.tolerance", 0.0, 4.0),
     ("qualifier.softness", 0.0, 4.0),
+    ("qualifier.luma_tolerance", 0.0, 4.0),
+    ("qualifier.luma_softness", 0.0, 4.0),
     ("qualifier.*", -4.0, 4.0),
     ("windows.opacity", 0.0, 1.0),
     ("windows.size", 0.0, 16.0),
@@ -98,7 +111,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("relight.smoothness", 0.0, 0.25),
     ("key.gain", 0.0, 16.0),
     ("key.offset", -1.0, 1.0),
-    ("blur.sharpen", 0.0, 2.0),
+    ("blur.sharpen", 0.0, 4.0),
+    ("blur.sharpen_mix", 0.0, 1.0),
     ("blur.sharpen_radius", 0.0001, 0.05),
     ("blur.coring", 0.0, 1.0),
     ("blur.blur", 0.0, 0.25),
@@ -226,7 +240,13 @@ mod tests {
         paths(&serde_json::to_value(c).unwrap(), "", &mut known);
         // Within lists, only the list itself is known here.
         for (p, ..) in LIMITS {
-            let list = ["windows", "lut", "warper.points", "warper.chroma_luma"];
+            let list = [
+                "windows",
+                "lut",
+                "warper.points",
+                "warper.pins",
+                "warper.chroma_luma",
+            ];
             if list.iter().any(|l| p.starts_with(l)) {
                 continue;
             }

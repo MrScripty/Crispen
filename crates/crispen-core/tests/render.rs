@@ -1,5 +1,6 @@
 //! Behavior of the reference renderer through the public API.
 
+use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, NoEffects, plan};
@@ -26,6 +27,22 @@ fn render_with(
     out: &OutputTransform,
     view: View,
 ) -> Image {
+    render_to(g, src, space, Some(out), view)
+}
+
+/// In and out in the timeline's own signal.
+fn working(g: &NodeGraph, src: &Image) -> Image {
+    render_to(g, src, ColorSpace::DAVINCI, None, View::Final)
+}
+
+fn render_to(
+    g: &NodeGraph,
+    src: &Image,
+    space: ColorSpace,
+    out: Option<&OutputTransform>,
+    view: View,
+) -> Image {
+    let unused = OutputTransform::default();
     let luts = LutLibrary::default();
     let size = [src.width, src.height];
     let rq = RenderRequest {
@@ -35,7 +52,7 @@ fn render_with(
         output_size: size,
         source_space: space,
         timeline: ColorSpace::DAVINCI,
-        output: out,
+        output: out.unwrap_or(&unused),
         output_lut: None,
         lens: Lens::default(),
         sizing: Sizing::default(),
@@ -46,7 +63,7 @@ fn render_with(
         frame: 0,
         view,
         frames: 1,
-        keep_timeline: false,
+        keep_timeline: out.is_none(),
     };
     cpu::render(&plan(&rq).unwrap(), src)
 }
@@ -137,6 +154,16 @@ fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
                     dx: 0.2,
                     dy: 0.1,
                     lum: 0.0,
+                })
+            }),
+        ),
+        (
+            "warper pin",
+            Box::new(|c| {
+                c.warper.pins.push(WarpPin {
+                    x: 0.1,
+                    dx: 0.1,
+                    ..Default::default()
                 })
             }),
         ),
@@ -281,7 +308,7 @@ fn hsl_qualifier_isolates_a_hue() {
     });
     let g = edited(|c| {
         c.qualifier.enabled = true;
-        (c.qualifier.hue_center, c.qualifier.hue_width) = (SLICE_CENTERS[0], 0.12);
+        (c.qualifier.hue_center, c.qualifier.hue_width) = (describe_key([0.8, 0.2, 0.2])[0], 0.12);
         c.qualifier.saturation.low = 0.15;
         c.primaries.saturation = 0.0;
     });
@@ -296,6 +323,56 @@ fn hsl_qualifier_isolates_a_hue() {
         [matte.at(0, 0)[0], matte.at(1, 0)[0], matte.at(2, 0)[0]],
         [1.0, 0.0, 0.0]
     );
+}
+
+#[test]
+fn matte_finesse_works_on_shapes() {
+    // A disc with a hole, a speck beside it, and noise below.
+    let src = Image::from_fn(100, 100, |x, y| {
+        let near = |cx: f32, cy: f32, r: f32| (x as f32 - cx).hypot(y as f32 - cy) < r;
+        let v = if y >= 70 {
+            [0.35, 0.65][((x * 7 + y * 5) % 3 % 2) as usize]
+        } else {
+            (near(35.0, 35.0, 20.0) && !near(35.0, 35.0, 2.0) || near(80.0, 35.0, 2.0)) as u8 as f32
+        };
+        [v, v, v, 1.0]
+    });
+    let matte = |set: &dyn Fn(&mut MatteFinesse)| {
+        let g = edited(|c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Rgb;
+            (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.5, 1.0);
+            set(&mut c.qualifier.finesse);
+        });
+        let out = OutputTransform::default();
+        let view = View::Matte { graph: 0, node: 1 };
+        render_with(&g, &src, ColorSpace::DAVINCI, &out, view)
+    };
+    let width = |m: &Image, dx: i32, dy: i32| {
+        let on = |i: &i32| m.at((35 + i * dx) as u32, (35 + i * dy) as u32)[0] > 0.5;
+        // Above and to the left of the hole, away from the noise.
+        (-30..-3).filter(on).count() as i32
+    };
+    let marks = |m: &Image| [m.at(35, 35)[0], m.at(80, 35)[0]].map(|v| v > 0.5);
+    let plain = matte(&|_| {});
+    assert_eq!(marks(&plain), [false, true]);
+    let opened = matte(&|f| f.open_close = -0.04);
+    let closed = matte(&|f| f.open_close = 0.04);
+    assert_eq!(marks(&opened), [false, false]);
+    assert_eq!(marks(&closed), [true, true]);
+    assert_eq!(width(&closed, 1, 0), width(&plain, 1, 0));
+    // Growing keeps a disc round.
+    let grown = matte(&|f| f.shrink_grow = 0.1);
+    let added = [(1, 0), (0, 1), (1, 1)].map(|(x, y)| width(&grown, x, y) - width(&plain, x, y));
+    assert_eq!(added, [10, 10, 7]);
+    // Noise goes, edges stay.
+    let calm = matte(&|f| f.denoise = 0.3);
+    let spread = |m: &Image| {
+        let row = (20..80).map(|x| m.at(x, 88)[0]);
+        row.clone().fold(0.0, f32::max) - row.fold(1.0, f32::min)
+    };
+    assert!(spread(&calm) < spread(&plain) * 0.4, "{}", spread(&calm));
+    assert!(calm.at(20, 35)[0] > 0.9 && calm.at(12, 35)[0] < 0.1);
 }
 
 #[test]
@@ -484,7 +561,7 @@ fn effects_run_in_the_graph_on_the_timeline_signal() {
     struct Invert(Vec<(String, u32)>);
     impl EffectHost for Invert {
         fn run(&mut self, call: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
-            self.0.push((call.effect.plugin.clone(), call.frame));
+            self.0.push((call.kind.name().to_owned(), call.frame));
             for p in &mut i.pixels {
                 *p = [1.0 - p[0], 1.0 - p[1], 1.0 - p[2], p[3]];
             }
@@ -1166,6 +1243,56 @@ fn the_chroma_luma_grid_moves_only_colors_near_its_axis() {
     }
     let brighter = srgb(&g(0.0, 0.05), &src);
     assert!(brighter.at(0, 0)[1] > before.at(0, 0)[1] + 0.02);
+}
+
+#[test]
+fn a_pin_brings_its_color_to_the_target_and_an_idle_one_holds_its_own() {
+    // Two hues, in the plane that sampling a color reports.
+    let place = |rgb: [f32; 3]| {
+        let [hue, saturation, _] = describe(ColorSpace::DAVINCI, rgb);
+        let (s, c) = (hue * std::f32::consts::TAU).sin_cos();
+        [saturation * c, saturation * s]
+    };
+    let colors = [[0.43, 0.4, 0.38], [0.38, 0.4, 0.43]];
+    let src = Image::from_fn(2, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    let [from, other] = colors.map(place);
+    let pin = |at: [f32; 2]| WarpPin {
+        x: at[0],
+        y: at[1],
+        range: 1.5,
+        ..Default::default()
+    };
+    let render = |pins: Vec<WarpPin>| {
+        let g = edited(move |c| c.warper.pins = pins.clone());
+        working(&g, &src)
+    };
+    let at = |i: &Image, x: u32| place([0, 1, 2].map(|c| i.at(x, 0)[c]));
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 2e-3;
+
+    let mut moved = pin(from);
+    (moved.dx, moved.dy) = (0.05, -0.08);
+    let target = [from[0] + 0.05, from[1] - 0.08];
+    let alone = render(vec![moved]);
+    assert!(near(at(&alone, 0), target), "{:?}", at(&alone, 0));
+    assert!(!near(at(&alone, 1), other), "within its range");
+    let held = render(vec![moved, pin(other)]);
+    assert!(near(at(&held, 0), target));
+    assert!(near(at(&held, 1), other));
+
+    // Exposure is a gain in light, and tones can be left out.
+    let mut bright = pin(from);
+    bright.exposure = 1.0;
+    let t = ColorSpace::DAVINCI.transfer;
+    let out = render(vec![bright]);
+    for c in 0..3 {
+        let gain = t.decode(out.at(0, 0)[c]) / t.decode(colors[0][c]);
+        assert!((gain - 2.0).abs() < 0.01, "{gain}");
+    }
+    (bright.low, bright.high, bright.pivot) = (0.0, 1.0, 1.5);
+    assert!(max_error(&render(vec![bright]), &render(vec![])) < 1e-4);
 }
 
 #[test]

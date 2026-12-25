@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crispen::core::color::{ColorSpace, Transfer};
-use crispen::core::grade::Corrector;
+use crispen::core::grade::{Corrector, KeyShape, QualifierMode};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::{Engine, Session, Target};
@@ -442,6 +442,36 @@ fn nodes_are_copied_and_shared() {
         .corrector(1)
         .unwrap();
     assert_eq!(other.warper.chroma_luma[0].points, points);
+    drop(s);
+    // Clicking the plane pins a color, dragging it moves the pin's target.
+    d.shell.app.warp_grid = 3;
+    d.settle();
+    d.drag([847.0, 814.0], [860.0, 800.0]);
+    let pins = d.grade().warper.pins.clone();
+    assert_eq!(pins.len(), 1, "{pins:?}");
+    assert!(pins[0].dx > 0.0 && pins[0].dy > 0.0, "{pins:?}");
+    d.shot("08-pins");
+}
+
+#[test]
+fn a_3d_key_takes_a_shape() {
+    let Some(mut d) = Desk::new("key-shape") else {
+        return;
+    };
+    let file = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[file]);
+    d.click(830.0, 635.0);
+    d.click(712.0, 671.0);
+    d.drag(at(0.3, 0.72), at(0.6, 0.75));
+    d.click(825.0, 671.0);
+    d.shot("12-key-modes");
+    d.click(800.0, 770.0);
+    assert_eq!(d.grade().qualifier.mode, QualifierMode::ThreeD);
+    d.click(850.0, 746.0);
+    d.shot("12-key-shape");
+    let mut tight = d.grade().qualifier.clone();
+    tight.set_shape(KeyShape::Tight);
+    assert_eq!(d.grade().qualifier, tight);
 }
 
 #[test]

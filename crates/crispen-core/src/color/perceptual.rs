@@ -39,8 +39,28 @@ pub fn oklab(gamut: Gamut, rgb: [f64; 3]) -> [f64; 3] {
     mul_vec(&LMS_TO_LAB, mul_vec(&rgb_to_lms(gamut), rgb).map(f64::cbrt))
 }
 
+/// Luminance, blue and red difference of a code value: the axes of the
+/// qualifier. They are Rec. 601 Y′CbCr as in DaVinci Resolve, with the color
+/// differences from −1 to 1.
+#[inline]
+pub fn key_axes([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    [y, (b - y) / 0.886, (r - y) / 0.701]
+}
+
+/// Hue (turns), saturation and luminance of a code value as the qualifier
+/// counts them.
+pub fn describe_key(code: [f32; 3]) -> [f32; 3] {
+    let [y, b, r] = key_axes(code);
+    [
+        (r.atan2(b) / std::f32::consts::TAU).rem_euclid(1.0),
+        b.hypot(r),
+        y,
+    ]
+}
+
 /// Hue (turns), saturation and signal luma of a color encoded in `space`: the
-/// coordinates used by the qualifier and the secondary curves.
+/// coordinates used by the secondary curves.
 pub fn describe(space: ColorSpace, code: [f32; 3]) -> [f32; 3] {
     let lin = decode_rgb(&space.transfer.params(), code);
     let [l, a, b] = oklab(space.gamut, lin.map(f64::from));

@@ -25,8 +25,8 @@ use crate::{Error, Result, not_found};
 /// Pictures studied at the same time while following an object
 /// (about half a gigabyte each).
 const AT_ONCE: usize = 4;
-/// Studied pictures that are kept, at 4 MB each.
-const KEPT: usize = 32;
+/// Studied pictures that are kept, at 17 MB each.
+const KEPT: usize = 16;
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -65,21 +65,19 @@ impl Finder {
     /// Reads the model files the first time.
     fn model(&self) -> Result<Arc<dyn Segment>> {
         opened(&self.model, || {
-            Ok(Arc::new(Model::open(&crispen_segment::model_folder())?))
+            Ok(Arc::new(Model::open(&crate::model_folder())?))
         })
     }
 
     fn face_model(&self) -> Result<Arc<dyn FindFaces>> {
         opened(&self.faces, || {
-            Ok(Arc::new(FaceModel::open(&crispen_segment::model_folder())?))
+            Ok(Arc::new(FaceModel::open(&crate::model_folder())?))
         })
     }
 
     fn depth_model(&self) -> Result<Arc<dyn SeeDepth>> {
         opened(&self.depth, || {
-            Ok(Arc::new(
-                DepthModel::open(&crispen_segment::model_folder())?,
-            ))
+            Ok(Arc::new(DepthModel::open(&crate::model_folder())?))
         })
     }
 

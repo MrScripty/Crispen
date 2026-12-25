@@ -102,6 +102,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Lens => lens(q, src[0], p, site),
             Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
             Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
+            Op::MatteLevels => [point::matte_levels(q, p.u[0] as usize, at(0)[0]); 4],
             Op::Grade => with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0))), 1.0),
             Op::Morph => morph(src[0], p, x, y),
             Op::Down => down(src[0], p.u[0], x, y),
@@ -581,11 +582,9 @@ fn object(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
 }
 
 fn along(p: &Pass, x: u32, y: u32, i: i32) -> (i32, i32) {
-    if p.u[0] == 0 {
-        (x as i32 + i, y as i32)
-    } else {
-        (x as i32, y as i32 + i)
-    }
+    // Along rows, columns and both diagonals.
+    let (dx, dy) = [(1, 0), (0, 1), (1, 1), (1, -1)][p.u[0].min(3) as usize];
+    (x as i32 + i * dx, y as i32 + i * dy)
 }
 
 fn morph(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {

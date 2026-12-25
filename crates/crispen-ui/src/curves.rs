@@ -1,7 +1,9 @@
 //! Editors for curves, the color warper and qualifier bands.
 
 use crispen::core::grade::curve::{Curve, Domain};
-use crispen::core::grade::{AxisPoint, AxisWarp, Band, ColorWarper, WarpPoint};
+use crispen::core::grade::{
+    AxisPoint, AxisWarp, Band, ColorWarper, MAX_PINS, Qualifier, WarpPin, WarpPoint,
+};
 
 use crate::gfx::{Color, Rect, rect};
 use crate::theme::*;
@@ -16,7 +18,7 @@ pub struct Axis {
 }
 
 pub const IDENTITY: Axis = Axis {
-    domain: Domain::Open,
+    domain: Domain::Straight,
     low: 0.0,
     high: 1.0,
     neutral: |x| x,
@@ -69,7 +71,7 @@ pub fn curve(ui: &mut Ui, r: Rect, key: &str, c: &mut Curve, axis: &Axis, color:
             if c.is_empty() {
                 // Anchors keep the rest of the curve where it is.
                 let anchors: &[f32] = match domain {
-                    Domain::Open => &[0.0, 1.0],
+                    Domain::Open | Domain::Straight => &[0.0, 1.0],
                     Domain::Periodic => &[0.0, 1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0],
                 };
                 c.points = anchors.iter().map(|x| [*x, neutral(*x)]).collect();
@@ -182,6 +184,75 @@ pub fn warper(ui: &mut Ui, r: Rect, w: &mut ColorWarper, selected: &mut Option<(
     }
 }
 
+/// Pin a color of the plane, if there is room for another pin.
+pub fn add_pin(w: &mut ColorWarper, [x, y]: [f32; 2]) -> Option<usize> {
+    if w.pins.len() >= MAX_PINS {
+        return None;
+    }
+    w.pins.push(WarpPin {
+        x,
+        y,
+        ..WarpPin::default()
+    });
+    Some(w.pins.len() - 1)
+}
+
+/// Click to pin a color, drag it where it should go. Dragging the place it came
+/// from moves the whole pin, a right click removes it.
+pub fn pins(ui: &mut Ui, r: Rect, w: &mut ColorWarper, selected: &mut usize) {
+    let radius = r.w.min(r.h) * 0.5;
+    let c = r.center();
+    let plane = rect(c[0] - radius, c[1] - radius, radius * 2.0, radius * 2.0);
+    ui.d.warp_plane(plane);
+    let to = |x: f32, y: f32| [c[0] + x * radius, c[1] - y * radius];
+    let ends = |p: &WarpPin| [to(p.x + p.dx, p.y + p.dy), to(p.x, p.y)];
+    let m = ui.i.mouse;
+    let near = {
+        let away = |p: [f32; 2]| (p[0] - m[0]).hypot(p[1] - m[1]);
+        let all = w.pins.iter().enumerate();
+        all.flat_map(|(i, p)| [0, 1].map(|end| (i * 2 + end, away(ends(p)[end]))))
+            .filter(|(_, d)| *d < 9.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(handle, _)| handle)
+    };
+    let res = ui.interact(id("warper pins"), plane);
+    if res.right
+        && let Some(handle) = near
+    {
+        w.pins.remove(handle / 2);
+        *selected = 0;
+    }
+    if res.pressed {
+        let there = [(m[0] - c[0]) / radius, (c[1] - m[1]) / radius];
+        let added = || add_pin(w, there).map(|i| i * 2);
+        ui.s.grabbed = near.or_else(added).unwrap_or(usize::MAX);
+        if ui.s.grabbed != usize::MAX {
+            *selected = ui.s.grabbed / 2;
+        }
+    }
+    if res.held
+        && res.drag != [0.0; 2]
+        && let Some(p) = w.pins.get_mut(ui.s.grabbed / 2)
+    {
+        let (x, y) = (res.drag[0] / radius, -res.drag[1] / radius);
+        if ui.s.grabbed.is_multiple_of(2) {
+            (p.dx, p.dy) = (p.dx + x, p.dy + y);
+        } else {
+            (p.x, p.y) = (p.x + x, p.y + y);
+        }
+    }
+    for (i, p) in w.pins.iter().enumerate() {
+        let [target, from] = ends(p);
+        let color = if i == *selected { ACCENT } else { BRIGHT };
+        if i == *selected {
+            ui.d.circle(from, p.range * radius, 1.0, [1.0, 1.0, 1.0, 0.5]);
+        }
+        ui.d.line(from, target, 1.5, color);
+        ui.d.circle(from, 4.0, 1.5, color);
+        ui.d.disc(target, 4.5, color);
+    }
+}
+
 /// Drag the vertices of a chroma/luma grid. Right-click puts one back.
 pub fn axis_warper(ui: &mut Ui, r: Rect, w: &mut AxisWarp, which: usize) {
     let (columns, rows) = (AxisWarp::COLUMNS, AxisWarp::ROWS);
@@ -282,28 +353,21 @@ const UNIT: Number = number(0.0, 1.0, 0.0).decimals(3).speed(0.002);
 const UNIT_HIGH: Number = number(0.0, 1.0, 1.0).decimals(3).speed(0.002);
 
 /// The selected part of a strip and its soft edges.
-fn shade(ui: &mut Ui, r: Rect, low: f32, high: f32, low_soft: f32, high_soft: f32) {
+fn shade(ui: &mut Ui, r: Rect, b: &Band) {
     let x = |v: f32| r.x + v.clamp(0.0, 1.0) * r.w;
     let dark = [0.0, 0.0, 0.0, 0.72];
-    ui.d.fill(rect(r.x, r.y, x(low - low_soft) - r.x, r.h), 0.0, dark);
-    ui.d.fill(
-        rect(
-            x(high + high_soft),
-            r.y,
-            r.right() - x(high + high_soft),
-            r.h,
-        ),
-        0.0,
-        dark,
-    );
-    ui.d.line([x(low - low_soft), r.bottom()], [x(low), r.y], 1.2, BRIGHT);
-    ui.d.line(
-        [x(high), r.y],
-        [x(high + high_soft), r.bottom()],
-        1.2,
-        BRIGHT,
-    );
-    ui.d.line([x(low), r.y + 0.5], [x(high), r.y + 0.5], 1.2, BRIGHT);
+    // An open side has no edge.
+    let low = if b.low > 0.0 { b.low_soft * 0.5 } else { 0.0 };
+    let high = if b.high < 1.0 { b.high_soft * 0.5 } else { 0.0 };
+    let (left, right) = (x(b.low - low), x(b.high + high));
+    ui.d.fill(rect(r.x, r.y, left - r.x, r.h), 0.0, dark);
+    ui.d.fill(rect(right, r.y, r.right() - right, r.h), 0.0, dark);
+    let top = [x(b.low + low), x(b.high - high)];
+    ui.d.line([left, r.bottom()], [top[0], r.y], 1.2, BRIGHT);
+    ui.d.line([top[1], r.y], [right, r.bottom()], 1.2, BRIGHT);
+    if top[1] > top[0] {
+        ui.d.line([top[0], r.y + 0.5], [top[1], r.y + 0.5], 1.2, BRIGHT);
+    }
 }
 
 pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: Color) {
@@ -327,11 +391,11 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
             b.high = (b.high + d).clamp(b.low, 1.0);
         }
     }
-    shade(ui, strip, b.low, b.high, b.low_soft, b.high_soft);
+    shade(ui, strip, b);
     let row = r.take_top(24.0);
     let mut cell = |i, label, name: &str, v: &mut f32, n| {
         ui.field(
-            row.column(i, 4, 10.0),
+            row.column(i, 4, 6.0),
             label,
             &format!("{path}.{name}"),
             v,
@@ -344,43 +408,47 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
     cell(3, "Soft", "high_soft", &mut b.high_soft, &UNIT);
 }
 
-pub fn hue_band(ui: &mut Ui, r: Rect, center: &mut f32, width: &mut f32, soft: &mut f32) {
+pub fn hue_band(ui: &mut Ui, r: Rect, q: &mut Qualifier) {
     let mut r = r;
     let name = r.take_top(18.0);
     ui.d.text(name, "Hue", SMALL, TEXT, crate::gfx::Align::Left);
     if ui.reset([name.right() - 8.0, name.center()[1]], "qualifier hue") {
-        (*center, *width, *soft) = (0.0, 1.0, 0.0);
+        let d = Qualifier::default();
+        (q.hue_center, q.hue_width) = (d.hue_center, d.hue_width);
+        (q.hue_soft, q.hue_symmetry) = (d.hue_soft, d.hue_symmetry);
     }
     let strip = r.take_top(18.0);
-    ui.d.hue_strip(strip, 2.0, 1.0, 0.0);
+    ui.d.key_hue_strip(strip, 2.0);
     let res = ui.interact(id("hue band"), strip);
     if res.held {
-        *center = (*center + res.drag[0] / strip.w).rem_euclid(1.0);
+        q.hue_center = (q.hue_center + res.drag[0] / strip.w).rem_euclid(1.0);
     }
-    if *width < 1.0 {
+    if q.hue_width < 1.0 {
         // The band can straddle the ends, so it is drawn for each turn.
         ui.d.push_clip(strip);
-        let half = *width * 0.5;
         let x = |v: f32| strip.x + v * strip.w;
-        let outside = 1.0 - *width - 2.0 * *soft;
+        let [low, high] = q
+            .hue_edges()
+            .map(|(at, soft)| [at - soft * 0.5, at + soft * 0.5]);
+        let outside = 1.0 - low[1] - high[1];
         for turn in -1..=1 {
-            let c = *center + turn as f32;
+            let c = q.hue_center + turn as f32;
             if outside > 0.0 {
                 ui.d.fill(
-                    rect(x(c + half + *soft), strip.y, outside * strip.w, strip.h),
+                    rect(x(c + high[1]), strip.y, outside * strip.w, strip.h),
                     0.0,
                     [0.0, 0.0, 0.0, 0.72],
                 );
             }
             ui.d.line(
-                [x(c - half - *soft), strip.bottom()],
-                [x(c - half), strip.y],
+                [x(c - low[1]), strip.bottom()],
+                [x(c - low[0]), strip.y],
                 1.2,
                 BRIGHT,
             );
             ui.d.line(
-                [x(c + half), strip.y],
-                [x(c + half + *soft), strip.bottom()],
+                [x(c + high[0]), strip.y],
+                [x(c + high[1]), strip.bottom()],
                 1.2,
                 BRIGHT,
             );
@@ -388,25 +456,21 @@ pub fn hue_band(ui: &mut Ui, r: Rect, center: &mut f32, width: &mut f32, soft: &
         ui.d.pop_clip();
     }
     let row = r.take_top(24.0);
-    ui.field(
-        row.column(0, 3, 14.0),
-        "Center",
-        "qualifier.hue_center",
-        center,
-        &UNIT,
-    );
-    ui.field(
-        row.column(1, 3, 14.0),
-        "Width",
-        "qualifier.hue_width",
-        width,
-        &UNIT_HIGH,
-    );
-    ui.field(
-        row.column(2, 3, 14.0),
-        "Soft",
-        "qualifier.hue_soft",
-        soft,
-        &UNIT,
-    );
+    let middle = number(0.0, 1.0, 0.5).decimals(3).speed(0.002);
+    for (i, (label, path, v, n)) in [
+        ("Mid", "qualifier.hue_center", &mut q.hue_center, &UNIT),
+        ("Width", "qualifier.hue_width", &mut q.hue_width, &UNIT_HIGH),
+        ("Soft", "qualifier.hue_soft", &mut q.hue_soft, &UNIT),
+        (
+            "Sym",
+            "qualifier.hue_symmetry",
+            &mut q.hue_symmetry,
+            &middle,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.field(row.column(i, 4, 6.0), label, path, v, n);
+    }
 }

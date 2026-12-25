@@ -18,6 +18,7 @@
 
 mod analysis;
 mod conform;
+mod effects;
 mod engine;
 mod export;
 mod live;
@@ -65,6 +66,8 @@ pub use session::{NodePlacement, Session};
 pub use stabilize::Analyzed;
 pub use timeline::Placement;
 
+use std::path::PathBuf;
+
 use crispen_core::cdl::CdlError;
 use crispen_core::engine::plan::PlanError;
 use crispen_core::grade::animate::ParamError;
@@ -110,6 +113,19 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The folder that neural networks are read from: `CRISPEN_MODELS`, or a per-user default.
+pub fn model_folder() -> PathBuf {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(folder) = var("CRISPEN_MODELS") {
+        return folder.into();
+    }
+    let data = var("XDG_DATA_HOME")
+        .or_else(|| var("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    data.unwrap_or_default().join("crispen/models")
+}
 
 pub(crate) fn not_found(kind: &'static str, name: impl ToString) -> Error {
     Error::NotFound {

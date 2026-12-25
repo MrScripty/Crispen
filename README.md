@@ -62,7 +62,8 @@ and everything runs on the CPU.
 - **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
   color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
-  curves; color warper for hue and saturation or chroma and luma; color slice;
+  curves; color warper for hue and saturation or chroma and luma, with a mesh or free
+  pins; color slice;
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows with tracking; objects selected with a click and
@@ -74,7 +75,8 @@ and everything runs on the CPU.
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking
-- **Detail** noise reduction, spatial and over time with motion compensation;
+- **Detail** noise reduction, spatial, over time with motion compensation, and
+  optionally with a neural network;
   dirt removal; motion blur; sharpening, blur, glow and halation, mist, grain
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
@@ -130,17 +132,31 @@ a node to what was clicked.
 
 ### Objects, faces and depth
 
-Selecting objects needs [EfficientSAM](https://github.com/yformer/EfficientSAM)
-(Apache 2.0, 41 MB). Depth and relighting need
+Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)
+(Apache 2.0, 156 MB). Depth and relighting need
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
 (Apache 2.0, 95 MB). Face parts need
 [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
-part of this repository. `make models` downloads all to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
+part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
 They run on the CPU. On a 24-core machine that was also doing other work, a click
-took about two seconds, following one to two a frame, depth about one and a
+took about four seconds, following two to three a frame, depth about one and a
 half a frame, and a face a tenth of a second a frame.
+
+### AI noise reduction
+
+**AI** in the Detail tab removes noise with [DRUNet](https://github.com/cszn/DPIR),
+a neural network that keeps more fine structure than the other methods. It is
+optional: `make denoise-model` downloads its
+[130 MB file](https://huggingface.co/synthscript/drunet-color-onnx) (MIT) and checks
+it. It runs on the graphics card, takes about ten seconds for a UHD frame, and needs up to
+1.2 GB of graphics memory. The result is kept, so the other tools stay quick while
+you grade a still frame.
+
+The authors trained it on public photo collections. One of them, DIV2K, is offered
+for academic research only; the published network itself carries no such limit.
+Judge for yourself whether that matters for your work.
 
 ### Blackmagic RAW
 
@@ -213,7 +229,18 @@ shares of the 0 to 1 signal range, for colors inside it.
 | HDR wheels: balance of 0.05 | 0.0004 | 0.004 for 90 percent of moderate colors |
 | HDR wheels: balance of 0.1 | 0.001 | 0.022 for 90 percent of moderate colors |
 | Soft clip | 0.002 | 0.002 |
-| Blur and sharpening, away from the border, with the radius converted | 0.0002 | 0.003 |
+| Curves | 0.001 to 0.006 | 0.022 |
+| Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
+| Qualifier, the key itself: 3D, its Flat, Soft, Tight and Luma shapes | 0.001 to 0.008 | 0.08 for 99 percent of colors |
+| Matte: black and white clip, in/out, blur up to 30 | 0.0001 | 0.05 |
+| Matte: shadow, midtone, highlight, one at a time | 0.0001 to 0.008 | 0.033 |
+| Matte: clean black and white | 0.001 to 0.009 | 0.15 for 99 percent of pixels |
+| Matte: shrink, grow, opening and closing | 0.004 to 0.013 | an edge moves by a pixel |
+| Matte: denoise | 0.007 to 0.017 | 0.11 for 99 percent of pixels |
+| Color slice: density, and hue for all colors | below 0.0001 | below 0.0001 |
+| Color slice: hue of one vector | 0.001 | 0.006 |
+| Color slice: saturation | 0.001 | 0.019 for 99 percent of colors |
+| Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
 Camera and display encodings agree to within 0.01 percent, apart from the choices
 below. The ACES 2.0 output matches OpenColorIO 2.6 with an average difference of 0.000003 or less;
@@ -235,8 +262,8 @@ Crispen differs from Resolve on purpose here:
   which leaves fewer of them outside the gamut. At 1.5, half of the moderate
   colors are within 0.007 of Resolve and nine in ten within 0.032. Below 1, very
   strong colors can differ by up to 0.07.
-- HDR balance was fitted to 64 renders of Resolve in 16 directions, not taken from
-  a formula. Greys are within 0.0015 up to a balance of 0.1. At the end of the
+- HDR balance was fitted to 64 renders of Resolve in 16 directions, because its
+  exact formula is not known. Greys are within 0.0015 up to a balance of 0.1. At the end of the
   wheel, 0.2, half of the moderate colors are within 0.006, but one in ten is off
   by more than 0.5. Those have a channel near or below zero, where the log
   encoding magnifies small differences; in linear light nine in ten are within 5
@@ -246,13 +273,62 @@ Crispen differs from Resolve on purpose here:
 - The hue curves work on perceptual lightness, chroma and hue. Resolve's shift
   hue, saturation and lightness of the encoded signal, so the same curve gives
   different numbers.
-
+- Curves are evaluated exactly. Resolve reads them from a table that is stretched
+  by 3 percent, which is most of the difference above; a sharp curve through four
+  points differs by up to 0.095.
+- Color slice: density that pushes a channel below zero, with a change of
+  saturation in the same tool, differs by up to 0.32.
+- Qualifier: the symmetry of the hue range shifts its softness gradually, while in
+  Resolve any value but 50 makes one side hard. A key on luminance alone can
+  differ by 0.08.
+- Matte: clean black and clean white judge each pixel by itself; Resolve also
+  removes the smallest specks and holes, which `open_close` does here. Tones and
+  clipping combine a little differently. Resolve's pre-filter and post-filter,
+  which smooth a matte slightly, have no counterpart.
+- Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
+  called mist spreads light instead, like a filter in front of the lens.
+- Motion blur averages linear light along the path, as a camera does; Resolve
+  averages the encoded signal. Both follow the same path: a shutter of 1 is one
+  frame of movement, 2 is about Resolve's 100.
+- The warper's web lies on perceptual hue and chroma, Resolve's on HSP, HSV, HSL
+  or HSY. Judged with CIELAB on the chart of colors, pulling all saturation down
+  by 30 percent changes lightness by 0.4 on average here and by 1.5 in Resolve's
+  HSP; turning all hues by 10 degrees changes it by 0.15 and 0.6. Pins, the
+  counterpart of Resolve's Chroma Warp, lie on the same perceptual plane, and
+  their distances are measured there.
+- Despill takes away what leans toward the screen's hue and keeps the lightness.
+  Resolve lowers green to the average of red and blue, which removes all of it but
+  darkens strong greens by 23 CIELAB units on average, where Crispen changes them
+  by 1 and leaves about a quarter of the green.
+- The shapes of the 3D qualifier are starting points for its four numbers, which
+  stay free to change; Resolve chooses the softness of a shape by itself.
 - Near the border of the picture, blur and sharpening repeat the outermost pixel.
   Resolve treats borders differently, which can change them by 0.13.
 
-Custom curves, the warper, color slice, qualifiers, mist, motion blur, despill and
-noise reduction were not compared: Resolve offers scripts no way to set most of
-them. They do the same jobs but need not give the same numbers.
+Noise reduction uses methods of its own, so the comparison is how close each comes
+to the clean picture. Five real 4K shots with moving people were scaled down, which
+removes most of their own noise, and given noise like a camera's. These are
+averages in dB, higher is closer, with the best of the settings tried for each shot:
+
+| | Crispen, strong noise | Resolve, strong noise | Crispen, mild noise | Resolve, mild noise |
+|---|---|---|---|---|
+| Untouched | 27.3 | 27.3 | 35.8 | 35.8 |
+| Spatial | 35.0 | 32.2 | 40.3 | 40.0 |
+| Temporal | 33.3 | 32.7 | 40.2 | 39.6 |
+| Both | 36.4 | 33.6 | 41.0 | 40.8 |
+| AI: DRUNet, UltraNR | 36.0 | 34.9 | 41.3 | **42.3** |
+| AI and temporal | **37.0** | 36.2 | 41.9 | 41.8 |
+
+UltraNR is the better choice for mild noise in single frames, and it is much faster.
+
+Selecting objects and estimating depth use neural networks in both, and there is no
+right answer to measure against. On the same shots:
+
+- Three or four clicks select a whole person in both, and the selections overlap by
+  69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
+- Both order the picture by depth nearly alike, with a rank correlation of 0.94 to
+  0.98, and 0.82 in a shot with a large blurred head in front. Resolve's edges are
+  cleaner.
 
 ## Speed
 
@@ -268,22 +344,31 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
-Exports of the same 12 seconds of UHD ProRes 422 HQ, with one node of primaries
-and HDR wheels, one program right after the other, twice each. Other programs kept
-all 24 cores of the machine busy, which slows both down and varies the results:
+Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own
+API, one right after the other and twice each. Other programs kept the processor
+and the graphics card busy, which slows both down and varies the results:
 
 | Frames per second | Crispen | Resolve Studio 20.3.2 |
 |---|---|---|
-| To ProRes 422 HQ | 58 to 66 | 16 to 18 |
-| To ProRes 422 HQ, also blurred | 59 to 71 | 22 to 25 |
-| To H.264 | 67 to 84 | 26 to 31 |
-| To H.265 | 50 to 61 | 28 to 33 |
+| Primaries, to ProRes 422 HQ | 67 to 72 | 29 to 35 |
+| Primaries, to H.264 | 101 to 108 | 68 to 70 |
+| Primaries, to H.265 | 93 to 101 | 72 to 73 |
+| Blur | 69 to 98 | 49 to 52 |
+| Noise reduction, spatial | 53 to 64 | 16 to 17 |
+| Noise reduction, temporal | 26 to 27 | 25 |
+| Noise reduction, both | 23 to 25 | 6.4 |
+| AI noise reduction | 0.1 | **5 to 6** |
+| AI and temporal | 0.1 | **2.6** |
 
-With less going on, Resolve reached 33, 54, 54 and 77 on a similar clip, and
-Crispen 77, 67, 106 and 103. File sizes depend on the clip, since Crispen aims at
-a fixed high quality: here its H.264 was less than half the size of Resolve's and
-its H.265 a tenth smaller, but on a noisier clip they were three and twelve times
-as large.
+The pictures with primaries or blur differ by less than 0.001 on average, so the work
+is the same. The noise reducers are different methods. DRUNet is a far larger
+network than Resolve's: it takes about 2 seconds for an HD frame and 10 for a UHD
+frame, so use it for the final export. Crispen aims at a fixed high quality in H.264
+and H.265, which made its H.265 file nearly five times as large here.
+
+Changing a grade and getting the picture back takes an agent about 40 ms with
+`view_frame`. Writing the whole UHD frame as a 16-bit TIFF took 0.66 seconds, and
+0.33 in Resolve.
 
 A 3D scene is drawn anew for every frame. At UHD, with four samples a pixel and
 graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects with

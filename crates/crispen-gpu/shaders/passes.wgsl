@@ -158,7 +158,17 @@ fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(grade(b, to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb)), 1.0));
 }
 
-fn axis() -> vec2<i32> { return select(vec2<i32>(0, 1), vec2<i32>(1, 0), A.u0.x == 0u); }
+@compute @workgroup_size(8, 8)
+fn level_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    put(id, vec4<f32>(matte_levels(A.u0.x, textureLoad(t0, vec2<i32>(id.xy), 0).x)));
+}
+
+// Along rows, columns and both diagonals.
+fn axis() -> vec2<i32> {
+    var axes = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1), vec2<i32>(1, -1));
+    return axes[min(A.u0.x, 3u)];
+}
 
 @compute @workgroup_size(8, 8)
 fn morph(@builtin(global_invocation_id) id: vec3<u32>) {

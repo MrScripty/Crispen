@@ -31,6 +31,8 @@ pub(crate) enum Picker {
     Key(Vec<[f32; 2]>),
     /// Add points around the clicked hue to the open hue curve.
     HueCurve,
+    /// Pin the clicked color in the warper.
+    Pin,
     /// Mark the corners of a color chart.
     Chart(Vec<[f32; 2]>),
     /// Mark an object, or something that is not part of it.
@@ -584,6 +586,7 @@ impl App {
             Picker::Level(Level::White) => "Click the brightest thing that should be white.",
             Picker::Key(_) => "Click or drag over the colors to select.",
             Picker::HueCurve => "Click a color to add it to the curve.",
+            Picker::Pin => "Click a color to pin it in the warper.",
             Picker::Chart(points) => [
                 "Click the corner of the chart at the dark skin patch.",
                 "Click the corner at the bluish green patch.",
@@ -732,6 +735,18 @@ impl App {
                     s.edit_node(t, node, None, |n| {
                         n.matte.path = c.path.to_string_lossy().into_owned();
                         (n.matte.layer, n.matte.enabled) = (layer, true);
+                    })
+                });
+            }
+            Picker::Pin if res.clicked => {
+                self.act(move |a, s| {
+                    let c = s.sample(t, node, frame, at)?;
+                    let (sn, cs) = (c.hue * std::f32::consts::TAU).sin_cos();
+                    let place = [c.saturation * cs, c.saturation * sn];
+                    s.edit_node(t, node, None, |c| {
+                        if let Some(i) = crate::curves::add_pin(&mut c.warper, place) {
+                            a.pin = i;
+                        }
                     })
                 });
             }

@@ -1,5 +1,5 @@
 use crispen_core::color::Transfer;
-use crispen_core::color::perceptual::describe;
+use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::grade::*;
 use crispen_core::track::{Motion, Pyramid, estimate};
 use crispen_core::{ColorSpace, Image};
@@ -21,7 +21,9 @@ const TRACK: u32 = 960;
 pub struct Sample {
     /// Entering the node, in the node's working space.
     pub input: [f32; 3],
-    /// The same color as hue (turns), saturation and luma.
+    /// The same color as the qualifier counts it: hue (turns), saturation, luminance.
+    pub key: [f32; 3],
+    /// The same color as the hue curves count it: hue (turns), saturation and luma.
     pub hue: f32,
     pub saturation: f32,
     pub luma: f32,
@@ -118,6 +120,7 @@ impl Session {
         let [hue, saturation, luma] = describe(space, input);
         Ok(Sample {
             input,
+            key: describe_key(input),
             hue,
             saturation,
             luma,
@@ -304,7 +307,7 @@ impl Session {
         let image = self.node_input(t, node, frame, PICK)?;
         let image = self.converted(&image, space);
         let codes: Vec<[f32; 3]> = points.iter().map(|p| average(&image, *p)).collect();
-        let hsl: Vec<[f32; 3]> = codes.iter().map(|c| describe(space, *c)).collect();
+        let hsl: Vec<[f32; 3]> = codes.iter().map(|c| describe_key(*c)).collect();
         let range = |v: &mut dyn Iterator<Item = f32>, margin: f32| {
             let (lo, hi) = v.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
             Band {

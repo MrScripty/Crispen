@@ -4,9 +4,10 @@
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
-    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, LogWheels,
-    LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Primaries,
-    Qualifier, QualifierMode, RgbMixer, SoftClip, Wheel, Window, WindowMode, WindowShape,
+    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
+    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction,
+    Primaries, Qualifier, QualifierMode, RgbMixer, SoftClip, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -18,7 +19,7 @@ use crispen::{
 use crispen::{Level, Session};
 
 use crate::app::{App, Ask, EYES, Tracking};
-use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, warp_point, warper};
+use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, pins, warp_point, warper};
 use crate::gfx::{Align, Color, Rect, rect};
 use crate::theme::*;
 use crate::ui::{Cursor, Number, Ui, id, number};
@@ -76,6 +77,9 @@ fn hue_curve(h: &mut HueCurves, i: usize) -> (&mut Curve, &'static Axis) {
         _ => (&mut h.sat_vs_lum, &LEVEL_VS),
     }
 }
+
+/// The warper's tab for pins, after its three grids.
+const PINS: usize = 3;
 
 /// Bracket a picked hue so that dragging its point affects only that hue.
 pub(crate) fn isolate_hue(c: &mut Corrector, i: usize, hue: f32) {
@@ -465,7 +469,7 @@ impl App {
             if i == self.channel {
                 curve(ui, r, names[i], curve_i, &IDENTITY, colors[i]);
             } else if !curve_i.is_empty() {
-                let y = curve_i.sample(96, Domain::Open);
+                let y = curve_i.sample(96, Domain::Straight);
                 let line: Vec<_> = y
                     .iter()
                     .enumerate()
@@ -494,7 +498,7 @@ impl App {
         if let Some(i) = self.channel.checked_sub(1) {
             ui.field(
                 side.take_top(26.0),
-                "Mirror",
+                "Strength",
                 &format!("curves.mirror.{i}"),
                 &mut c.mirror[i],
                 &number(-1.0, 1.0, 1.0).speed(0.004),
@@ -558,7 +562,7 @@ impl App {
             0..=2 => ui.d.hue_strip(r, 0.0, 0.55, 0.75),
             3 => ui.d.ramp(r, 0.0, [0.32, 0.32, 0.32, 1.0]),
             _ => {
-                ui.d.saturation_ramp(r, 0.0, 0.08);
+                ui.d.saturation_ramp(r, 0.0, 0.0);
                 ui.d.fill(r, 0.0, [0.0, 0.0, 0.0, 0.62]);
             }
         }
@@ -570,12 +574,17 @@ impl App {
         let mut side = r.take_right(170.0);
         r.take_right(12.0);
         let row = side.take_top(24.0);
-        for (i, name) in ["Hue", "C–L 1", "C–L 2"].into_iter().enumerate() {
-            if ui.toggle(row.column(i, 3, 4.0), name, self.warp_grid == i) {
+        for (i, name) in ["Hue", "C–L 1", "C–L 2", "Pins"].into_iter().enumerate() {
+            if ui.toggle(row.column(i, 4, 3.0), name, self.warp_grid == i) {
                 self.warp_grid = i;
+                self.viewer.picker = Picker::None;
             }
         }
         side.take_top(6.0);
+        if self.warp_grid == PINS {
+            self.warper_pins(ui, r, side, w);
+            return;
+        }
         if let Some(i) = self.warp_grid.checked_sub(1) {
             let grid = &mut w.chroma_luma[i];
             axis_warper(ui, r, grid, i);
@@ -613,6 +622,7 @@ impl App {
                 hue_steps: grids[i].0,
                 sat_steps: grids[i].1,
                 points: Vec::new(),
+                pins: w.pins.clone(),
                 chroma_luma: w.chroma_luma.clone(),
             };
             self.warp = None;
@@ -654,6 +664,51 @@ impl App {
         }
     }
 
+    fn warper_pins(&mut self, ui: &mut Ui, r: Rect, side: Rect, w: &mut ColorWarper) {
+        let mut side = side;
+        pins(ui, r, w, &mut self.pin);
+        let picking = self.viewer.picker == Picker::Pin;
+        if ui.toggle(side.take_top(24.0), "Pick from picture", picking) {
+            self.viewer.picker = if picking { Picker::None } else { Picker::Pin };
+        }
+        side.take_top(6.0);
+        let Some(p) = w.pins.get_mut(self.pin) else {
+            ui.note(side.take_top(20.0), "Click a color to pin it.", Align::Left);
+            return;
+        };
+        let normal = WarpPin::default();
+        for (label, name, v, n) in [
+            (
+                "Range",
+                "range",
+                &mut p.range,
+                &number(0.01, 1.0, normal.range),
+            ),
+            (
+                "Exposure",
+                "exposure",
+                &mut p.exposure,
+                &number(-3.0, 3.0, 0.0),
+            ),
+            ("Low tones", "low", &mut p.low, &number(0.0, 1.0, 1.0)),
+            ("High tones", "high", &mut p.high, &number(0.0, 1.0, 1.0)),
+            (
+                "Tone pivot",
+                "pivot",
+                &mut p.pivot,
+                &number(0.0, 1.5, normal.pivot),
+            ),
+        ] {
+            let path = format!("warper.pins.{}.{name}", self.pin);
+            ui.field(side.take_top(24.0), label, &path, v, n);
+        }
+        side.take_top(6.0);
+        if ui.button(side.take_top(24.0), "Remove pin") {
+            w.pins.remove(self.pin);
+            self.pin = 0;
+        }
+    }
+
     fn qualifier(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
         let mut r = r;
         let row = r.take_top(24.0);
@@ -689,7 +744,7 @@ impl App {
             *q = Qualifier::default();
         }
         r.take_top(6.0);
-        let mut side = r.take_right(r.w * 0.34);
+        let mut side = r.take_right(r.w * 0.41);
         r.take_right(16.0);
         ui.check(
             r.take_top(22.0),
@@ -704,9 +759,7 @@ impl App {
         let grey = [1.0, 1.0, 1.0, 1.0];
         match q.mode {
             QualifierMode::Hsl => {
-                line(ui, &mut |ui, r| {
-                    hue_band(ui, r, &mut q.hue_center, &mut q.hue_width, &mut q.hue_soft)
-                });
+                line(ui, &mut |ui, r| hue_band(ui, r, q));
                 line(ui, &mut |ui, r| {
                     band(
                         ui,
@@ -755,25 +808,45 @@ impl App {
                 let text = format!("{} sampled colors", q.samples.len());
                 line(ui, &mut |ui, r| {
                     let mut r = r;
-                    ui.note(r.take_top(20.0), &text, Align::Left);
-                    ui.field(
-                        r.take_top(ROW).column(0, 2, 12.0),
-                        "Tolerance",
-                        "qualifier.tolerance",
-                        &mut q.tolerance,
-                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
-                    );
+                    ui.note(r.take_top(24.0), &text, Align::Left);
+                    let row = r.take_top(24.0);
+                    let shapes = [
+                        ("Flat", KeyShape::Flat),
+                        ("Soft", KeyShape::Soft),
+                        ("Tight", KeyShape::Tight),
+                        ("Luma", KeyShape::Luma),
+                    ];
+                    for (i, (name, shape)) in shapes.into_iter().enumerate() {
+                        if ui.button(row.column(i, 4, 6.0), name) {
+                            q.set_shape(shape);
+                        }
+                    }
                 });
-                line(ui, &mut |ui, r| {
-                    let mut r = r;
-                    ui.field(
-                        r.take_top(ROW).column(0, 2, 12.0),
-                        "Softness",
-                        "qualifier.softness",
-                        &mut q.softness,
-                        &number(0.0, 0.5, 0.05).decimals(3).speed(0.0005),
-                    );
-                });
+                let rows = [
+                    [
+                        ("Color", "tolerance", &mut q.tolerance, 0.015),
+                        ("Soft", "softness", &mut q.softness, 0.2),
+                    ],
+                    [
+                        ("Luminance", "luma_tolerance", &mut q.luma_tolerance, 0.0),
+                        ("Soft", "luma_softness", &mut q.luma_softness, 0.22),
+                    ],
+                ];
+                for mut row in rows {
+                    line(ui, &mut |ui, r| {
+                        let mut r = r;
+                        let r = r.take_top(ROW);
+                        for (i, (label, name, v, normal)) in row.iter_mut().enumerate() {
+                            ui.field(
+                                r.column(i, 2, 12.0),
+                                label,
+                                &format!("qualifier.{name}"),
+                                v,
+                                &number(0.0, 1.0, *normal).decimals(3).speed(0.0005),
+                            );
+                        }
+                    });
+                }
             }
         }
         // Moving a selection control means the selection is wanted.
@@ -783,28 +856,41 @@ impl App {
         ui.note(side.take_top(20.0), "Matte cleanup", Align::Left);
         let f = &mut q.finesse;
         let small = number(0.0, 0.1, 0.0).decimals(3).speed(0.0001);
+        let radius = number(-0.05, 0.05, 0.0).decimals(3).speed(0.0001);
         let high = number(0.0, 1.0, 1.0).speed(0.002);
-        for (label, name, v, n) in [
-            ("Black clip", "black_clip", &mut f.black_clip, &UNIT),
-            ("White clip", "white_clip", &mut f.white_clip, &high),
-            ("Clean black", "clean_black", &mut f.clean_black, &UNIT),
-            ("Clean white", "clean_white", &mut f.clean_white, &UNIT),
-            (
-                "Shrink / grow",
-                "shrink_grow",
-                &mut f.shrink_grow,
-                &number(-0.05, 0.05, 0.0).decimals(3).speed(0.0001),
-            ),
-            ("Blur", "blur", &mut f.blur, &small),
-            ("In / out", "in_out", &mut f.in_out, &SIGNED),
-        ] {
-            ui.field(
-                side.take_top(25.0),
-                label,
-                &format!("qualifier.finesse.{name}"),
-                v,
-                n,
-            );
+        let tone = number(0.0, 2.0, 1.0).speed(0.002);
+        let rows = [
+            [
+                ("Denoise", "denoise", &mut f.denoise, &UNIT),
+                ("Shadow", "shadow", &mut f.shadow, &tone),
+            ],
+            [
+                ("Grow", "shrink_grow", &mut f.shrink_grow, &radius),
+                ("Midtone", "midtone", &mut f.midtone, &tone),
+            ],
+            [
+                ("Open / close", "open_close", &mut f.open_close, &radius),
+                ("Highlight", "highlight", &mut f.highlight, &tone),
+            ],
+            [
+                ("Black clip", "black_clip", &mut f.black_clip, &UNIT),
+                ("White clip", "white_clip", &mut f.white_clip, &high),
+            ],
+            [
+                ("Clean black", "clean_black", &mut f.clean_black, &UNIT),
+                ("Clean white", "clean_white", &mut f.clean_white, &UNIT),
+            ],
+            [
+                ("Blur", "blur", &mut f.blur, &small),
+                ("In / out", "in_out", &mut f.in_out, &SIGNED),
+            ],
+        ];
+        for row in rows {
+            let r = side.take_top(25.0);
+            for (i, (label, name, v, n)) in row.into_iter().enumerate() {
+                let path = format!("qualifier.finesse.{name}");
+                ui.field(r.column(i, 2, 8.0), label, &path, v, n);
+            }
         }
         let row = side.take_top(25.0);
         let d = &mut c.despill;
@@ -2249,6 +2335,12 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
                 number(0.0, 2.0, 1.0).speed(0.003),
             ),
             ("Density", "density", &mut c.density, SIGNED),
+            (
+                "Hue",
+                "hue",
+                &mut c.hue,
+                number(-180.0, 180.0, 0.0).decimals(1).speed(0.1),
+            ),
         ],
     );
     if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
@@ -2269,8 +2361,8 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
         if heading(ui, cell.take_top(20.0), label, name) {
             *v = Default::default();
         }
-        let hue = crispen::core::grade::SLICE_CENTERS[i] + v.center / 360.0;
-        ui.d.saturation_ramp(cell.take_top(16.0), 3.0, hue);
+        let hue = crispen::core::grade::SLICE_CENTERS[i] + v.center;
+        ui.d.saturation_ramp(cell.take_top(16.0), 3.0, hue / 360.0);
         cell.take_top(6.0);
         let angle = |max: f32| number(-max, max, 0.0).decimals(1).speed(0.1);
         ui.field(
@@ -2299,7 +2391,7 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
             "Ctr",
             &format!("slice.{name}.center"),
             &mut v.center,
-            &angle(30.0),
+            &angle(10.0),
         );
     }
 }
@@ -2365,6 +2457,13 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     n.radius = radius.round() as u32;
     ui.slider(
         left.take_top(28.0),
+        "AI (slow)",
+        "noise_reduction.ai",
+        &mut n.ai,
+        &number(0.0, 1.0, 0.0),
+    );
+    ui.slider(
+        left.take_top(28.0),
         "Blend",
         "noise_reduction.blend",
         &mut n.blend,
@@ -2401,7 +2500,7 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         "Sharpen",
         "blur.sharpen",
         &mut b.sharpen,
-        &number(0.0, 2.0, 0.0),
+        &number(0.0, 4.0, 0.0),
     );
     ui.slider(
         right.take_top(28.0),
@@ -2410,12 +2509,20 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut b.sharpen_radius,
         &number(0.0003, 0.01, 0.0015).decimals(4),
     );
-    ui.slider(
-        right.take_top(28.0),
+    let row = right.take_top(28.0);
+    ui.field(
+        row.column(0, 2, 8.0),
         "Coring",
         "blur.coring",
         &mut b.coring,
-        &number(0.0, 0.1, 0.0).decimals(3),
+        &number(0.0, 0.1, 0.0).decimals(3).speed(0.0001),
+    );
+    ui.field(
+        row.column(1, 2, 8.0),
+        "Mix",
+        "blur.sharpen_mix",
+        &mut b.sharpen_mix,
+        &number(0.0, 1.0, 1.0).speed(0.002),
     );
     right.take_top(8.0);
     if heading(ui, right.take_top(22.0), "Motion blur", "motion blur") {
