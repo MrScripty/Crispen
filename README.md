@@ -249,9 +249,9 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
 | Shadows, highlights, on even grey areas | 0.001 | 0.008 |
 | Shadows, highlights, on two real shots | up to 0.003 | 0.008 for 99 percent of pixels |
-| Log wheels, one at a time, up to ±0.4 | 0.0005 | 0.008 |
-| Contrast, up to 1.5 | 0.001 | 0.015 |
-| Contrast from 1.5 to 1.8 | 0.002 to 0.005 | 0.037 |
+| Log wheels, at any strength and together | 0.0005 to 0.0016 | 0.002 |
+| Contrast, up to 1.5 | 0.0009 | 0.002 |
+| Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
 | Color boost, apart from Resolve's dither of up to 0.001 | below 0.0001 | 0.0002 |
 | Several of these in one node | 0.002 | 0.038 |
 | HDR wheels: exposure and black offset | 0.0004 | 0.003 |
@@ -298,6 +298,10 @@ Crispen differs from Resolve on purpose here:
 - The hue curves work on perceptual lightness, chroma and hue. Resolve's shift
   hue, saturation and lightness of the encoded signal, so the same curve gives
   different numbers.
+- Contrast and the log wheels follow the same curves as in Resolve, which reads
+  them half a step too low from a table of 1024 values. That darkens by about
+  0.0005 times the slope, also where a wheel does nothing. Crispen leaves it out;
+  without it the wheels differ by 0.0001 for 99 percent of colors.
 - Curves are evaluated exactly. Resolve reads them from a table that is stretched
   by 3 percent, which is most of the difference above; a sharp curve through four
   points differs by up to 0.095.

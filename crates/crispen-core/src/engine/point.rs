@@ -370,12 +370,25 @@ fn primaries(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
     add(o, (y - dot(LUMA, o)) * q.f(b + node::LUM_MIX))
 }
 
-/// Smooth minimum of the line through the pivot and the one through the far
-/// end, which also continues past that end.
-fn s_curve(q: Params, b: usize, d: f32) -> f32 {
+/// The contrast curve above 1, from the pivot at 0 to the end of the range at 1,
+/// see `tone_curves::contrast`.
+fn s_curve(q: Params, b: usize, d: f32, beyond: usize) -> f32 {
     let at = |i: usize| q.f(b + node::S_CURVE + i);
-    let (near, far) = (at(0) * d, at(2) + at(1) * d);
-    (near.min(far) - (-(near - far).abs()).exp().ln_1p() - at(3)) * at(4)
+    let (t, h) = (at(0), at(1));
+    if d >= 1.0 {
+        return 1.0 + at(beyond) * (d - 1.0);
+    }
+    let (start, width, low, high, from, to) = if d < t {
+        (0.0, t, 0.0, h, q.f(b + node::CONTRAST), at(2))
+    } else if d < t + 0.25 {
+        (t, 0.25, h, h + 0.25, at(2), at(3))
+    } else {
+        (t + 0.25, 0.75 - t, h + 0.25, 1.0, at(3), at(4))
+    };
+    let u = (d - start) / width;
+    let (rise, from, to) = (high - low, from * width, to * width);
+    let y = low + u * (from + u * (3.0 * rise - 2.0 * from - to + u * (from + to - 2.0 * rise)));
+    y.min(1.0)
 }
 
 fn contrast(q: Params, b: usize, flags: u32, x: f32) -> f32 {
@@ -383,27 +396,10 @@ fn contrast(q: Params, b: usize, flags: u32, x: f32) -> f32 {
     if flags & flag::S_CURVE == 0 {
         pivot + (x - pivot) * q.f(b + node::CONTRAST)
     } else if x < pivot {
-        pivot - pivot * s_curve(q, b, (pivot - x) / pivot)
+        pivot - pivot * s_curve(q, b, (pivot - x) / pivot, 5)
     } else {
-        pivot + (1.0 - pivot) * s_curve(q, b, (x - pivot) / (1.0 - pivot))
+        pivot + (1.0 - pivot) * s_curve(q, b, (x - pivot) / (1.0 - pivot), 6)
     }
-}
-
-/// Half-width of the bend where the shadow and highlight wheels set in.
-const LOG_BEND: f32 = 0.085;
-/// How far the midtone wheel reaches past the two range limits.
-pub const LOG_REACH: [f32; 2] = [0.113, 0.05];
-
-fn log_wheels(q: Params, b: usize, x: Rgb) -> Rgb {
-    let (lo, hi) = (q.f(b + node::LOG_LOW_RANGE), q.f(b + node::LOG_HIGH_RANGE));
-    let (from, to) = (lo - LOG_REACH[0], hi + LOG_REACH[1]);
-    std::array::from_fn(|c| {
-        let u = ((x[c] - from) / (to - from)).clamp(0.0, 1.0);
-        let hill = (u.powf(q.f(b + node::LOG_MID_SKEW + c)) * std::f32::consts::PI).sin();
-        x[c] + bend(lo - x[c], LOG_BEND) * q.f(b + node::LOG_SHADOW + c)
-            + hill * hill * q.f(b + node::LOG_MID + c)
-            + bend(x[c] - hi, LOG_BEND) * q.f(b + node::LOG_HIGH + c)
-    })
 }
 
 /// `area` gives the brightness around a pixel as `a·y + b`. Raising multiplies,
@@ -744,7 +740,7 @@ pub fn grade(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
         o = primaries(q, b, flags, o);
     }
     if flags & flag::LOG_WHEELS != 0 {
-        o = log_wheels(q, b, o);
+        o = std::array::from_fn(|c| curve(q, q.u(b + node::LOG + c) as usize, o[c]));
     }
     if flags & flag::SATURATION != 0 {
         o = apply(q.m3(b + node::SATURATION), o);

@@ -4,3 +4,4 @@ pub mod block;
 pub mod cpu;
 pub mod plan;
 pub mod point;
+mod tone_curves;
