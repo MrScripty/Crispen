@@ -135,6 +135,7 @@ fn video_frames_survive_encoding_and_seeking() {
             fps: 25.0,
             space,
             audio: None,
+            mastering: None,
             coded: false,
         };
         let mut v = VideoWriter::create(&path, &o).unwrap();

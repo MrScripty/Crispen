@@ -18,6 +18,7 @@
 
 mod analysis;
 mod conform;
+mod cuts;
 mod effects;
 mod engine;
 mod export;
@@ -49,8 +50,9 @@ pub use crispen_ofx as openfx;
 pub use crispen_scene as scene3d;
 #[cfg(feature = "objects")]
 pub use crispen_segment as segment;
+pub use cuts::{CUT_THRESHOLD, Cuts};
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
-pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState};
+pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};
 pub use live::{LiveColor, LiveObjects, LivePicture};
 pub use masks::MaskLibrary;
 #[cfg(feature = "objects")]

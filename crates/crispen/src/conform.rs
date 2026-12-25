@@ -378,7 +378,7 @@ fn resemblance(a: &Clip, b: &Clip) -> Option<(u8, u32)> {
     Some((kind, shared))
 }
 
-fn correctors(g: &mut Grade) -> impl Iterator<Item = &mut Corrector> {
+pub(crate) fn correctors(g: &mut Grade) -> impl Iterator<Item = &mut Corrector> {
     g.graph.nodes.iter_mut().filter_map(|n| n.corrector_mut())
 }
 

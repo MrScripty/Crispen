@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crispen::core::cdl::Cdl;
+use crispen::core::color::hdr::LightLevel;
 use crispen::core::color::{Gamut, OutputTransform, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
@@ -17,8 +18,8 @@ use crispen::core::{ColorSpace, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
 use crispen::scene3d::{Object, SceneCamera};
 use crispen::{
-    ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, NodePlacement, Rendered,
-    Scope, ScopeKind, Session, Target, plot,
+    CUT_THRESHOLD, ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, LightInfo,
+    NodePlacement, Rendered, Scope, ScopeKind, Session, Target, plot,
 };
 #[cfg(feature = "objects")]
 use crispen::{JobState, ObjectJob, ObjectStatus, Search};
@@ -318,6 +319,16 @@ methods! {
         let a = s.analyze_movement(p.clip, Duration::from_secs(20), Some(&key))?;
         data(json!({"analyzed": a.frames, "frames": a.of, "complete": a.is_complete()}))
     };
+    /// Find where shots begin in a finished film, within the frames the clip uses. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `cuts` lists the first frame of every shot but the first; pass it to `split_clip`. Dissolves and fades are not found, so check long shots.
+    read find_cuts(FindCuts) = |s, p| {
+        let threshold = p.threshold.unwrap_or(CUT_THRESHOLD);
+        let found = s.find_cuts(p.clip, threshold, Duration::from_secs(20))?;
+        let mut v = serde_json::to_value(&found).expect("plain data");
+        v["complete"] = found.is_complete().into();
+        data(v)
+    };
+    /// Replace a clip by one for each shot, which start at the given frames of the file. All keep the clip's grade and settings; the first keeps its id. Returns their ids in order. Export them with `followed_by` in `start_export` to get the whole film back.
+    edit split_clip(SplitClip) = |s, p| data(json!({"clips": s.split_clip(p.clip, &p.at)?}));
     /// Make a clip the left eye of a stereoscopic shot by naming the right eye's file, or change how the two line up. Both eyes share the clip's grade. Look at them with `eyes` in `view_frame`.
     edit set_stereo(SetStereo) = |s, p| {
         let now = s.project().clip(p.clip)?.stereo.clone();
@@ -597,6 +608,11 @@ methods! {
         let job = s.start_export(ExportRequest {
             clip: p.clip, followed_by: p.followed_by, path: p.path, format, range: p.range, output: None,
             fit: p.max_size.map(|m| [m, m]), eyes: eyes(p.eyes)?, overwrite: p.overwrite,
+            light: match (p.light_level, p.measure_light) {
+                (Some([max_cll, max_fall]), _) => LightInfo::Known(LightLevel { max_cll, max_fall }),
+                (None, true) => LightInfo::Measure,
+                (None, false) => LightInfo::Unknown,
+            },
         })?;
         data(serde_json::to_value(job.status()).expect("plain data"))
     };
@@ -848,6 +864,13 @@ params! {
         stabilizer: Option<Map<String, Value>>,
     }
     StabilizeClip { clip: u32, #[serde(default)] restart: bool, }
+    FindCuts {
+        clip: u32,
+        /// How much a cut has to change the picture, 0 to 1. Default 0.04; lower
+        /// finds cuts between shots that look alike.
+        threshold: Option<f32>,
+    }
+    SplitClip { clip: u32, at: Vec<u32>, }
     SetStereo {
         clip: u32,
         /// File of the right eye. Leave it out to keep the one there is; an
@@ -1038,6 +1061,13 @@ params! {
         /// For stereoscopic clips: `left` (default), `right`, `side-by-side`,
         /// `top-bottom`, `anaglyph` or `difference`.
         eyes: Option<String>,
+        /// For PQ videos in `h265` and `prores-422-hq`, which always name the
+        /// mastering display: render everything once before, to write how bright
+        /// it gets (MaxCLL and MaxFALL). `light` in `get_exports` holds the result.
+        #[serde(default)]
+        measure_light: bool,
+        /// MaxCLL and MaxFALL in cd/m², if they are known already.
+        light_level: Option<[u16; 2]>,
         #[serde(default)] overwrite: bool,
     }
     CancelExport { export: u32, }

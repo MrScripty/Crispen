@@ -68,6 +68,7 @@ pub struct Session {
     path: Option<PathBuf>,
     pub(crate) engine: Engine,
     exports: Vec<Arc<ExportJob>>,
+    pub(crate) cuts: crate::cuts::Searches,
     #[cfg(feature = "objects")]
     pub(crate) finder: Arc<crate::objects::Finder>,
     #[cfg(feature = "objects")]
@@ -107,6 +108,7 @@ impl Session {
             path: None,
             engine,
             exports: Vec::new(),
+            cuts: Default::default(),
             #[cfg(feature = "objects")]
             finder: Arc::default(),
             #[cfg(feature = "objects")]
@@ -174,6 +176,7 @@ impl Session {
         self.undo.clear();
         self.redo.clear();
         self.merging = None;
+        self.cuts.clear();
         self.revision += 1;
         self.path = path;
     }
@@ -294,6 +297,7 @@ impl Session {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?
         };
         self.engine.forget(&path);
+        self.cuts.retain(|(file, _), _| *file != path);
         let (scene, info) = if !is_live(&path) && crispen_scene::is_scene(&path) {
             let (settings, info) = self.engine.open_scene(&path)?;
             (Some(settings), info)

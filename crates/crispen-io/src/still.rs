@@ -1,12 +1,14 @@
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crispen_core::color::ColorSpace;
-use image::codecs::{jpeg, png, tiff};
+use image::codecs::{jpeg, tiff};
 use image::{ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::raster::{self, Pixels};
 use crate::{
     IoError, Picture, PixelBuffer, decode_error, dpx, encode_error, exr_file, file_error, icc,
 };
@@ -248,7 +250,7 @@ pub fn encode_rgba8(
 }
 
 fn encode(
-    mut file: impl Write + Seek,
+    mut file: impl Write,
     format: StillFormat,
     width: u32,
     height: u32,
@@ -256,81 +258,38 @@ fn encode(
     space: ColorSpace,
 ) -> image::ImageResult<()> {
     let opaque = match pixels {
-        PixelBuffer::U8(p) => p.iter().all(|p| p[3] == u8::MAX),
-        PixelBuffer::U16(p) => p.iter().all(|p| p[3] == u16::MAX),
+        PixelBuffer::U8(p) => p.par_iter().all(|p| p[3] == u8::MAX),
+        PixelBuffer::U16(p) => p.par_iter().all(|p| p[3] == u16::MAX),
         PixelBuffer::F32(_) | PixelBuffer::Yuv(..) | PixelBuffer::Braw(_) => false,
     };
-    let rgb = opaque || format == StillFormat::Jpeg;
-    let keep = if rgb { 3 } else { 4 };
-    let (bytes, color): (Vec<u8>, _) = match pixels {
-        PixelBuffer::U16(p) if format == StillFormat::Dpx10 => {
-            let bytes = dpx::encode(width, height, p, space);
-            return Ok(file.write_all(&bytes)?);
-        }
-        PixelBuffer::U8(p) => (
-            p.iter().flat_map(|p| p[..keep].iter().copied()).collect(),
-            if rgb {
-                ExtendedColorType::Rgb8
-            } else {
-                ExtendedColorType::Rgba8
-            },
-        ),
-        PixelBuffer::U16(p) => (
-            p.iter()
-                .flat_map(|p| p[..keep].iter().flat_map(|v| v.to_ne_bytes()))
-                .collect(),
-            if rgb {
-                ExtendedColorType::Rgb16
-            } else {
-                ExtendedColorType::Rgba16
-            },
-        ),
+    let size = [width, height];
+    let profile = icc::build(space);
+    let raster = match pixels {
+        PixelBuffer::U8(p) => Pixels::U8(p),
+        PixelBuffer::U16(p) => Pixels::U16(p),
         PixelBuffer::F32(_) | PixelBuffer::Yuv(..) | PixelBuffer::Braw(_) => {
             unreachable!("float pictures are written as OpenEXR and video frames are refused")
         }
     };
-    let profile = icc::build(space);
-    let run = |mut e: Box<dyn Encoder + '_>| {
-        if let Some(p) = profile {
-            // Formats without profile support still hold correct code values.
-            let _ = e.profile(p);
+    let bytes = match (format, raster) {
+        (StillFormat::Dpx10, Pixels::U16(p)) => dpx::encode(width, height, p, space),
+        (StillFormat::Jpeg, Pixels::U8(p)) => {
+            let rgb: Vec<u8> = p.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let mut e = jpeg::JpegEncoder::new_with_quality(&mut file, 95);
+            if let Some(p) = profile {
+                e.set_icc_profile(p)
+                    .map_err(image::ImageError::Unsupported)?;
+            }
+            return e.encode(&rgb, width, height, ExtendedColorType::Rgb8);
         }
-        e.encode(&bytes, width, height, color)
+        (StillFormat::Png8 | StillFormat::Png16, p) => {
+            raster::png(size, p, !opaque, profile.as_deref())?
+        }
+        (_, p) => {
+            let [head, rows] = raster::tiff(size, p, !opaque, profile.as_deref())?;
+            file.write_all(&head)?;
+            rows
+        }
     };
-    match format {
-        StillFormat::Png8 | StillFormat::Png16 => run(Box::new(png::PngEncoder::new_with_quality(
-            &mut file,
-            png::CompressionType::Fast,
-            png::FilterType::Adaptive,
-        ))),
-        StillFormat::Jpeg => run(Box::new(jpeg::JpegEncoder::new_with_quality(&mut file, 95))),
-        _ => run(Box::new(tiff::TiffEncoder::new(&mut file))),
-    }
-}
-
-/// `ImageEncoder` consumes itself, so it cannot be used as a trait object.
-trait Encoder {
-    fn profile(&mut self, p: Vec<u8>) -> bool;
-    fn encode(
-        self: Box<Self>,
-        b: &[u8],
-        w: u32,
-        h: u32,
-        c: ExtendedColorType,
-    ) -> image::ImageResult<()>;
-}
-
-impl<E: ImageEncoder> Encoder for E {
-    fn profile(&mut self, p: Vec<u8>) -> bool {
-        self.set_icc_profile(p).is_ok()
-    }
-    fn encode(
-        self: Box<Self>,
-        b: &[u8],
-        w: u32,
-        h: u32,
-        c: ExtendedColorType,
-    ) -> image::ImageResult<()> {
-        (*self).write_image(b, w, h, c)
-    }
+    Ok(file.write_all(&bytes)?)
 }

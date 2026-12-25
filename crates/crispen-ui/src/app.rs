@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use crispen::core::color::{Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap};
+use crispen::core::color::{
+    Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
+};
 use crispen::core::grade::animate::{at_frame, get_param, key_changes};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState, NodePlacement,
-    Project, Scope, Session, Stereo, StillId, Target,
+    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState,
+    LightInfo, NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -121,6 +123,8 @@ pub struct App {
     /// Settings of a copied node.
     pub(crate) copied: Option<Corrector>,
     pub(crate) steadying: Option<(ClipId, String)>,
+    /// The clip that is searched for cuts, to be split there.
+    cutting: Option<ClipId>,
     /// Whether all clips are shown in place of the strip, gallery and nodes.
     pub lightbox: bool,
     lightbox_kind: usize,
@@ -138,6 +142,7 @@ pub struct App {
     export_format: usize,
     export_all: bool,
     export_joined: bool,
+    export_light: bool,
     export_range: [f32; 2],
     export_size: usize,
     export_eyes: usize,
@@ -239,6 +244,7 @@ impl App {
             layers: Default::default(),
             copied: None,
             steadying: None,
+            cutting: None,
             lightbox: false,
             lightbox_kind: 0,
             lightbox_columns: 5,
@@ -254,6 +260,7 @@ impl App {
             export_format: 0,
             export_all: true,
             export_joined: false,
+            export_light: false,
             export_range: [0.0, 0.0],
             export_size: 0,
             export_eyes: 0,
@@ -556,6 +563,10 @@ impl App {
                     Some([1920, 1080]),
                     Some([1280, 720]),
                 ][self.export_size];
+                let light = match self.export_light && carries_light(s, format) {
+                    true => LightInfo::Measure,
+                    false => LightInfo::Unknown,
+                };
                 s.start_export(ExportRequest {
                     clip,
                     followed_by,
@@ -565,6 +576,7 @@ impl App {
                     output: None,
                     fit,
                     eyes: EYES[self.export_eyes].1,
+                    light,
                     overwrite: true,
                 })?;
                 self.left_tab = 3;
@@ -1181,6 +1193,10 @@ impl App {
                 &n,
             );
         }
+        if carries_light(s, all[self.export_format].1) {
+            let row = r.take_top(ROW);
+            ui.check(row, "Measure HDR10 light", &mut self.export_light);
+        }
         r.take_top(4.0);
         if ui.button_if(r.take_top(26.0), "Export clip…", self.clip.is_some()) {
             let file = match all[self.export_format].1 {
@@ -1221,7 +1237,10 @@ impl App {
                     );
                     String::new()
                 }
-                JobState::Done => format!("Done, {} frames", st.total),
+                JobState::Done => match st.light {
+                    Some(l) => format!("Done, MaxCLL {}, MaxFALL {}", l.max_cll, l.max_fall),
+                    None => format!("Done, {} frames", st.total),
+                },
                 JobState::Cancelled => "Stopped".into(),
                 JobState::Failed { message } => message.clone(),
             };
@@ -1362,6 +1381,8 @@ impl App {
                     "Match current clip to this",
                     "Append this grade to current clip",
                     "Remove from project",
+                    "Split at current frame",
+                    "Split at every cut",
                 ],
             );
         }
@@ -1378,8 +1399,50 @@ impl App {
                 s.append_grade(Target::clip(a.clip.unwrap_or_default()), &grade)
             }),
             Some(3) => self.act(move |_, s| s.remove_clip(from)),
+            Some(4) => self.act(move |a, s| {
+                if a.clip != Some(from) {
+                    a.say("Open the clip at the frame first");
+                    return Ok(());
+                }
+                s.split_clip(from, &[a.frame]).map(drop)
+            }),
+            Some(5) => {
+                self.playing = None;
+                self.cutting = Some(from);
+            }
             _ => {}
         }
+    }
+
+    /// Search some more of a clip for cuts, and split it once all are known.
+    fn cut(&mut self, s: &mut Session) {
+        let Some(clip) = self.cutting else { return };
+        // Short enough that the window keeps up.
+        let step = std::time::Duration::from_millis(30);
+        let found = s.find_cuts(clip, CUT_THRESHOLD, step);
+        let text = match found {
+            Ok(c) if !c.is_complete() => {
+                format!(
+                    "Looking for cuts, {} of {} frames. Esc stops.",
+                    c.frames, c.of
+                )
+            }
+            Ok(c) => {
+                self.cutting = None;
+                match c.cuts.len() {
+                    0 => "There are no cuts in this clip".into(),
+                    n => match s.split_clip(clip, &c.cuts) {
+                        Ok(_) => format!("Split into {} shots", n + 1),
+                        Err(e) => e.to_string(),
+                    },
+                }
+            }
+            Err(e) => {
+                self.cutting = None;
+                e.to_string()
+            }
+        };
+        self.say(text);
     }
 
     /// All clips at once, to compare shots while grading one of them.
@@ -1499,6 +1562,7 @@ impl App {
                     self.lightbox = false;
                     self.tracking = None;
                     self.steadying = None;
+                    self.cutting = None;
                 }
                 _ => {}
             }
@@ -1641,6 +1705,13 @@ impl App {
             self.act(|a, s| a.save(s));
         }
     }
+}
+
+/// Whether a file of this kind says how bright its pictures are.
+fn carries_light(s: &Session, format: ExportFormat) -> bool {
+    let pq = s.project().color.output.space.transfer == Transfer::Pq;
+    let kinds = [VideoFormat::H265, VideoFormat::ProRes422Hq].map(ExportFormat::Video);
+    pq && kinds.contains(&format)
 }
 
 fn exporting(s: &Session) -> bool {
@@ -1849,8 +1920,10 @@ impl Shell {
 
         app.track(s);
         app.steady(s);
+        app.cut(s);
         let actions = std::mem::take(&mut app.actions);
-        busy |= !actions.is_empty() || app.tracking.is_some() || app.steadying.is_some();
+        busy |= !actions.is_empty() || app.tracking.is_some();
+        busy |= app.steadying.is_some() || app.cutting.is_some();
         for a in actions {
             if let Err(e) = a(app, s) {
                 app.say(e);

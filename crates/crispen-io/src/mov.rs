@@ -5,6 +5,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crispen_core::color::hdr::Mastering;
+
+use crate::hdr;
+
 /// Tables larger than this are not from a sane file.
 const MOST: u64 = 1 << 28;
 
@@ -178,7 +182,12 @@ impl Fragments {
     }
 
     /// What comes ahead of the first frame. `colors` are its code points.
-    pub fn start(&self, [width, height]: [u32; 2], colors: [u8; 3]) -> Vec<u8> {
+    pub fn start(
+        &self,
+        [width, height]: [u32; 2],
+        colors: [u8; 3],
+        hdr: Option<&Mastering>,
+    ) -> Vec<u8> {
         let second = self.time[0];
         let names = colors.map(u16::from).map(u16::to_be_bytes).concat();
         let color = atom(b"colr", &[b"nclc", &names]);
@@ -190,7 +199,13 @@ impl Fragments {
         entry[28..36].copy_from_slice(&be(&[72 << 16; 2]));
         entry[41] = 1;
         entry[74..78].copy_from_slice(&[0, 24, 0xff, 0xff]);
-        let entry = atom(b"apch", &[&entry, &color]);
+        let light = hdr.and_then(hdr::light);
+        let extra = [
+            hdr.map_or(Vec::new(), |m| atom(b"mdcv", &[&hdr::display(m)])),
+            light.map_or(Vec::new(), |l| atom(b"clli", &[&l])),
+        ]
+        .concat();
+        let entry = atom(b"apch", &[&entry, &color, &extra]);
         let empty = |kind| atom(kind, &[&be(&[0, 0])]);
         let table = atom(
             b"stbl",

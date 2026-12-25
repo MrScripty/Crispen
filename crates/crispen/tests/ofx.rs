@@ -138,6 +138,7 @@ fn a_sequence_export_runs_effects_on_its_own_thread() {
             output: None,
             fit: None,
             eyes: Eyes::default(),
+            light: LightInfo::Unknown,
             overwrite: false,
         })
         .unwrap();

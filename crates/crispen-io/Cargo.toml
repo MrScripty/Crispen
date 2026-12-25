@@ -14,13 +14,16 @@ oiio = ["dep:crispen-oiio"]
 crispen-braw.workspace = true
 crispen-core.workspace = true
 crispen-oiio = { workspace = true, optional = true }
+crc32fast = "1.5"
 exr = "1.74"
+flate2 = "1.1"
 half.workspace = true
 image = { version = "0.25", default-features = false, features = ["rayon", "png", "jpeg", "tiff", "webp", "bmp", "tga", "hdr", "pnm"] }
 libloading = "0.8"
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+simd-adler32 = "0.3"
 thiserror.workspace = true
 
 [[test]]

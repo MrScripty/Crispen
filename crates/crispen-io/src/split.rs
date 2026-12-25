@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 
 use crispen_core::spare;
 
+use crate::hdr;
 use crate::nvenc::Session;
 
 pub(crate) const LANES: usize = 3;
@@ -38,7 +39,13 @@ pub(crate) struct Split {
 
 impl Split {
     /// Encoded frames go to `out` in order.
-    pub fn start(sessions: Vec<Session>, group: usize, out: impl Write + Send + 'static) -> Self {
+    /// Each group's first frame gets `message`, a unit of an HEVC stream.
+    pub fn start(
+        sessions: Vec<Session>,
+        group: usize,
+        message: Option<Vec<u8>>,
+        out: impl Write + Send + 'static,
+    ) -> Self {
         let mut lanes = Vec::new();
         let mut coded = Vec::new();
         for mut session in sessions {
@@ -69,7 +76,9 @@ impl Split {
         }
         Self {
             lanes,
-            joiner: Some(std::thread::spawn(move || join(&coded, group, out))),
+            joiner: Some(std::thread::spawn(move || {
+                join(&coded, group, message.as_deref(), out)
+            })),
             group,
             sent: 0,
             problem: None,
@@ -114,10 +123,19 @@ impl Drop for Split {
     }
 }
 
-fn join(lanes: &[Receiver<Vec<u8>>], group: usize, mut out: impl Write) -> bool {
+fn join(
+    lanes: &[Receiver<Vec<u8>>],
+    group: usize,
+    message: Option<&[u8]>,
+    mut out: impl Write,
+) -> bool {
     for lane in lanes.iter().cycle() {
-        for _ in 0..group {
-            match lane.recv() {
+        for i in 0..group {
+            let frame = lane.recv().map(|f| match message {
+                Some(m) if i == 0 => hdr::insert(&f, m),
+                _ => f,
+            });
+            match frame {
                 Ok(frame) if out.write_all(&frame).is_ok() => {}
                 Ok(_) => return false,
                 // The end. A session that failed tells so itself.
@@ -142,7 +160,7 @@ mod tests {
         }
         drop(senders);
         let mut out = Vec::new();
-        assert!(join(&lanes, 4, &mut out));
+        assert!(join(&lanes, 4, None, &mut out));
         assert_eq!(out, (0..19).collect::<Vec<u8>>());
     }
 }

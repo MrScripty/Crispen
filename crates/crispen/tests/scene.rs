@@ -344,6 +344,7 @@ fn an_exported_sequence_matches_what_is_shown() {
         output: None,
         fit: None,
         eyes: Eyes::default(),
+        light: LightInfo::Unknown,
         overwrite: false,
     };
     let job = s.start_export(request).unwrap();

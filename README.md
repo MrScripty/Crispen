@@ -94,12 +94,13 @@ and everything runs on the CPU.
 - **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
   old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
   joined export;
-  grades copied to the same shots of another project; export shot by shot or as
-  one file
+  grades copied to the same shots of another project; a finished film split at its
+  cuts; export shot by shot or as one file
 - **Interchange** `.cube` import and export, ASC CDL (`.cc`, `.ccc`, `.cdl`, EDL)
 - **Color management** camera log spaces, ACES 2.0 and 1.3 output transforms for
   SDR and HDR, or views from an OpenColorIO config
-- **HDR** PQ and HLG output and export. The viewer shows them at their real
+- **HDR** PQ and HLG output and export, with HDR10 metadata: the mastering display,
+  and MaxCLL and MaxFALL as measured from the finished pictures. The viewer shows them at their real
   brightness where the system gives windows an HDR (scRGB) surface: Windows, and
   Linux desktops that support it. Elsewhere it shows them converted to sRGB.
 
@@ -195,6 +196,11 @@ Linux; `CRISPEN_BRAW` names another one.
   whole frames; wipes and other transitions become dissolves; compound clips and
   titles are left out. A joined export takes the first sound track of clips at
   their natural speed, in stereo.
+- Cut detection finds hard cuts only, not dissolves or fades. In a test film joined
+  from 187 shots of real footage it found 184 of the 186 joins and took a sudden
+  change within a shot for a cut 3 times.
+- HDR10 metadata goes into H.265 and ProRes 422 HQ files. There is no Dolby Vision
+  or HDR10+.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
 - There is no HDR viewer on macOS or X11.
@@ -367,8 +373,8 @@ frame, so use it for the final export. Crispen aims at a fixed high quality in H
 and H.265, which made its H.265 file nearly five times as large here.
 
 Changing a grade and getting the picture back takes an agent about 40 ms with
-`view_frame`. Writing the whole UHD frame as a 16-bit TIFF took 0.66 seconds, and
-0.33 in Resolve.
+`view_frame`. Writing the whole UHD frame as a 16-bit TIFF takes about 0.2 seconds.
+Resolve took 0.33 on another day, when the machine was less busy.
 
 A 3D scene is drawn anew for every frame. At UHD, with four samples a pixel and
 graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects with

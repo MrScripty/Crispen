@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crispen_core::color::{ColorSpace, OutputTransform};
+use crispen_core::color::hdr::{LightLevel, LightMeter, Mastering};
+use crispen_core::color::{ColorSpace, OutputTransform, Transfer};
 use crispen_io::{
     Audio, MediaInfo, MediaKind, PixelBuffer, SoundPart, StillFormat, VideoFormat, VideoOptions,
     VideoWriter,
@@ -54,6 +55,17 @@ impl Ready {
     }
 }
 
+/// What an HDR10 video says about the light in its pictures. It always names the
+/// display it was made for: the peak and primaries of the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LightInfo {
+    #[default]
+    Unknown,
+    /// Render everything once before, to measure it.
+    Measure,
+    Known(LightLevel),
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportRequest {
     pub clip: ClipId,
@@ -74,6 +86,8 @@ pub struct ExportRequest {
     pub fit: Option<[u32; 2]>,
     /// What to write of stereoscopic shots.
     pub eyes: Eyes,
+    /// For PQ videos in H.265 and ProRes 422 HQ.
+    pub light: LightInfo,
     pub overwrite: bool,
 }
 
@@ -92,6 +106,9 @@ pub struct ExportStatus {
     pub path: PathBuf,
     pub done: u32,
     pub total: u32,
+    /// The light in the pictures of an HDR10 video, once it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<LightLevel>,
     #[serde(flatten)]
     pub state: JobState,
 }
@@ -123,6 +140,7 @@ pub struct ExportJob {
     path: PathBuf,
     total: u32,
     done: AtomicU32,
+    light: Mutex<Option<LightLevel>>,
     cancelled: AtomicBool,
     state: Mutex<JobState>,
     pub(crate) worker: Worker,
@@ -171,6 +189,17 @@ impl ExportJob {
         }
         let space = r.output.as_ref().unwrap_or(&s.project().color.output).space;
         let total = last - first + 1;
+        let output = r.output.clone();
+        let output = output.unwrap_or_else(|| s.project().color.output.clone());
+        if r.light != LightInfo::Unknown {
+            use VideoFormat::{H265, ProRes422Hq};
+            let carries = matches!(r.format, ExportFormat::Video(H265 | ProRes422Hq));
+            if !carries || space.transfer != Transfer::Pq {
+                let e = "only PQ videos in H.265 and ProRes 422 HQ hold light levels";
+                return Err(Error::Invalid(e.into()));
+            }
+        }
+        let measure = r.light == LightInfo::Measure;
         match r.format {
             ExportFormat::Still(_) => {
                 if total > 1 && numbered(&r.path, 0) == r.path {
@@ -186,8 +215,12 @@ impl ExportJob {
         let job = Arc::new(Self {
             id,
             path: r.path.clone(),
-            total,
+            total: if measure { total * 2 } else { total },
             done: AtomicU32::new(0),
+            light: Mutex::new(match r.light {
+                LightInfo::Known(l) => Some(l),
+                _ => None,
+            }),
             cancelled: AtomicBool::new(false),
             state: Mutex::new(JobState::Running),
             worker: Worker::default(),
@@ -235,12 +268,13 @@ impl ExportJob {
                     let px = pixels(&engine, &out, bits)?;
                     Ok((out.size(), Ready::Pixels(px)))
                 };
-                let mut frame = |f: u32| {
+                // `plain` frames are pixels, to be looked at.
+                let mut frame = |f: u32, plain: bool| {
                     let Some(size) = canvas else {
-                        return render(r.clip, f, false);
+                        return render(r.clip, f, plain);
                     };
                     let now = timeline.at(f);
-                    let mixed = now.under.is_some();
+                    let mixed = plain || now.under.is_some();
                     let mut show = |source: Option<(ClipId, u32)>| match source {
                         Some((clip, at)) => Ok::<_, Error>(render(clip, at, mixed)?.1),
                         None => Ok(Ready::Pixels(black(size, bits))),
@@ -252,7 +286,9 @@ impl ExportJob {
                     {
                         dissolve(over, under, part);
                     }
-                    if let (Some(l), Ready::Pixels(PixelBuffer::U16(pixels))) = (&coded, &picture)
+                    if !plain
+                        && let (Some(l), Ready::Pixels(PixelBuffer::U16(pixels))) =
+                            (&coded, &picture)
                         && let Some(code) = encoder.encode_pixels(size, pixels, l, colors)?
                     {
                         picture = Ready::Coded(code);
@@ -260,7 +296,20 @@ impl ExportJob {
                     Ok((size, picture))
                 };
                 let info = MediaInfo { fps, ..info };
-                let result = handle.run(&r, &info, sound.as_ref(), space, first..=last, &mut frame);
+                let range = first..=last;
+                let measured = match measure {
+                    true => handle.measure(range.clone(), &mut |f| frame(f, true)),
+                    false => Ok(()),
+                };
+                let result = measured.and_then(|()| {
+                    let light = *handle.light.lock().unwrap_or_else(|e| e.into_inner());
+                    let looks = Looks {
+                        space,
+                        mastering: Mastering::of(&output, light),
+                    };
+                    let mut frame = |f| frame(f, false);
+                    handle.run(&r, &info, sound.as_ref(), looks, range, &mut frame)
+                });
                 let state = match result {
                     _ if handle.cancelled.load(Ordering::Relaxed) => JobState::Cancelled,
                     Ok(()) => JobState::Done,
@@ -275,13 +324,33 @@ impl ExportJob {
         Ok(job)
     }
 
+    /// Render every frame to find the light in them.
+    fn measure(
+        &self,
+        range: std::ops::RangeInclusive<u32>,
+        frame: &mut dyn FnMut(u32) -> Result<([u32; 2], Ready)>,
+    ) -> Result<()> {
+        let mut meter = LightMeter::default();
+        for f in range {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if let (_, Ready::Pixels(PixelBuffer::U16(pixels))) = frame(f)? {
+                meter.add(&pixels);
+            }
+            self.done.fetch_add(1, Ordering::Relaxed);
+        }
+        *self.light.lock().unwrap_or_else(|e| e.into_inner()) = Some(meter.level());
+        Ok(())
+    }
+
     /// Render on this thread while another one encodes.
     fn run(
         &self,
         r: &ExportRequest,
         info: &MediaInfo,
         sound: Option<&Sound>,
-        space: ColorSpace,
+        looks: Looks,
         range: std::ops::RangeInclusive<u32>,
         frame: &mut dyn FnMut(u32) -> Result<([u32; 2], Ready)>,
     ) -> Result<()> {
@@ -299,7 +368,7 @@ impl ExportJob {
                                 width,
                                 height,
                                 &px,
-                                space,
+                                looks.space,
                             )?;
                         }
                         (ExportFormat::Video(format), px) => {
@@ -315,8 +384,9 @@ impl ExportJob {
                                     width,
                                     height,
                                     fps: info.fps,
-                                    space,
+                                    space: looks.space,
                                     audio,
+                                    mastering: looks.mastering,
                                     coded: matches!(px, Ready::Coded(_)),
                                 };
                                 video = Some(VideoWriter::create(&r.path, &o)?);
@@ -395,9 +465,17 @@ impl ExportJob {
             path: self.path.clone(),
             done: self.done.load(Ordering::Relaxed),
             total: self.total,
+            light: *self.light.lock().unwrap_or_else(|e| e.into_inner()),
             state: self.state.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
+}
+
+/// How a file describes its pictures.
+#[derive(Clone, Copy)]
+struct Looks {
+    space: ColorSpace,
+    mastering: Option<Mastering>,
 }
 
 /// The sound of a joined export.
