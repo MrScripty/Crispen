@@ -2643,4 +2643,15 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut c.motion_blur.shutter,
         &number(0.0, 2.0, 0.0),
     );
+    right.take_top(8.0);
+    if heading(ui, right.take_top(22.0), "Flicker", "flicker") {
+        c.repair.flicker = 0.0;
+    }
+    ui.slider(
+        right.take_top(28.0),
+        "Remove",
+        "repair.flicker",
+        &mut c.repair.flicker,
+        &number(0.0, 1.0, 0.0),
+    );
 }

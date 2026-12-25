@@ -1038,6 +1038,9 @@ params! {
     Repair {
         /// 0..1. Higher finds fainter dirt, and at some point fine detail.
         dirt: f32 = 0.0,
+        /// 0..1. Evens out light that changes from frame to frame, in the whole
+        /// picture or in parts of it. Slow changes stay.
+        flicker: f32 = 0.0,
     }
 }
 

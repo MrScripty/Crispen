@@ -78,7 +78,7 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  dirt and flicker removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze; lens blur with round or cornered discs, also by depth
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
@@ -213,6 +213,10 @@ Linux; `CRISPEN_BRAW` names another one.
   or HDR10+.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
+- Flicker removal works on areas of about a fifth of the picture's height and
+  reads ten more frames, so a UHD export ran at about 16 frames a second with it. In a test with
+  added flicker on three shots, 76 to 87% of it went. It does not remove narrow
+  dark bars that roll through the picture.
 - There is no HDR viewer on macOS or X11.
 - The HDR viewer has not been checked on a real HDR display yet.
 - Motion blur cannot tell which of two things is nearer, so a still person in

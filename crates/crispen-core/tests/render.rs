@@ -574,6 +574,78 @@ fn moving(frame: i32, pan: f32, noise: f32) -> Image {
 }
 
 #[test]
+fn flicker_goes_and_steady_changes_stay() {
+    let mut g = NodeGraph::default();
+    g.corrector_mut(1).unwrap().repair.flicker = 1.0;
+    let t = ColorSpace::DAVINCI.transfer;
+    // The light of a frame: flicker, stronger on the left, times a slow fade.
+    let picture = |frame: u32, flicker: f32, fade: f32| {
+        let mut i = moving(frame as i32, 2.0, 0.0);
+        let k = [
+            0.9, -0.6, 0.2, -1.0, 0.8, 1.0, -0.7, 0.5, -0.9, 0.3, -0.2, 0.7, -0.8,
+        ];
+        for (n, p) in i.pixels.iter_mut().enumerate() {
+            let side = 1.0 - 0.5 * (n % 240) as f32 / 240.0;
+            let light = (k[frame as usize] * flicker * side + fade * frame as f32).exp2();
+            for v in &mut p[..3] {
+                *v = t.encode(t.decode(*v) * light);
+            }
+        }
+        i
+    };
+    let mean = |i: &Image, half: u32| {
+        let xs = half * 120..half * 120 + 120;
+        let all = xs.flat_map(|x| (0..136).map(move |y| (x, y)));
+        all.map(|(x, y)| i.at(x, y)[1]).sum::<f32>() / (120.0 * 136.0)
+    };
+    let render = |frame, flicker, fade| {
+        let rq = RenderRequest {
+            graphs: &[&g],
+            luts: &LutLibrary::default(),
+            source_size: [240, 136],
+            output_size: [240, 136],
+            source_space: ColorSpace::DAVINCI,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &NoMasks,
+            frame,
+            frames: 13,
+            view: View::Final,
+            keep_timeline: true,
+        };
+        let p = plan(&rq).unwrap();
+        let frames: Vec<Image> = (p.sources.iter())
+            .map(|s| picture(s.frame, flicker, fade))
+            .collect();
+        cpu::render_with(&p, &frames.iter().collect::<Vec<_>>(), &mut NoEffects).unwrap()
+    };
+    for half in 0..2 {
+        // How much neighbouring frames differ beyond what the scene does.
+        let jumps = |get: &dyn Fn(u32) -> Image| {
+            let off = |f| mean(&get(f), half) - mean(&picture(f, 0.0, 0.0), half);
+            (4..8).map(|f| (off(f + 1) - off(f)).abs()).sum::<f32>()
+        };
+        let (before, after) = (
+            jumps(&|f| picture(f, 0.2, 0.0)),
+            jumps(&|f| render(f, 0.2, 0.0)),
+        );
+        assert!(after < 0.3 * before, "{half}: {after} of {before}");
+    }
+    let (kept, fade) = (render(6, 0.0, 0.1), picture(6, 0.0, 0.1));
+    assert!(
+        max_error(&kept, &fade) < 0.01,
+        "{}",
+        max_error(&kept, &fade)
+    );
+}
+
+#[test]
 fn temporal_noise_reduction_cleans_moving_pictures_without_ghosts() {
     let mut g = NodeGraph::default();
     let nr = &mut g.corrector_mut(1).unwrap().noise_reduction;

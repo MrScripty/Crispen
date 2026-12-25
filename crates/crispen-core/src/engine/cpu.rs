@@ -298,6 +298,41 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(rgb(a), if p.u[2] != 0 { a[3] * k } else { k })
             }
             Op::Motion => motion(src, p, x, y),
+            Op::FlickerLevel => flicker_level(q, src[0], p, x, y),
+            Op::FlickerShift => {
+                let (a, b) = (at(0), at(1));
+                let shift: Rgb = std::array::from_fn(|c| b[c] - a[c]);
+                let mut w = a[3].min(b[3]);
+                if p.u[0] != 0 {
+                    let guess = at(2);
+                    let off: Rgb =
+                        std::array::from_fn(|c| shift[c] - guess[c] / guess[3].max(1e-6));
+                    w *= (-dot(off, off) * 12.0).exp();
+                }
+                with_alpha(shift.map(|v| v * w), w)
+            }
+            Op::FlickerSum => {
+                let sum = if p.u[0] != 0 { [0.0; 4] } else { at(0) };
+                let (guess, shift) = (at(1), at(2));
+                let v = rgb(shift).map(|v| v / shift[3].max(1e-6));
+                // Not after a cut, where little agrees, nor in a fast fade.
+                let agree = ramp(0.1, 0.4, shift[3] / guess[3].max(1e-6));
+                let most = v[0].abs().max(v[1].abs()).max(v[2].abs());
+                let k = agree * (1.0 - ramp(0.8, 1.6, most));
+                [
+                    sum[0] + v[0] * k,
+                    sum[1] + v[1] * k,
+                    sum[2] + v[2] * k,
+                    sum[3] + k,
+                ]
+            }
+            Op::FlickerFix => {
+                let (b, sum) = (p.u[0] as usize, soft(1));
+                let lin = point::node_decode(q, b, rgb(at(0)));
+                // The frame itself counts too, and differs by nothing.
+                let o = std::array::from_fn(|c| lin[c] * (sum[c] / (1.0 + sum[3]) * p.f[0]).exp2());
+                with_alpha(point::node_encode(q, b, o), 1.0)
+            }
             Op::Temporal => temporal(src, p, x, y),
             Op::Warp => {
                 let k = p.u[0];
@@ -761,6 +796,21 @@ fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
         }
     }
     [sum[0] / total[0], sum[1] / total[1], sum[2] / total[2], 1.0]
+}
+
+fn flicker_level(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let factor = p.u[1];
+    let mut sum = [0.0f32; 3];
+    for j in 0..factor {
+        for i in 0..factor {
+            let v = src.clamped((x * factor + i) as i32, (y * factor + j) as i32);
+            let lin = point::node_decode(q, p.u[0] as usize, rgb(v));
+            sum = std::array::from_fn(|c| sum[c] + lin[c].max(0.0));
+        }
+    }
+    let lin = sum.map(|v| v / (factor * factor) as f32);
+    let y = dot(LUMA, lin);
+    with_alpha(lin.map(|v| (v + 1e-3).log2()), y / (y + 0.01))
 }
 
 /// The color of the haziest places, which count more the hazier they are, so that

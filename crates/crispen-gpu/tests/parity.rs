@@ -956,7 +956,8 @@ fn several_frames_and_effects_match_the_cpu() {
     let mut g = NodeGraph::default();
     let nr = &mut g.corrector_mut(1).unwrap().noise_reduction;
     (nr.temporal_frames, nr.luma) = (2, 0.1);
-    g.corrector_mut(1).unwrap().repair.dirt = 0.7;
+    let repair = &mut g.corrector_mut(1).unwrap().repair;
+    (repair.dirt, repair.flicker) = (0.7, 0.8);
     g.corrector_mut(1).unwrap().motion_blur.shutter = 1.0;
     g.insert_effect(1, Effect::default()).unwrap();
     let picture = |f: u32| {
@@ -992,7 +993,7 @@ fn several_frames_and_effects_match_the_cpu() {
         keep_timeline: false,
     };
     let p = plan(&rq).unwrap();
-    assert_eq!(p.sources.len(), 4, "frame 6 does not exist");
+    assert_eq!(p.sources.len(), 6, "frame 6 does not exist");
     let images: Vec<Image> = p.sources.iter().map(|s| picture(s.frame)).collect();
     let want = cpu::render_with(&p, &images.iter().collect::<Vec<_>>(), &mut Swap).unwrap();
     let sources: Vec<_> = images
