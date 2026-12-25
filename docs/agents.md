@@ -48,6 +48,9 @@ crispen-rpc call get_exports
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. `retouch_face` adds a node for each of the three with a light retouch;
   change its strength with `skin.amount` in the first. Keep it subtle.
+- `dehaze.amount` clears haze, or adds to it below 0. `lens_blur` blurs like a lens; after
+  `find_depth`, set `by_depth` and `focus` (0 far, 1 near) to blur only what is
+  nearer or farther.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
   `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.
   `get_scene` lists its objects, `pick_object` tells what is at a place, and

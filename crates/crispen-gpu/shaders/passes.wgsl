@@ -330,6 +330,176 @@ fn retouch(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(mix(g.rgb, smoothed, A.f0.x), g.a));
 }
 
+// ── Haze ────────────────────────────────────────────────────────────────────
+
+fn darkest(v: vec3<f32>) -> f32 { return min(min(v.r, v.g), v.b); }
+
+@compute @workgroup_size(8, 8)
+fn haze_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let size = vec2<i32>(textureDimensions(t0));
+    var most = 1e-4;
+    for (var y = 0; y < size.y; y++) {
+        for (var x = 0; x < size.x; x++) {
+            most = max(most, darkest(textureLoad(t0, vec2<i32>(x, y), 0).rgb));
+        }
+    }
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var y = 0; y < size.y; y++) {
+        for (var x = 0; x < size.x; x++) {
+            let v = textureLoad(t0, vec2<i32>(x, y), 0).rgb;
+            let w = ramp(0.7 * most, most, darkest(v));
+            sum += v * w;
+            total += w;
+        }
+    }
+    let light = max(sum / total, vec3<f32>(1e-4));
+    // Haze has little color of its own. A strong one is more likely that of a wall.
+    let peak = max(max(light.r, light.g), light.b);
+    put(id, vec4<f32>(mix(light, vec3<f32>(peak), 0.6), 1.0));
+}
+
+fn against_haze(lin: vec3<f32>, haze: vec3<f32>) -> f32 {
+    return clamp(darkest(lin / haze), 0.0, 1.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn haze_dark(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let haze = textureLoad(t1, vec2<i32>(0), 0).rgb;
+    put(id, vec4<f32>(against_haze(textureLoad(t0, vec2<i32>(id.xy), 0).rgb, haze)));
+}
+
+@compute @workgroup_size(8, 8)
+fn haze_pack(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let d = textureLoad(t0, vec2<i32>(id.xy), 0).x;
+    let low = textureLoad(t1, vec2<i32>(id.xy), 0).x;
+    put(id, vec4<f32>(d, low, d * d, d * low));
+}
+
+@compute @workgroup_size(8, 8)
+fn haze_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let m = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let a = (m.w - m.x * m.y) / (max(m.z - m.x * m.x, 0.0) + A.f0.x);
+    put(id, vec4<f32>(a, m.y - a * m.x, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn dehaze(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let fit = soft(t1, id);
+    let haze = textureLoad(t2, vec2<i32>(0), 0).rgb;
+    let veil = clamp(fit.x * against_haze(lin, haze) + fit.y, 0.0, 1.0);
+    var clear = 1.0 - 2.0 * A.f0.x * veil;
+    if A.f0.x > 0.0 { clear = max(1.0 - 0.95 * A.f0.x * veil, 0.1); }
+    // Values below 0 are colors outside the gamut, and stay.
+    let freed = max((lin - haze) / clear + haze, min(lin, vec3<f32>(0.0)));
+    // Haze washes colors out, so a strong one is not hazy: only its brightness
+    // changes.
+    let peak = max(max(max(lin.r, lin.g), lin.b), 1e-6);
+    let strong = ramp(0.2, 0.8, 1.0 - darkest(lin) / peak);
+    let light = max(dot(LUMA, freed), 0.0) / max(dot(LUMA, lin), 1e-6);
+    let o = mix(freed, lin * light, strong);
+    put(id, vec4<f32>(encode(t, o), 1.0));
+}
+
+// ── Lens blur ───────────────────────────────────────────────────────────────
+
+// Size of the disc at a depth, below 0 behind the focus.
+fn disc(depth: f32) -> f32 {
+    let d = depth - A.f0.y;
+    let away = min(max(abs(d) - A.f0.z, 0.0) / 0.5, 1.0);
+    return A.f0.x * away * select(-1.0, 1.0, d >= 0.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn lens_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let factor = i32(A.u0.y);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var j = 0; j < factor; j++) {
+        for (var i = 0; i < factor; i++) {
+            let p = vec2<i32>(id.xy) * factor + vec2<i32>(i, j);
+            let lin = decode(t, load(t0, p).rgb);
+            let peak = max(max(lin.r, lin.g), lin.b);
+            let k = 1.0 + 8.0 * A.f0.w * ramp(0.5, 1.0, peak);
+            var size = -A.f0.x;
+            if A.u0.z != 0u { size = disc(load(t1, p).x); }
+            // What is sharp stays out of the blur around it.
+            let w = abs(size) + 0.01;
+            sum += vec4<f32>(lin * k, size) * w;
+            total += w;
+        }
+    }
+    put(id, sum / total);
+}
+
+// Distance from the center of a disc, or of a polygon as its corners count it.
+fn corners(p: vec2<i32>, blades: u32) -> f32 {
+    let r = length(vec2<f32>(p));
+    if blades < 3u { return r; }
+    let half = 0.5 * TAU / f32(blades);
+    var angle = 0.0;
+    if any(p != vec2<i32>(0)) { angle = atan2(f32(p.y), f32(p.x)); }
+    let turn = (angle + 0.5 * TAU) / (2.0 * half);
+    return r * cos((fract(turn) - 0.5) * 2.0 * half) / cos(half);
+}
+
+@compute @workgroup_size(8, 8)
+fn lens_blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let front = A.u0.x != 0u;
+    let reach = i32(A.u0.y);
+    let center = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let side = select(-1.0, 1.0, front);
+    let limit = select(1e9, -center.a, !front && center.a < -1.0);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var j = -reach; j <= reach; j++) {
+        for (var i = -reach; i <= reach; i++) {
+            let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j));
+            // What is behind does not spread over what is less blurred before it.
+            let own = min(v.a * side, limit);
+            let cover = clamp(own - corners(vec2<i32>(i, j), A.u0.z) + 0.5, 0.0, 1.0);
+            let size = max(own, 0.5);
+            let w = cover * ramp(0.25, 1.25, size) / (A.f0.x * size * size);
+            sum += v.rgb * w;
+            total += w;
+        }
+    }
+    if front {
+        // Slightly more than 1 where all is in front, to be sure to cover it.
+        let cover = min(total * 1.05, 1.0);
+        put(id, vec4<f32>(sum / max(total, 1e-6) * cover, cover));
+    } else if total < 1e-6 {
+        put(id, center);
+    } else {
+        put(id, vec4<f32>(sum / total, 1.0));
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn lens_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    var size = -A.f0.x;
+    var front = vec4<f32>(0.0);
+    if A.u0.z != 0u {
+        size = disc(textureLoad(t2, vec2<i32>(id.xy), 0).x);
+        front = soft(t3, id);
+    }
+    let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let o = mix(lin, soft(t1, id).rgb, ramp(0.25, 1.25, -size));
+    put(id, vec4<f32>(encode(t, o * (1.0 - front.a) + front.rgb), 1.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn detail(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

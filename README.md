@@ -78,7 +78,8 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain
+  dirt removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  dehaze; lens blur with round or cornered discs, also by depth
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
@@ -198,6 +199,9 @@ Linux; `CRISPEN_BRAW` names another one.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
+- Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze
+  too. Limit the node or lower the amount there. Neither it nor lens blur has been compared with
+  Resolve's.
 - Speeds in an edit are constant and repeat or skip
   whole frames; wipes and other transitions become dissolves; compound clips and
   titles are left out. A joined export takes the first sound track of clips at
@@ -362,6 +366,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
+| Dehaze | 1.5 ms | 4.6 ms | 18 ms |
+| Lens blur, radius 2% of the height | 2.6 ms | 4.8 ms | 16 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
 Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own

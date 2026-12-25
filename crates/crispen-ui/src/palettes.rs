@@ -3,11 +3,11 @@
 
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
-    BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Despill,
+    BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
     ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
-    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction,
-    Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing, SoftClip, WarpPin, Wheel, Window,
-    WindowMode, WindowShape,
+    LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing,
+    NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing, SoftClip,
+    WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -1211,6 +1211,17 @@ impl App {
             &mut c.mist.radius,
             &number(0.0, 0.2, 0.02).decimals(3),
         );
+        left.take_top(6.0);
+        if heading(ui, left.take_top(22.0), "Dehaze", "dehaze") {
+            c.dehaze = Dehaze::default();
+        }
+        ui.slider(
+            left.take_top(26.0),
+            "Amount",
+            "dehaze.amount",
+            &mut c.dehaze.amount,
+            &number(-1.0, 1.0, 0.0),
+        );
         if heading(ui, right.take_top(22.0), "Film grain", "grain") {
             c.grain = Grain::default();
         }
@@ -1266,6 +1277,54 @@ impl App {
                 &number(0.0, 1.0, 1.0),
             );
         }
+        right.take_top(6.0);
+        if heading(ui, right.take_top(22.0), "Lens blur", "lens blur") {
+            c.lens_blur = LensBlur::default();
+        }
+        let l = &mut c.lens_blur;
+        ui.slider(
+            right.take_top(26.0),
+            "Radius",
+            "lens_blur.radius",
+            &mut l.radius,
+            &number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
+        );
+        let row = right.take_top(26.0);
+        ui.field(
+            row.column(0, 2, 8.0),
+            "Lights",
+            "lens_blur.highlights",
+            &mut l.highlights,
+            &number(0.0, 1.0, 0.0),
+        );
+        let mut blades = l.blades as f32;
+        if ui.field(
+            row.column(1, 2, 8.0),
+            "Blades",
+            "lens_blur.blades",
+            &mut blades,
+            &number(0.0, 9.0, 0.0).decimals(0).speed(0.05),
+        ) {
+            l.blades = blades.round() as u32;
+        }
+        let row = right.take_top(26.0);
+        if ui.toggle(row.column(0, 3, 6.0), "By depth", l.by_depth) {
+            l.by_depth ^= true;
+        }
+        ui.field(
+            row.column(1, 3, 6.0),
+            "Focus",
+            "lens_blur.focus",
+            &mut l.focus,
+            &number(0.0, 1.0, 0.8),
+        );
+        ui.field(
+            row.column(2, 3, 6.0),
+            "Sharp",
+            "lens_blur.sharp",
+            &mut l.sharp,
+            &number(0.0, 1.0, 0.05),
+        );
     }
 
     #[cfg(not(feature = "objects"))]

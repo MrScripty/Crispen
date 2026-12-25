@@ -83,6 +83,11 @@ makes undo work.
 Parts of a face are masks too, drawn as ovals around the eyes, nose and mouth that
 a small network finds on each frame.
 
+Lens blur gathers discs in linear light from a picture shrunk so far that no disc is
+wider than 24 pixels. What is in front of the focus and the rest are gathered
+separately, so a sharp thing does not smear into the blur behind it and a blurred
+thing in front spreads over what is sharp.
+
 Depth is a grid of 512 cells square, found the same way, and its edges are fitted to
 the picture too. It belongs to the media file, since it says nothing about a
 grade. Relighting takes the lean of each surface from it. Where depth jumps, one

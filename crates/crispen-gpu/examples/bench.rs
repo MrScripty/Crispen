@@ -95,6 +95,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.primaries.tone_reach = 0.0;
         }),
         ("skin smoothing", |c| c.skin.amount = 0.6),
+        ("dehaze", |c| c.dehaze.amount = 0.6),
+        ("lens blur", |c| c.lens_blur.radius = 0.02),
         ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
         ("motion blur", |c| c.motion_blur.shutter = 0.5),
