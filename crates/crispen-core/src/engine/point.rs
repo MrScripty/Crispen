@@ -148,85 +148,132 @@ fn zone(past: f32, width: f32) -> f32 {
     (bend(past, ZONE_BEND) - bend(past - width, ZONE_BEND)) / width
 }
 
-/// Exponent that makes cone responses perceptually even.
-const CONE_POWER: f32 = 0.13285;
-/// Distance from grey, as a share of its lightness, at which a boost has mostly
-/// faded. Red against green counts six times: those cones respond almost alike.
-const BOOST_FADE: f32 = 0.12;
+/// The JzAzBz color space (Safdar et al. 2017), in which DaVinci Resolve's HDR
+/// wheels work: cone responses from CIE XYZ, a curve close to PQ, and one
+/// lightness and two color axes from that.
+mod jzazbz {
+    use super::{Rgb, apply};
 
-/// Move a color away from or toward the grey of the same lightness.
-#[inline]
-fn saturate_cones(q: Params, b: usize, v: Rgb, sat: f32) -> Rgb {
-    let odd = |v: f32, p: f32| v.abs().powf(p).copysign(v);
-    let u = apply(q.m3(b + node::HDR_CONES), v).map(|c| odd(c, CONE_POWER));
-    let grey = 0.5 * (u[0] + u[1]);
-    let mut k = sat;
-    if sat > 1.0 {
-        // Strong colors are boosted less, so few leave the gamut.
-        let far = (6.0 * (u[0] - grey)).hypot(u[2] - grey) / (grey.max(1e-6) * BOOST_FADE);
-        k = 1.0 + (sat.min(3.0) - 1.0) * (-far * far).exp();
+    const CONES: [f32; 9] = [
+        0.674_207_84,
+        0.382_799_34,
+        -0.047_570_46,
+        0.149_284_16,
+        0.739_628_34,
+        0.083_327_3,
+        0.070_941_08,
+        0.174_768,
+        0.670_97,
+    ];
+    const FROM_CONES: [f32; 9] = [
+        1.661_373,
+        -0.914_523_1,
+        0.231_362_08,
+        -0.325_075_87,
+        1.571_847,
+        -0.218_253_83,
+        -0.090_982_81,
+        -0.312_728_3,
+        1.522_766_6,
+    ];
+    const AXES: [f32; 9] = [
+        0.5, 0.5, 0.0, 3.524, -4.066_708, 0.542_708, 0.199_076, 1.096_799, -1.295_875,
+    ];
+    const FROM_AXES: [f32; 9] = [
+        1.0,
+        0.138_605_04,
+        0.058_047_316,
+        1.0,
+        -0.138_605_04,
+        -0.058_047_316,
+        1.0,
+        -0.096_019_24,
+        -0.811_891_9,
+    ];
+    /// Linear 1.0 is 100 nits, and the curve counts in 10000.
+    const SCALE: f32 = 0.01;
+    /// The curve is `((C1 + C2 z) / (1 + C3 z))^M` with `z = x^N`. Written with
+    /// its distance from one, `GAP (1 - z) / (1 + C3 z)`, it keeps its precision
+    /// in single floats although M is so large.
+    const N: f32 = 0.159_301_76;
+    const M: f32 = 134.034_38;
+    const C3: f32 = 18.6875;
+    const GAP: f32 = 0.164_062_5;
+    /// What the curve makes of zero.
+    const FLOOR: f32 = 3.727e-11;
+
+    fn curve(x: f32) -> f32 {
+        let z = (x * SCALE).max(0.0).powf(N);
+        let s = GAP * (1.0 - z) / (1.0 + C3 * z);
+        // ln(1 - s)
+        let w = s / (2.0 - s);
+        let q = w * w;
+        let ln = -2.0 * w * (1.0 + q * (1.0 / 3.0 + q * (0.2 + q / 7.0)));
+        (M * ln).exp()
     }
-    let out = u.map(|c| odd(grey + (c - grey) * k, 1.0 / CONE_POWER));
-    apply(q.m3(b + node::HDR_FROM_CONES), out)
+
+    fn curve_inverse(v: f32) -> f32 {
+        let t = v.max(FLOOR).ln() / M;
+        // 1 - exp(t), kept where the curve still has a value.
+        let series = 1.0 + t / 4.0 * (1.0 + t / 5.0 * (1.0 + t / 6.0));
+        let s = -t * (1.0 + t / 2.0 * (1.0 + t / 3.0 * series));
+        let s = s.max(-0.0075);
+        ((GAP - s).max(0.0) / (GAP + C3 * s)).powf(1.0 / N) / SCALE
+    }
+
+    pub fn from_xyz(xyz: Rgb) -> Rgb {
+        apply(&AXES, apply(&CONES, xyz).map(curve))
+    }
+
+    pub fn to_xyz(v: Rgb) -> Rgb {
+        apply(&FROM_CONES, apply(&FROM_AXES, v).map(curve_inverse))
+    }
 }
 
-/// How a balance changes grey: in these cone responses to this power, a unit
-/// toward red and one toward yellow add so much. Like the constants below, fitted
-/// to renders of DaVinci Resolve.
-const GREY_TO_XYZ: [Rgb; 3] = [
-    [2.356774, -1.639267, 0.232950],
-    [0.331127, 0.673310, -0.004436],
-    [-0.038776, -0.419494, 1.547328],
-];
-const GREY_POWER: f32 = 0.168542;
-const TOWARD_RED: Rgb = [0.237175, -0.024409, -0.072557];
-const TOWARD_YELLOW: Rgb = [0.073969, -0.036362, -1.233397];
+/// How a saturation above one fades out toward pure colors, fitted to renders of
+/// DaVinci Resolve: strength, two exponents, and a slowdown of strong boosts.
+const BOOST: [f32; 4] = [2.38, 4.545, 1.775, 2.461];
 
-/// Colors move by what changes grey, in proportion to their lightness, in these
-/// cone responses (from XYZ) to this power.
-pub const BALANCE_CONES: crate::math::Mat3 = [
-    [0.482811, 0.614911, -0.067766],
-    [0.005786, 0.990090, 0.004050],
-    [-0.018035, 0.252099, 0.702481],
-];
-const BALANCE_POWER: f32 = 0.26966;
-/// How much each cone counts in that lightness.
-const BALANCE_LIGHT: Rgb = [0.431922, 0.310319, 0.257759];
+/// Move a color away from or toward the grey of the same lightness.
+fn saturate_even(q: Params, b: usize, v: Rgb, sat: f32) -> Rgb {
+    let to_xyz = q.m3(b + node::HDR_TO_XYZ);
+    if dot(q.v3(b + node::HDR_TO_XYZ + 3), v) <= 0.0 {
+        return v;
+    }
+    let mut k = sat;
+    if sat > 1.0 {
+        let high = v[0].max(v[1]).max(v[2]).max(1e-9);
+        let purity = 1.0 - v[0].min(v[1]).min(v[2]).max(0.0) / high;
+        let more = sat.min(3.0) - 1.0;
+        let fade = (1.0 - purity.powf(BOOST[1])).max(0.0).powf(BOOST[2]);
+        k = 1.0 + BOOST[0] * more * fade / (1.0 + BOOST[3] * more * purity);
+    }
+    let [light, a, b_] = jzazbz::from_xyz(apply(to_xyz, v).map(|c| c.max(0.0)));
+    let out = jzazbz::to_xyz([light, a * k, b_ * k]);
+    apply(q.m3(b + node::HDR_FROM_XYZ), out.map(|c| c.max(0.0)))
+}
 
-/// Shift a color without changing its luminance.
-fn balance(q: Params, b: usize, v: Rgb, [x, y]: [f32; 2]) -> Rgb {
-    let odd = |v: f32, p: f32| v.abs().powf(p).copysign(v);
-    let grey: Rgb = std::array::from_fn(|c| {
-        let shifted = 1.0 + x * TOWARD_RED[c] + y * TOWARD_YELLOW[c];
-        odd(shifted, 1.0 / GREY_POWER)
-    });
-    let grey = GREY_TO_XYZ.map(|row| dot(row, grey).max(0.0));
-    let grey = grey.map(|c| c / grey[1].max(1e-6));
+/// Linear luminance below which a balance fades out.
+const BALANCE_BLACK: f32 = 0.002;
 
-    let cones = apply(q.m3(b + node::HDR_CAT), v);
-    let u = cones.map(|c| odd(c, BALANCE_POWER));
-    let light = dot(BALANCE_LIGHT, u);
-    let moved = std::array::from_fn(|c| {
-        let to = dot(BALANCE_CONES[c].map(|k| k as f32), grey);
-        odd(
-            u[c] + light * (odd(to, BALANCE_POWER) - 1.0),
-            1.0 / BALANCE_POWER,
-        )
-    });
-    // Stops where the XYZ values reach zero, unless they were below it before.
-    let to_xyz = q.m3(b + node::HDR_CAT_XYZ);
-    let (before, after) = (apply(to_xyz, cones), apply(to_xyz, moved));
-    let kept = std::array::from_fn(|c| after[c].max(before[c].min(0.0)));
-    let out = apply(q.m3(b + node::HDR_FROM_XYZ), kept);
-    let luma = q.v3(b + node::HDR_LUMA);
-    // Limited for colors whose luminance almost vanishes.
-    let keep = dot(luma, v).max(0.0) / dot(luma, out).max(1e-9);
-    out.map(|c| c * keep.clamp(0.25, 4.0))
+/// Shift a color without changing its luminance. `share`: how much of it to do.
+fn balance(q: Params, b: usize, v: Rgb, [x, y]: [f32; 2], share: f32) -> Rgb {
+    let luma = dot(q.v3(b + node::HDR_TO_XYZ + 3), v);
+    if share <= 0.0 || luma <= 0.0 {
+        return v;
+    }
+    // At the same brightness for all, so that exposure does not matter.
+    let even = apply(q.m3(b + node::HDR_TO_XYZ), v).map(|c| (c / luma).clamp(0.0, 1e4));
+    let [light, a, b_] = jzazbz::from_xyz(even);
+    let out = jzazbz::to_xyz([light, a + x, b_ + y]);
+    let out = [out[0].max(0.0), 1.0, out[2].max(0.0)].map(|c| c * luma);
+    mix3(v, apply(q.m3(b + node::HDR_FROM_XYZ), out), share)
 }
 
 fn hdr_wheels(q: Params, b: usize, lin: Rgb) -> Rgb {
-    let weights = q.v3(b + node::HDR_LUMA);
-    let stops = (dot(weights, lin).max(1e-6) / 0.18).log2();
+    let weights = q.v3(b + node::HDR_TO_XYZ + 3);
+    let luma = dot(weights, lin);
+    let stops = (luma.max(1e-6) / 0.18).log2();
     let more = q.f(b + node::HDR_CONTRAST) * (stops - q.f(b + node::HDR_PIVOT));
     // Exposure and balance.
     let mut sum = q.v3(b + node::HDR_GLOBAL);
@@ -248,15 +295,16 @@ fn hdr_wheels(q: Params, b: usize, lin: Rgb) -> Rgb {
         act(at, q.f(at + 6) > 0.0);
     }
     let [exposure, x, y] = sum;
-    let mut v = lin.map(|c| c * exposure.exp2());
+    let mut v = lin;
     if x != 0.0 || y != 0.0 {
-        v = balance(q, b, v, [x, y]);
+        let share = (luma / BALANCE_BLACK).clamp(0.0, 1.0);
+        v = balance(q, b, v, [x, y], share);
     }
-    let v = if sat == 1.0 {
-        v
-    } else {
-        saturate_cones(q, b, v, sat)
-    };
+    if sat != 1.0 {
+        v = saturate_even(q, b, v, sat);
+    }
+    // Last, because the saturation depends on how bright a color is.
+    let v = v.map(|c| c * exposure.exp2());
     // Fades out one stop above mid grey.
     let dark = (1.0 - dot(weights, v) / 0.36).clamp(0.0, 1.0);
     add(v, q.f(b + node::HDR_BLACK) * dark)

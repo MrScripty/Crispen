@@ -56,9 +56,8 @@ block! {
         FLAGS: 1,
         TF: 9, TL_TF: 9, TO_NODE: 9, FROM_NODE: 9,
         WHITE: 9,
-        HDR_LUMA: 3, HDR_CONES: 9, HDR_FROM_CONES: 9, HDR_CONTRAST: 1, HDR_PIVOT: 1,
-        // Cones that a balance shifts colors between, and what luminance is.
-        HDR_CAT: 9, HDR_CAT_XYZ: 9, HDR_FROM_XYZ: 9,
+        // The middle row of the first gives luminance.
+        HDR_TO_XYZ: 9, HDR_FROM_XYZ: 9, HDR_CONTRAST: 1, HDR_PIVOT: 1,
         // Exposure and balance of all tones; the zones add saturation and a ramp.
         HDR_BLACK: 1, HDR_GLOBAL: 3, HDR_SAT: 1, HDR_ZONES: 36, HDR_MORE: 1, HDR_COUNT: 1,
         OFFSET: 3, LIFT: 3, GAIN: 3, INV_GAMMA: 3,

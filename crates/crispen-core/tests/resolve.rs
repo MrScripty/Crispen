@@ -1,8 +1,8 @@
 //! Crispen's controls against what DaVinci Resolve made of the same colors,
 //! and its ACES 2.0 rendering against OpenColorIO's.
 //!
-//! `data/resolve.json` holds the colors that went in and came out, and how
-//! close each control has to be.
+//! `data/resolve.json` and `data/hdr_wheels.json` hold the colors that went in
+//! and came out, and how close each control has to be.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan};
@@ -38,6 +38,26 @@ struct Case {
     node: Corrector,
     out: Vec<[f32; 3]>,
     within: f32,
+}
+
+/// The HDR wheels: strong balances, camera color spaces, and what the wheels do
+/// together, down to black.
+#[derive(Deserialize)]
+struct HdrWheels {
+    sets: Vec<HdrSet>,
+}
+
+#[derive(Deserialize)]
+struct HdrSet {
+    colors: Vec<[f32; 3]>,
+    cases: Vec<HdrCase>,
+}
+
+#[derive(Deserialize)]
+struct HdrCase {
+    space: ColorSpace,
+    #[serde(flatten)]
+    case: Case,
 }
 
 #[derive(Deserialize)]
@@ -104,11 +124,26 @@ fn controls_match_resolve() {
     ];
     for (space, colors, cases) in sets {
         for case in cases {
-            let out = render(case.node.clone(), colors, space, space, None);
-            for (a, b) in out.pixels.iter().zip(&case.out) {
-                let off = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
-                assert!(off <= case.within, "{}: {a:?}, Resolve {b:?}", case.name);
-            }
+            check(case, colors, space);
+        }
+    }
+}
+
+fn check(case: &Case, colors: &[[f32; 3]], space: ColorSpace) {
+    let out = render(case.node.clone(), colors, space, space, None);
+    assert_eq!(case.out.len(), colors.len());
+    for (a, b) in out.pixels.iter().zip(&case.out) {
+        let off = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+        assert!(off <= case.within, "{}: {a:?}, Resolve {b:?}", case.name);
+    }
+}
+
+#[test]
+fn hdr_wheels_match_resolve() {
+    let r: HdrWheels = serde_json::from_str(include_str!("data/hdr_wheels.json")).unwrap();
+    for set in &r.sets {
+        for c in &set.cases {
+            check(&c.case, &set.colors, c.space);
         }
     }
 }
