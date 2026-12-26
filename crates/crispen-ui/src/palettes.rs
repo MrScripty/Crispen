@@ -733,6 +733,7 @@ impl App {
         ) {
             q.mode = modes[i].1;
         }
+        self.viewer.strokes = q.mode == QualifierMode::ThreeD;
         let shown = self.viewer.matte_shown();
         if ui.toggle(row.column(2, 5, 6.0), "Show matte", shown) {
             self.viewer.show_matte(!shown);
@@ -805,7 +806,15 @@ impl App {
                 });
             }
             QualifierMode::ThreeD => {
-                let text = format!("{} sampled colors", q.samples.len());
+                let (strokes, colors) = q
+                    .key_strokes()
+                    .fold((0, 0), |(n, c), s| (n + 1, c + s.0.len()));
+                let many = |n: usize| if n == 1 { "" } else { "s" };
+                let text = format!(
+                    "{strokes} stroke{} with {colors} color{}",
+                    many(strokes),
+                    many(colors)
+                );
                 line(ui, &mut |ui, r| {
                     let mut r = r;
                     ui.note(r.take_top(24.0), &text, Align::Left);
@@ -834,9 +843,13 @@ impl App {
                     ],
                 ];
                 for mut row in rows {
+                    let short = row.len() < 3;
                     line(ui, &mut |ui, r| {
                         let mut r = r;
                         let r = r.take_top(ROW);
+                        if short {
+                            ui.check(r.column(2, 3, 12.0), "Adaptive", &mut q.adaptive);
+                        }
                         for (i, (label, name, v, normal)) in row.iter_mut().enumerate() {
                             ui.field(
                                 r.column(i, 3, 12.0),

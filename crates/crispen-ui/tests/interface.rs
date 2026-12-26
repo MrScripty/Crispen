@@ -472,6 +472,26 @@ fn a_3d_key_takes_a_shape() {
     let mut tight = d.grade().qualifier.clone();
     tight.set_shape(KeyShape::Tight);
     assert_eq!(d.grade().qualifier, tight);
+
+    // Shift adds a stroke, Ctrl takes one away, a plain one starts over.
+    d.click(800.0, 746.0);
+    d.input.mods.shift = true;
+    d.drag(at(0.3, 0.2), at(0.6, 0.25));
+    d.input.mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    d.drag(at(0.3, 0.5), at(0.6, 0.5));
+    d.input.mods = Mods::default();
+    d.shot("12-key-strokes");
+    let q = d.grade().qualifier;
+    let kinds: Vec<_> = q.strokes.iter().map(|s| s.subtract).collect();
+    assert_eq!(
+        (q.samples.len(), kinds),
+        (tight.samples.len(), vec![false, true])
+    );
+    d.drag(at(0.3, 0.2), at(0.6, 0.25));
+    assert!(d.grade().qualifier.strokes.is_empty());
 }
 
 #[test]

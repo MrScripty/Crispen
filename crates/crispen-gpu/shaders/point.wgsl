@@ -502,12 +502,6 @@ fn band(at: u32, x: f32) -> f32 {
     return ramp(e.x, e.y, x) * (1.0 - ramp(e.z, e.w, x));
 }
 
-fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let pa = p - a;
-    let ba = b - a;
-    return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0));
-}
-
 fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
     return clamp(1.0 - (d - reach) / max(soft, 1e-4), 0.0, 1.0);
 }
@@ -529,16 +523,20 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
         let d = fract(turns - P[b + N_Q_CENTER] + 2.5) - 0.5;
         return min(lum, color * band(b + N_Q_HUE, d));
     }
-    let at = pu(b + N_Q_SAMPLES);
+    let first = pu(b + N_Q_STROKES);
     let n = pu(b + N_Q_COUNT);
-    var d = 1e9;
+    var k = 0.0;
     for (var i = 0u; i < n; i++) {
-        d = min(d, segment_distance(p.yz, p3(at + i * 3u).yz, p3(at + min(i + 1u, n - 1u) * 3u).yz));
+        let at = first + i * S_LEN;
+        // Everything inside the outline is as good as a sample.
+        let d = max(polygon_distance(pu(at + S_POINTS), pu(at + S_COUNT), p.yz), 0.0);
+        let e = p3(at + S_LUM);
+        let lum = falloff(abs(p.x - e.x), e.y, e.z);
+        let near = falloff(d, P[at + S_NEAR], P[at + S_NEAR + 1u])
+            * (lum + P[b + N_Q_ROUND] * lum * lum * (1.0 - lum));
+        k = select(max(k, near), min(k, 1.0 - near), P[at + S_SUBTRACT] != 0.0);
     }
-    let near = b + N_Q_NEAR;
-    let e = p4(near + 2u);
-    let k = falloff(abs(p.x - e.x), e.y, e.z);
-    return falloff(d, P[near], P[near + 1u]) * (k + e.w * k * k * (1.0 - k));
+    return k;
 }
 
 fn clip_matte(b: u32, k: f32) -> f32 {

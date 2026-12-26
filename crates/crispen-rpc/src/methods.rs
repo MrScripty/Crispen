@@ -11,8 +11,8 @@ use crispen::core::color::{Gamut, OutputTransform, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Corrector, INPUT, Interpolation, NodeId, NodeKind, QualifierMode, limits::tool_limits,
-    tool_docs,
+    Corrector, INPUT, Interpolation, NodeId, NodeKind, QualifierMode, StrokeUse,
+    limits::tool_limits, tool_docs,
 };
 use crispen::core::{ColorSpace, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
@@ -536,7 +536,7 @@ methods! {
         let m = s.match_chart(target(p.clip, p.scope), p.node, p.frame, p.corners)?;
         data(serde_json::to_value(m).expect("plain data"))
     };
-    /// Limit a node to the colors found at the given positions. `mode` is `hsl` (default), `rgb`, `luma` or `3d`. Check the result with `view_frame` and view `matte`.
+    /// Limit a node to the colors found at the given positions. `mode` is `hsl` (default), `rgb`, `luma` or `3d`. A `3d` key can be refined with more calls: `how` is `replace` (default), `add` or `subtract`. Check the result with `view_frame` and view `matte`.
     edit pick_qualifier(PickQualifier) = |s, p| {
         let mode = match p.mode {
             KeyMode::Hsl => QualifierMode::Hsl,
@@ -544,7 +544,12 @@ methods! {
             KeyMode::Luma => QualifierMode::Luma,
             KeyMode::ThreeD => QualifierMode::ThreeD,
         };
-        s.pick_qualifier(target(p.clip, p.scope), p.node, p.frame, &p.points, mode)?;
+        let how = match p.how {
+            StrokeHow::Replace => StrokeUse::Replace,
+            StrokeHow::Add => StrokeUse::Add,
+            StrokeHow::Subtract => StrokeUse::Subtract,
+        };
+        s.pick_qualifier(target(p.clip, p.scope), p.node, p.frame, &p.points, mode, how)?;
         node_result(s, p.clip, p.scope, p.node)
     };
     /// Make a window follow the picture content under it from one frame to another, forward or backward. Returns the last frame that could be tracked.
@@ -689,6 +694,15 @@ enum KeyMode {
     Luma,
     #[serde(rename = "3d")]
     ThreeD,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum StrokeHow {
+    #[default]
+    Replace,
+    Add,
+    Subtract,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
@@ -1004,6 +1018,8 @@ params! {
         /// Positions as `[x, y]` fractions of the picture.
         points: Vec<[f32; 2]>,
         #[serde(default)] mode: KeyMode,
+        /// Whether a `3d` key starts over (`replace`), or is extended (`add`) or reduced (`subtract`) by these colors.
+        #[serde(default)] how: StrokeHow,
     }
     TrackWindow {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,

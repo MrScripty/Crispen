@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::curve::Curve;
 use super::graph::BlendMode;
 use crate::color::ColorSpace;
-use crate::engine::point::LUMA;
+use crate::engine::point::{LUMA, segment_distance};
 use crate::math::dot;
 
 macro_rules! params {
@@ -609,7 +609,13 @@ params! {
         green: Band = Band::default(),
         blue: Band = Band::default(),
         /// 3D mode samples as `[luminance, saturation·cos(hue), saturation·sin(hue)]`.
+        /// Everything between them is selected too.
         samples: Vec<[f32; 3]> = Vec::new(),
+        /// More strokes of samples, which add to the 3D key or take away from it.
+        strokes: Vec<KeyStroke> = Vec::new(),
+        /// Fade over a longer distance the more colorful a stroke is, so that greys
+        /// stay out. A softness of 0.2 is then what DaVinci Resolve starts with.
+        adaptive: bool = false,
         /// [`KeyShape`] has useful values for the next five.
         ///
         /// How far from the samples' hue and saturation a color is still fully
@@ -641,6 +647,18 @@ impl Qualifier {
     }
 }
 
+/// Distance of a convex outline from the origin, 0 inside.
+fn distance_to_outline(hull: &[[f32; 2]]) -> f32 {
+    let mut nearest = f32::INFINITY;
+    let mut inside = hull.len() > 2;
+    for (i, a) in hull.iter().enumerate() {
+        let b = hull[(i + 1) % hull.len()];
+        nearest = nearest.min(segment_distance([0.0; 2], *a, b));
+        inside &= a[0] * b[1] - a[1] * b[0] >= 0.0;
+    }
+    if inside { 0.0 } else { nearest }
+}
+
 /// Starting points for a 3D key, after DaVinci Resolve's shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyShape {
@@ -651,9 +669,91 @@ pub enum KeyShape {
     Luma,
 }
 
+/// How a picked stroke changes a 3D key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StrokeUse {
+    /// Start over with it.
+    #[default]
+    Replace,
+    Add,
+    Subtract,
+}
+
+params! {
+    /// Colors picked together for a 3D key.
+    KeyStroke {
+        samples: Vec<[f32; 3]> = Vec::new(),
+        /// Take these colors out of the key.
+        subtract: bool = false,
+    }
+}
+
+/// Steps of DaVinci Resolve's table of blue and red differences per unit of them.
+const KEY_STEPS: f32 = 128.0 * 0.9;
+
+/// The smallest convex outline around points, counterclockwise.
+pub fn convex_hull(points: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
+    let mut p: Vec<_> = points.collect();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let right = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= 0.0
+    };
+    let half = |points: &mut dyn Iterator<Item = [f32; 2]>| {
+        let mut h: Vec<[f32; 2]> = Vec::new();
+        for q in points {
+            while h.len() > 1 && right(h[h.len() - 2], h[h.len() - 1], q) {
+                h.pop();
+            }
+            h.push(q);
+        }
+        h.pop();
+        h
+    };
+    let mut hull = half(&mut p.iter().copied());
+    hull.extend(half(&mut p.iter().rev().copied()));
+    hull
+}
+
 impl Qualifier {
+    /// The strokes of a 3D key that hold colors, and whether each is taken away.
+    pub fn key_strokes(&self) -> impl Iterator<Item = (&[[f32; 3]], bool)> {
+        let more = self.strokes.iter().map(|s| (&s.samples[..], s.subtract));
+        std::iter::once((&self.samples[..], false))
+            .chain(more)
+            .filter(|s| !s.0.is_empty())
+    }
+
+    /// Over what distance the key fades around a stroke with this outline.
+    pub(crate) fn stroke_softness(&self, hull: &[[f32; 2]]) -> f32 {
+        if !self.adaptive {
+            return self.softness;
+        }
+        // Resolve's rule, from its distance between the outline and grey.
+        let grey = distance_to_outline(hull) * KEY_STEPS;
+        let steps = (0.67 * (grey - 10.6)).max(2.5);
+        steps / KEY_STEPS * self.softness / Self::default().softness
+    }
+
+    /// Change the samples of a 3D key by a stroke.
+    pub fn add_stroke(&mut self, samples: Vec<[f32; 3]>, how: StrokeUse) {
+        if how == StrokeUse::Replace {
+            let fresh = self.samples.is_empty() && self.strokes.is_empty();
+            self.adaptive |= fresh && self.softness == Self::default().softness;
+            (self.samples, self.strokes) = (samples, Vec::new());
+        } else {
+            let subtract = how == StrokeUse::Subtract;
+            self.strokes.push(KeyStroke { samples, subtract });
+        }
+    }
+
     pub fn set_shape(&mut self, shape: KeyShape) {
         let d = Self::default();
+        self.adaptive = matches!(shape, KeyShape::Flat | KeyShape::Soft);
         let v = match shape {
             KeyShape::Flat => [
                 d.tolerance,
@@ -669,7 +769,7 @@ impl Qualifier {
                 d.luma_softness,
                 1.0,
             ],
-            KeyShape::Tight => [0.0125, 0.001, 0.0046, 0.0016, 0.0],
+            KeyShape::Tight => [0.0049, 0.0087, 0.0022, 0.0043, 0.0],
             KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043, 0.0],
         };
         [
@@ -1272,6 +1372,7 @@ pub const MAX_WINDOWS: usize = 64;
 pub const MAX_WINDOW_POINTS: usize = 512;
 pub const MAX_CURVE_POINTS: usize = 256;
 pub const MAX_SAMPLES: usize = 64;
+pub const MAX_STROKES: usize = 32;
 pub const MAX_OBJECT_POINTS: usize = 16;
 pub const MAX_EXTRA_ZONES: usize = 8;
 
@@ -1333,6 +1434,11 @@ impl Corrector {
             self.qualifier.samples.len(),
             MAX_SAMPLES,
         )?;
+        let strokes = &self.qualifier.strokes;
+        check("the 3D qualifier's stroke list", strokes.len(), MAX_STROKES)?;
+        for s in strokes {
+            check("a 3D qualifier's stroke", s.samples.len(), MAX_SAMPLES)?;
+        }
         check("the color warper", self.warper.points.len(), 64 * 33)?;
         check("the color warper's pins", self.warper.pins.len(), MAX_PINS)?;
         let cells = (AxisWarp::COLUMNS * AxisWarp::ROWS) as usize;

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
-use crispen::core::grade::{Corrector, Curve, QualifierMode, Window, WindowShape};
+use crispen::core::grade::{Corrector, Curve, QualifierMode, StrokeUse, Window, WindowShape};
 use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
 use crispen::io::MediaInfo;
@@ -74,6 +74,9 @@ struct Request {
 pub(crate) struct Viewer {
     pub bypass: bool,
     pub picker: Picker,
+    /// The qualifier's colors are picked for a 3D key, stroke by stroke.
+    pub strokes: bool,
+    stroke: StrokeUse,
     look: Look,
     /// What to show of stereoscopic shots.
     pub eyes: Eyes,
@@ -584,6 +587,9 @@ impl App {
             Picker::White => "Click something that should be neutral.",
             Picker::Level(Level::Black) => "Click the darkest thing that should be black.",
             Picker::Level(Level::White) => "Click the brightest thing that should be white.",
+            Picker::Key(_) if self.viewer.strokes => {
+                "Drag over the colors to select. Shift adds more, Ctrl takes away."
+            }
             Picker::Key(_) => "Click or drag over the colors to select.",
             Picker::HueCurve => "Click a color to add it to the curve.",
             Picker::Pin => "Click a color to pin it in the warper.",
@@ -760,8 +766,16 @@ impl App {
                 });
             }
             Picker::Key(mut points) => {
-                if res.pressed && !ui.i.mods.shift {
-                    points.clear();
+                let (shift, ctrl) = (ui.i.mods.shift, ui.i.mods.ctrl);
+                if res.pressed {
+                    self.viewer.stroke = match (self.viewer.strokes, shift, ctrl) {
+                        (true, _, true) => StrokeUse::Subtract,
+                        (true, true, _) => StrokeUse::Add,
+                        _ => StrokeUse::Replace,
+                    };
+                    if self.viewer.strokes || !shift {
+                        points.clear();
+                    }
                 }
                 let far = points
                     .last()
@@ -772,16 +786,20 @@ impl App {
                 for q in &points {
                     ui.dot(
                         [image.x + q[0] * image.w, image.y + q[1] * image.h],
-                        ACCENT,
+                        match self.viewer.stroke {
+                            StrokeUse::Subtract => RED,
+                            _ => ACCENT,
+                        },
                         false,
                     );
                 }
                 if ui.i.released[0] && !points.is_empty() {
                     let picked = points.clone();
+                    let how = self.viewer.stroke;
                     self.act(move |a, s| {
                         let mode = s.project().grade(t)?.graph.corrector(node)?.qualifier.mode;
                         a.viewer.picker = Picker::Key(picked.clone());
-                        s.pick_qualifier(t, node, frame, &picked, mode)
+                        s.pick_qualifier(t, node, frame, &picked, mode, how)
                     });
                 }
                 self.viewer.picker = Picker::Key(points);
@@ -953,9 +971,7 @@ impl App {
             Picker::Key(_) => Picker::None,
             _ => Picker::Key(Vec::new()),
         };
-        if c.qualifier.mode == QualifierMode::ThreeD {
-            self.say("Hold Shift to add to the selected colors");
-        }
+        self.viewer.strokes = c.qualifier.mode == QualifierMode::ThreeD;
     }
 }
 

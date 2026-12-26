@@ -262,8 +262,12 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL, RGB and Luma, also with edges that meet | 0.0001 | 0.0003 |
-| Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
-| Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
+| 3D qualifier, Flat, one picked color with some saturation | 0.005 to 0.02 | 0.03 to 0.06 for 99 percent of colors |
+| 3D qualifier, Flat, one picked color close to grey | 0.02 | 0.15 to 0.28 for 99 percent of colors |
+| 3D qualifier, Flat and Soft, along luminance | 0.015 | 0.04 |
+| 3D qualifier, strokes added and taken away, with Resolve's own outlines | 0.007 | 0.045 |
+| 3D qualifier, Tight and Luma, along luminance, inside their narrow selection | 0.05 | 0.09 |
+| 3D qualifier, Tight, across colors, inside its narrow selection | 0.24 | 0.62 for 99 percent of colors |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
@@ -320,6 +324,9 @@ Crispen differs from Resolve on purpose here:
 - Object masks, mattes from files and depth ranges limit the rest of a node's key by
   plain multiplication, so that their edges stay exact. How Resolve joins its Magic
   Mask has not been measured.
+- Resolve rounds the colors picked for a 3D key to a grid of 256 steps; Crispen uses
+  the colors themselves. That is most of the difference above. Resolve's narrow Tight
+  and Luma shapes lie up to half a step beside the picked color for the same reason.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
