@@ -63,10 +63,11 @@ block! {
         OFFSET: 3, LIFT: 3, GAIN: 3, INV_GAMMA: 3,
         Y_OFFSET: 1, Y_LIFT: 1, Y_GAIN: 1, Y_INV_GAMMA: 1, LUM_MIX: 1,
         CONTRAST: 1, PIVOT: 1,
-        // The S-curve: rise at the pivot, rise and start of the far line, zero, scale.
-        S_CURVE: 5,
-        LOG_SHADOW: 3, LOG_MID: 3, LOG_MID_SKEW: 3, LOG_HIGH: 3,
-        LOG_LOW_RANGE: 1, LOG_HIGH_RANGE: 1,
+        // The S-curve: its second point, the slopes at the last three, then those
+        // below 0 and above 1.
+        S_CURVE: 7,
+        // Tables of red, green and blue.
+        LOG: 3,
         SHADOWS: 1, HIGHLIGHTS: 1, HIGHLIGHT_KNEE: 1, BOOST: 1,
         SATURATION: 9,
         MIXER: 9,
@@ -82,8 +83,8 @@ block! {
         DESPILL: 3,
         Q_MODE: 1, Q_INVERT: 1, Q_HUE: 5, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
         // Q_NEAR: tolerance and softness in chroma, then the samples' middle
-        // luminance with its tolerance and softness.
-        Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 5,
+        // luminance with its tolerance, softness and roundness.
+        Q_SAMPLES: 1, Q_COUNT: 1, Q_NEAR: 6,
         // Black, white, then what cleaning takes off below and above.
         Q_TONE: 3, Q_LEVELS: 4, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,

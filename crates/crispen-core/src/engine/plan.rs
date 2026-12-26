@@ -13,6 +13,7 @@ use super::block::{
     self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, flag,
     input, light, node, output, window,
 };
+use super::tone_curves::{contrast, log_wheels};
 use crate::color::aces2;
 use crate::color::gamut::Gamut;
 use crate::color::perceptual;
@@ -550,23 +551,6 @@ fn ramp_of(z: &HdrZone, above: bool, end: &mut Option<f32>) -> [f32; 2] {
         *end = None;
     }
     [start * side, width]
-}
-
-/// Coefficients of the contrast curve that levels off toward both ends, for a
-/// contrast above 1. Its slope at the pivot is close to `1 / (2 - k)`.
-fn s_curve(k: f32) -> [f32; 5] {
-    let u = k - 1.0;
-    let t = 1.0 - u;
-    let rise = (1.0 + 0.168 * u + 0.979 * u.powf(3.52)) / t;
-    let end = t.powf(0.722) * (1.0 - 0.862 * u);
-    let sharp = (2.911 / u - 2.168 * u).max(0.3);
-    let (near, far, start) = (sharp * rise, sharp * end, sharp * (1.0 - end));
-    let soft = |d: f32| {
-        let (a, b) = (near * d, start + far * d);
-        a.min(b) - (-(a - b).abs()).exp().ln_1p()
-    };
-    let zero = soft(0.0);
-    [near, far, start, zero, 1.0 / (soft(1.0) - zero)]
 }
 
 /// Luma weights of the saturation and hue controls.
@@ -2064,12 +2048,12 @@ impl<'a> Builder<'a> {
         }
         if p.contrast != 1.0 {
             flags |= flag::CONTRAST;
-            let k = p.contrast.clamp(0.0, 1.95);
+            let k = p.contrast.clamp(0.0, 1.99);
             let slope = if k > 1.0 { 1.0 / (2.0 - k) } else { k };
             self.put(at + node::CONTRAST, &[slope, p.pivot.clamp(0.01, 0.99)]);
             if p.contrast_s_curve && k > 1.0 {
                 flags |= flag::S_CURVE;
-                self.put(at + node::S_CURVE, &s_curve(k));
+                self.put(at + node::S_CURVE, &contrast(k, p.pivot.clamp(0.01, 0.99)));
             }
         }
         if p.shadows != 0.0 || p.highlights != 0.0 {
@@ -2098,34 +2082,29 @@ impl<'a> Builder<'a> {
     }
 
     fn pack_log_wheels(&mut self, at: usize, w: &LogWheels) -> u32 {
-        let low = w.low_range.clamp(0.01, 0.98);
-        let high = w.high_range.clamp(low + 0.01, 0.99);
-        // Upward, a wheel moves the end of the range by the share of the scale
-        // that the range covers; downward, by its full value.
-        let width = high - low + super::point::LOG_REACH[0] + super::point::LOG_REACH[1];
-        for (slot, z, f) in [
-            (
-                node::LOG_SHADOW,
-                &w.shadow,
-                &(|v: f32| if v > 0.0 { v } else { v / low }) as &dyn Fn(f32) -> f32,
-            ),
-            (node::LOG_MID, &w.midtone, &|v| v * 0.42 * width),
-            (node::LOG_MID_SKEW, &w.midtone, &|v| {
-                (1.3 - 0.73 * v).clamp(0.5, 2.0)
-            }),
-            (node::LOG_HIGH, &w.highlight, &|v| {
-                if v > 0.0 { v / (1.0 - high) } else { v }
-            }),
-        ] {
-            self.put(at + slot, &[z.r, z.g, z.b].map(|v| f(v + z.master)));
-        }
-        self.put(at + node::LOG_LOW_RANGE, &[low, high]);
         let none = LogWheel::default();
         if (w.shadow, w.midtone, w.highlight) == (none, none, none) {
-            0
-        } else {
-            flag::LOG_WHEELS
+            return 0;
         }
+        let low = w.low_range.clamp(0.01, 0.98);
+        let limits = [low, w.high_range.clamp(low + 0.01, 0.99)];
+        let of = |channel: fn(&LogWheel) -> f32| {
+            [&w.shadow, &w.midtone, &w.highlight].map(|z| channel(z) + z.master)
+        };
+        let settings = [of(|z| z.r), of(|z| z.g), of(|z| z.b)];
+        for (i, wheels) in settings.iter().enumerate() {
+            // Channels that move alike share a table.
+            let same = settings[..i].iter().position(|other| other == wheels);
+            self.params[at + node::LOG + i] = match same {
+                Some(k) => self.params[at + node::LOG + k],
+                None => {
+                    let start = self.params.len() as f32;
+                    self.params.extend(log_wheels(*wheels, limits));
+                    start
+                }
+            };
+        }
+        flag::LOG_WHEELS
     }
 
     fn pack_hdr(&mut self, at: usize, h: &HdrWheels, gamut: Gamut) -> u32 {
@@ -2373,7 +2352,7 @@ impl<'a> Builder<'a> {
                 let reach = (high - low) * 0.5 + q.luma_tolerance;
                 self.put(
                     at + node::Q_NEAR + 2,
-                    &[(low + high) * 0.5, reach, q.luma_softness],
+                    &[(low + high) * 0.5, reach, q.luma_softness, q.luma_round],
                 );
             }
             let f = &q.finesse;

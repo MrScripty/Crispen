@@ -197,11 +197,20 @@ fn primaries(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
     return v.xyz + (v.w - dot(LUMA, v.xyz)) * P[b + N_LUM_MIX];
 }
 
-fn s_curve(b: u32, d: vec4<f32>) -> vec4<f32> {
+fn s_curve(b: u32, d: vec4<f32>, beyond: vec4<f32>) -> vec4<f32> {
     let k = p4(b + N_S_CURVE);
-    let near = k.x * d;
-    let far = k.z + k.y * d;
-    return (min(near, far) - log(1.0 + exp(-abs(near - far))) - k.w) * P[b + N_S_CURVE + 4u];
+    let end = P[b + N_S_CURVE + 4u];
+    let first = d < vec4<f32>(k.x);
+    let last = d >= vec4<f32>(k.x + 0.25);
+    let start = select(select(vec4<f32>(k.x), vec4<f32>(k.x + 0.25), last), vec4<f32>(0.0), first);
+    let width = select(select(vec4<f32>(0.25), vec4<f32>(0.75 - k.x), last), vec4<f32>(k.x), first);
+    let low = select(select(vec4<f32>(k.y), vec4<f32>(k.y + 0.25), last), vec4<f32>(0.0), first);
+    let rise = select(select(vec4<f32>(0.25), vec4<f32>(0.75 - k.y), last), vec4<f32>(k.y), first);
+    let from_ = width * select(select(vec4<f32>(k.z), vec4<f32>(k.w), last), vec4<f32>(P[b + N_CONTRAST]), first);
+    let to = width * select(select(vec4<f32>(k.w), vec4<f32>(end), last), vec4<f32>(k.z), first);
+    let u = (d - start) / width;
+    let inside = low + u * (from_ + u * (3.0 * rise - 2.0 * from_ - to + u * (from_ + to - 2.0 * rise)));
+    return select(min(inside, vec4<f32>(1.0)), 1.0 + beyond * (d - 1.0), d >= vec4<f32>(1.0));
 }
 
 fn contrast(b: u32, flags: u32, x: vec4<f32>) -> vec4<f32> {
@@ -209,21 +218,8 @@ fn contrast(b: u32, flags: u32, x: vec4<f32>) -> vec4<f32> {
     if (flags & F_S_CURVE) == 0u { return pivot + (x - pivot) * P[b + N_CONTRAST]; }
     let below = x < vec4<f32>(pivot);
     let size = select(vec4<f32>(1.0 - pivot), vec4<f32>(-pivot), below);
-    return pivot + size * s_curve(b, (x - pivot) / size);
-}
-
-const LOG_BEND: f32 = 0.085;
-const LOG_REACH = vec2<f32>(0.113, 0.05);
-
-fn log_wheels(b: u32, x: vec3<f32>) -> vec3<f32> {
-    let lo = P[b + N_LOG_LOW_RANGE];
-    let hi = P[b + N_LOG_HIGH_RANGE];
-    let first = lo - LOG_REACH.x;
-    let u = clamp((x - first) / (hi + LOG_REACH.y - first), vec3<f32>(0.0), vec3<f32>(1.0));
-    let hill = sin(pow(max(u, vec3<f32>(1e-30)), p3(b + N_LOG_MID_SKEW)) * TAU * 0.5);
-    return x + bend(lo - x, LOG_BEND) * p3(b + N_LOG_SHADOW)
-        + hill * hill * p3(b + N_LOG_MID)
-        + bend(x - hi, LOG_BEND) * p3(b + N_LOG_HIGH);
+    let beyond = select(vec4<f32>(P[b + N_S_CURVE + 6u]), vec4<f32>(P[b + N_S_CURVE + 5u]), below);
+    return pivot + size * s_curve(b, (x - pivot) / size, beyond);
 }
 
 fn shadows_highlights(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
@@ -470,7 +466,9 @@ fn grade(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
     if (flags & F_TONE) != 0u { o = shadows_highlights(b, o, area); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
     if (flags & (F_PRIMARY | F_CONTRAST | F_CURVES)) != 0u { o = primaries(b, flags, o); }
-    if (flags & F_LOG_WHEELS) != 0u { o = log_wheels(b, o); }
+    if (flags & F_LOG_WHEELS) != 0u {
+        o = vec3<f32>(curve(pu(b + N_LOG), o.x), curve(pu(b + N_LOG + 1u), o.y), curve(pu(b + N_LOG + 2u), o.z));
+    }
     if (flags & F_SATURATION) != 0u { o = apply(b + N_SATURATION, o); }
     if (flags & F_MIXER) != 0u {
         var m = apply(b + N_MIXER, o);
@@ -538,8 +536,9 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
         d = min(d, segment_distance(p.yz, p3(at + i * 3u).yz, p3(at + min(i + 1u, n - 1u) * 3u).yz));
     }
     let near = b + N_Q_NEAR;
-    let lum_near = p3(near + 2u);
-    return falloff(d, P[near], P[near + 1u]) * falloff(abs(p.x - lum_near.x), lum_near.y, lum_near.z);
+    let e = p4(near + 2u);
+    let k = falloff(abs(p.x - e.x), e.y, e.z);
+    return falloff(d, P[near], P[near + 1u]) * (k + e.w * k * k * (1.0 - k));
 }
 
 fn clip_matte(k: f32, lo: f32, hi: f32) -> f32 {
