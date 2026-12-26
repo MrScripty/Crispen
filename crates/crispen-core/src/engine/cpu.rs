@@ -110,16 +110,8 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 [point::tone_matte(q, b, at(0)[0], x); 4]
             }
             Op::MattePack => {
-                // The middle of the block, between its middle pixels if it has two.
-                let n = p.u[1] as i32;
-                let (mut light, mut k) = (0.0, 0.0);
-                for dy in [(n - 1) / 2, n / 2] {
-                    for dx in [(n - 1) / 2, n / 2] {
-                        let at = |i: usize| src[i].clamped(x as i32 * n + dx, y as i32 * n + dy);
-                        light += brightness(q, p.u[0], at(1)) * 0.25;
-                        k += at(0)[0] * 0.25;
-                    }
-                }
+                let light = brightness(q, p.u[0], soft(1));
+                let k = soft(0)[0];
                 [light, k, light * light, light * k]
             }
             Op::MatteSpread => {
@@ -141,15 +133,16 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 } else {
                     p.f[0]
                 };
-                let a = (product - y * k) / (spread + noise).max(1e-9);
+                // Where the matte falls as the picture gets brighter, only its average
+                // counts.
+                let a = (product - y * k).max(0.0) / (spread + noise).max(1e-9);
                 [a, k - a * y, 0.0, 1.0]
             }
             Op::MatteApply => {
-                let (k, n) = (at(0)[0], p.u[1] as f32);
-                let fit = src[1].bilinear(site.x / n, site.y / n);
+                let (k, fit) = (at(0)[0], soft(1));
                 let even = fit[0] * brightness(q, p.u[0], at(2)) + fit[1];
                 let rest = 1.0 - p.f[0];
-                let k = match p.u[2] {
+                let k = match p.u[1] {
                     0 => even,
                     1 => (k.min(even) - p.f[0]) / rest,
                     _ => k.max(even) / rest,
@@ -161,7 +154,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
             }
             Op::ToneLevel => {
-                let y = point::tone_level(q, p.u[0] as usize, rgb(at(0)));
+                let y = point::tone_level(q, p.u[0] as usize, rgb(soft(0)));
                 [y, y * y, 0.0, 1.0]
             }
             Op::ToneSolve => {
@@ -193,16 +186,23 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let fitted = ((fitted - 0.06) / 0.88).clamp(0.0, 1.0);
                 [mix(k, fitted, p.f[0]); 4]
             }
+            Op::FilterPack => with_alpha(rgb(soft(0)), soft(1)[0]),
+            Op::FilterSolve => filter_solve([at(0), at(1), at(2), at(3)], p.u[0], p.f[0]),
+            Op::FilterApply => {
+                let x = rgb(at(0));
+                let from = |i| {
+                    let fit = soft(i);
+                    dot(rgb(fit), x) + fit[3]
+                };
+                if p.u[0] != 0 {
+                    [from(1); 4]
+                } else {
+                    with_alpha([1, 2, 3].map(from), 1.0)
+                }
+            }
             Op::Lerp => {
                 let (a, b) = (soft(0), soft(1));
                 std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
-            }
-            Op::Detail => {
-                let (g, s) = (rgb(at(0)), rgb(soft(1)));
-                let y = dot(LUMA, g);
-                let mid = (4.0 * y * (1.0 - y)).clamp(0.0, 1.0);
-                let d = (y - dot(LUMA, s)) * p.f[0] * mid;
-                with_alpha(g.map(|c| c + d), 1.0)
             }
             Op::Retouch => {
                 let (g, fine, even) = (at(0), at(1), at(2));
@@ -588,6 +588,31 @@ fn guide_solve([mean, with, squares, mixed]: [[f32; 4]; 4], noise: f32) -> [f32;
     let gain = trust / explained.max(0.02).sqrt();
     let share = share.map(|s| s * gain);
     with_alpha(share, k - dot(share, m))
+}
+
+/// Least squares: the covariance of the colors, inverted, times that with the value
+/// to follow. See [`Op::FilterSolve`].
+fn filter_solve(means: [[f32; 4]; 4], what: u32, noise: f32) -> [f32; 4] {
+    let [mean, with, squares, mixed] = means;
+    let m = rgb(mean);
+    let [rr, gg, bb]: Rgb = std::array::from_fn(|c| squares[c] - m[c] * m[c]);
+    let (rg, rb, gb) = (
+        mixed[0] - m[0] * m[1],
+        mixed[1] - m[0] * m[2],
+        mixed[2] - m[1] * m[2],
+    );
+    let (v, middle) = match what {
+        0 => ([rr, rg, rb], m[0]),
+        1 => ([rg, gg, gb], m[1]),
+        2 => ([rb, gb, bb], m[2]),
+        _ => (std::array::from_fn(|c| with[c] - m[c] * mean[3]), mean[3]),
+    };
+    let [rr, gg, bb] = [rr, gg, bb].map(|v| v.max(0.0) + noise);
+    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
+    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
+    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
+    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    with_alpha(share, middle - dot(share, m))
 }
 
 /// Undo a lens: every point is fetched from where the lens put it.

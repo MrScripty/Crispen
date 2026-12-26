@@ -170,7 +170,7 @@ fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
 fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let b = A.u0.x;
-    let x = to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let x = to_node_space(b, soft(t0, id).rgb);
     let y = dot(LUMA, before_tone(b, pu(b + N_FLAGS), x));
     put(id, vec4<f32>(y, y * y, 0.0, 1.0));
 }
@@ -204,18 +204,8 @@ fn brightness(b: u32, v: vec4<f32>) -> f32 { return dot(LUMA, to_node_space(b, v
 @compute @workgroup_size(8, 8)
 fn pack_matte(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
-    // The middle of the block, between its middle pixels if it has two.
-    let n = i32(A.u0.y);
-    let step = n / 2 - (n - 1) / 2;
-    var y = 0.0;
-    var k = 0.0;
-    for (var j = 0; j < 2; j++) {
-        for (var i = 0; i < 2; i++) {
-            let at = vec2<i32>(id.xy) * n + (n - 1) / 2 + vec2<i32>(i, j) * step;
-            y += brightness(A.u0.x, load(t1, at)) * 0.25;
-            k += load(t0, at).x * 0.25;
-        }
-    }
+    let y = brightness(A.u0.x, soft(t1, id));
+    let k = soft(t0, id).x;
     put(id, vec4<f32>(y, k, y * y, y * k));
 }
 
@@ -244,7 +234,7 @@ fn fit_matte(@builtin(global_invocation_id) id: vec3<u32>) {
     let spread = max(v.z - v.x * v.x, 0.0);
     var noise = A.f0.x;
     if A.u0.x != 0u { noise *= textureLoad(t1, vec2<i32>(0), 0).x / (spread + A.f0.y); }
-    let a = (v.w - v.x * v.y) / max(spread + noise, 1e-9);
+    let a = max(v.w - v.x * v.y, 0.0) / max(spread + noise, 1e-9);
     put(id, vec4<f32>(a, v.y - a * v.x, 0.0, 1.0));
 }
 
@@ -253,10 +243,10 @@ fn apply_matte(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let p = vec2<i32>(id.xy);
     var k = textureLoad(t0, p, 0).x;
-    let fit = bilinear(t1, site(id) / f32(A.u0.y));
+    let fit = soft(t1, id);
     let even = fit.x * brightness(A.u0.x, textureLoad(t2, p, 0)) + fit.y;
     let rest = 1.0 - A.f0.x;
-    switch A.u0.z {
+    switch A.u0.y {
         case 0u: { k = even; }
         case 1u: { k = (min(k, even) - A.f0.x) / rest; }
         default: { k = max(k, even) / rest; }
@@ -405,6 +395,55 @@ fn guide_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = textureLoad(t2, vec2<i32>(id.xy), 0).x;
     let fitted = dot(fit.rgb, textureLoad(t0, vec2<i32>(id.xy), 0).rgb) + fit.a;
     put(id, vec4<f32>(mix(k, clamp((fitted - 0.06) / 0.88, 0.0, 1.0), A.f0.x)));
+}
+
+@compute @workgroup_size(8, 8)
+fn filter_pack(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    put(id, vec4<f32>(soft(t0, id).rgb, soft(t1, id).x));
+}
+
+// See filter_solve in cpu.rs.
+@compute @workgroup_size(8, 8)
+fn filter_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let mean = textureLoad(t0, p, 0);
+    let m = mean.rgb;
+    var own = textureLoad(t2, p, 0).rgb - m * m;
+    let mixed = textureLoad(t3, p, 0).rgb - m.rrg * m.gbb;
+    let rg = mixed.x;
+    let rb = mixed.y;
+    let gb = mixed.z;
+    var v = textureLoad(t1, p, 0).rgb - m * mean.a;
+    var middle = mean.a;
+    switch A.u0.x {
+        case 0u: { v = vec3<f32>(own.r, rg, rb); middle = m.r; }
+        case 1u: { v = vec3<f32>(rg, own.g, gb); middle = m.g; }
+        case 2u: { v = vec3<f32>(rb, gb, own.b); middle = m.b; }
+        default: {}
+    }
+    let noise = A.f0.x;
+    own = max(own, vec3<f32>(0.0)) + noise;
+    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
+    let d = own.r * own.b - rb * rb;
+    let e = rg * rb - own.r * gb;
+    let f = own.r * own.g - rg * rg;
+    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
+    let share = vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
+    put(id, vec4<f32>(share, middle - dot(share, m)));
+}
+
+@compute @workgroup_size(8, 8)
+fn filter_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let x = vec4<f32>(textureLoad(t0, vec2<i32>(id.xy), 0).rgb, 1.0);
+    let first = dot(soft(t1, id), x);
+    if A.u0.x != 0u {
+        put(id, vec4<f32>(first));
+        return;
+    }
+    put(id, vec4<f32>(first, dot(soft(t2, id), x), dot(soft(t3, id), x), 1.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -650,15 +689,6 @@ fn lens_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
     let o = mix(lin, soft(t1, id).rgb, ramp(0.25, 1.25, -size));
     put(id, vec4<f32>(encode(t, o * (1.0 - front.a) + front.rgb), 1.0));
-}
-
-@compute @workgroup_size(8, 8)
-fn detail(@builtin(global_invocation_id) id: vec3<u32>) {
-    if outside(id) { return; }
-    let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
-    let y = dot(LUMA, g);
-    let mid = clamp(4.0 * y * (1.0 - y), 0.0, 1.0);
-    put(id, vec4<f32>(g + (y - dot(LUMA, soft(t1, id).rgb)) * A.f0.x * mid, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

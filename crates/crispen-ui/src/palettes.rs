@@ -911,6 +911,14 @@ impl App {
             }
         }
         let row = side.take_top(25.0);
+        ui.field(
+            row.column(0, 2, 8.0),
+            "Edge fit",
+            "qualifier.finesse.edge_fit",
+            &mut f.edge_fit,
+            &UNIT,
+        );
+        let row = side.take_top(25.0);
         let d = &mut c.despill;
         ui.field(
             row.column(0, 2, 8.0),

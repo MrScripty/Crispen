@@ -87,11 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, set) in [
         (
             "shadows and highlights",
-            (|c| (c.primaries.shadows, c.primaries.highlights) = (30.0, -30.0))
-                as fn(&mut Corrector),
+            (|c| (c.primaries.shadows, c.primaries.highlights) = (0.3, -0.3)) as fn(&mut Corrector),
         ),
         ("same, each pixel by itself", |c| {
-            (c.primaries.shadows, c.primaries.highlights) = (30.0, -30.0);
+            (c.primaries.shadows, c.primaries.highlights) = (0.3, -0.3);
             c.primaries.tone_reach = 0.0;
         }),
         ("skin smoothing", |c| c.skin.amount = 0.6),

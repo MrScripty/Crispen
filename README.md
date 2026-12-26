@@ -73,9 +73,9 @@ and everything runs on the CPU.
   curve and gradient windows with tracking; objects selected with a click and
   followed through the shot, also after they were hidden; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
-  matte finesse; pre- and post-filters that fit keys, objects and depth to the
-  edges in the picture; a key as the transparency of the finished picture; a range
-  of depth
+  matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
+  in keys, objects and depth; a key as the transparency of the finished picture; a
+  range of depth
 - **Relighting** a sun or a lamp that follows the shapes in the picture
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
@@ -248,8 +248,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | | Typical | Largest |
 |---|---|---|
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
-| Shadows, highlights, on even grey areas | 0.001 | 0.008 |
-| Shadows, highlights, on two real shots | up to 0.003 | 0.008 for 99 percent of pixels |
+| Shadows, highlights and midtone detail, alone and together, on a chart with noise and hard edges in three picture sizes | 0.0002 to 0.0008 | 0.005 |
 | Log wheels, at any strength and together | 0.0005 to 0.0016 | 0.002 |
 | Contrast, up to 1.5 | 0.0009 | 0.002 |
 | Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
@@ -267,7 +266,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | 3D qualifier, inside the selection: Soft and Luma shapes | 0.001 to 0.009 | 0.02 |
 | 3D qualifier, inside the selection: Tight shape | 0.025 | 0.11 |
 | 3D qualifier, strokes added and taken away | 0.007 | 0.045 |
-| Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
+| Matte: every slider, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
 | Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
@@ -288,9 +287,11 @@ Crispen differs from Resolve on purpose here:
   percent off.
 - ACES and P3-DCI whites are adapted with Bradford, as the Academy does. Resolve
   uses CAT02.
-- Shadows and highlights go by the brightness of the area around a pixel, as
-  Resolve's do, so texture keeps its contrast. `tone_reach` sets how far they look;
-  0 judges each pixel by itself, which is also what an exported LUT has to do.
+- Shadows, highlights and midtone detail are computed exactly. Resolve reads them
+  from a table that is shifted by half a step, which makes dark areas up to 0.001
+  darker, also with midtone detail alone; that is the difference in the table above.
+  `tone_reach` sets how far the three look around. 0 judges each pixel by itself,
+  which is also what an exported LUT has to do.
 - HDR balance and saturation work in the JzAzBz color space, like Resolve's. In
   linear light every balance tested was within 0.15 percent for every color, in
   Rec.2020, DaVinci Wide Gamut and eleven camera and ACES color spaces. Resolve
@@ -330,15 +331,12 @@ Crispen differs from Resolve on purpose here:
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard.
-- Matte: denoise, clean black and clean white are a guided filter that follows the
-  edges in the picture's brightness, worked out at a smaller size like in Resolve.
-  That was compared at 540 and 1080 rows; at other sizes Crispen keeps the
-  proportions.
-- The pre-filter calms the picture before it is keyed and the post-filter fits a
-  matte to the edges in the picture. They do the work of Resolve's with methods of
-  their own. A sharp key was blurred by two pixels to see how much of its edge
-  comes back: the average error fell from 0.027 to 0.015 with the post-filter at
-  full strength, while Resolve's raised it to 0.041. That is one key in one shot.
+- Matte: Resolve's post-filter evens out a matte, but makes a blurred edge no
+  sharper. Crispen has the same one, and Edge fit beside it, which brings back
+  sharp edges from the picture. A sharp key was blurred by two pixels to see how
+  much of its edge comes back: the average error fell from 0.027 to 0.015 with Edge
+  fit at full strength, while Resolve's post-filter raised it to 0.041. That is
+  one key in one shot. The post-filter of objects and depth ranges is Edge fit.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
@@ -396,7 +394,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 3 nodes: primaries, curves and HDR wheels, a keyed window | 0.8 ms | 2.7 ms | 9.6 ms |
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
-| Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
+| Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Dehaze | 1.5 ms | 4.6 ms | 18 ms |
