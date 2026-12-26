@@ -4,11 +4,12 @@
 //! `data/resolve.json` and `data/hdr_wheels.json` hold the colors that went in
 //! and came out, and how close each control has to be; `data/matte.json` holds
 //! pixels of cleaned mattes, `data/window.json` pixels of windows,
-//! `data/order.json` several tools in one node.
+//! `data/order.json` several tools in one node, `data/blend.json` two layers and
+//! what every blend mode makes of them.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
-use crispen_core::engine::{cpu, plan::plan};
-use crispen_core::grade::{Corrector, MatteFinesse, Qualifier, QualifierMode, Window};
+use crispen_core::engine::{cpu, plan::plan, point};
+use crispen_core::grade::{BlendMode, Corrector, MatteFinesse, Qualifier, QualifierMode, Window};
 use crispen_core::*;
 use serde::Deserialize;
 
@@ -95,10 +96,21 @@ fn render_view(
 ) -> Image {
     let mut graph = NodeGraph::default();
     *graph.corrector_mut(1).unwrap() = node;
+    render_graph(&graph, source, from, to, output, view)
+}
+
+fn render_graph(
+    graph: &NodeGraph,
+    source: &Image,
+    from: ColorSpace,
+    to: ColorSpace,
+    output: Option<&OutputTransform>,
+    view: View,
+) -> Image {
     let size = [source.width, source.height];
     let unused = OutputTransform::default();
     let rq = RenderRequest {
-        graphs: &[&graph],
+        graphs: &[graph],
         luts: &LutLibrary::default(),
         source_size: size,
         output_size: size,
@@ -209,6 +221,84 @@ fn keys_match_resolve() {
             assert!((a - k).abs() < 0.0003, "{} at {x}: {a} {k}", case.name);
         }
     }
+}
+
+#[derive(Deserialize)]
+struct Layers {
+    base: Vec<[f32; 3]>,
+    top: Vec<[f32; 3]>,
+    modes: Vec<(BlendMode, Vec<[f32; 3]>)>,
+    /// Two grades of `base` side by side, and with another after the second.
+    parallel: Vec<[f32; 3]>,
+    parallel_in_a_row: Vec<[f32; 3]>,
+}
+
+fn layers() -> Layers {
+    serde_json::from_str(include_str!("data/blend.json")).unwrap()
+}
+
+#[test]
+fn blend_modes_match_resolve() {
+    let r = layers();
+    assert_eq!(r.modes.len(), BlendMode::ALL.len());
+    for (mode, out) in &r.modes {
+        for ((&base, &top), want) in r.base.iter().zip(&r.top).zip(out) {
+            let got = point::blend(mode.index(), base, top);
+            for c in 0..3 {
+                let off = (got[c] - want[c]).abs() / want[c].abs().max(1.0);
+                assert!(off < 3e-5, "{mode:?} {base:?} {top:?}: {got:?} {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_nodes_match_resolve() {
+    let r = layers();
+    let cdl = |g: &mut NodeGraph, n, slope: [f32; 3], offset, power: [f32; 3], saturation| {
+        let p = &mut g.corrector_mut(n).unwrap().primaries;
+        ([p.gain.r, p.gain.g, p.gain.b], p.lum_mix) = (slope, 0.0);
+        [p.offset.r, p.offset.g, p.offset.b] = offset;
+        [p.gamma.r, p.gamma.g, p.gamma.b] =
+            power.map(|v: f32| if v > 1.0 { 2.0 - v } else { 1.0 / v });
+        p.saturation = saturation;
+    };
+    let mut g = NodeGraph::default();
+    cdl(
+        &mut g,
+        1,
+        [1.2, 0.8, 0.7],
+        [0.0, 0.05, 0.1],
+        [0.9, 1.3, 1.0],
+        1.3,
+    );
+    let other = g.add_parallel(1).unwrap();
+    cdl(
+        &mut g,
+        other,
+        [0.7, 1.1, 0.9],
+        [0.1, 0.0, 0.05],
+        [1.0; 3],
+        1.0,
+    );
+    let source = Image::from_fn(r.base.len() as u32, 1, |x, _| {
+        let [r, g, b] = r.base[x as usize];
+        [r, g, b, 1.0]
+    });
+    let check = |g: &NodeGraph, want: &[[f32; 3]]| {
+        let space = ColorSpace::DAVINCI;
+        let out = render_graph(g, &source, space, space, None, View::Final);
+        for (x, want) in want.iter().enumerate() {
+            let got = out.at(x as u32, 0);
+            for c in 0..3 {
+                assert!((got[c] - want[c]).abs() < 1e-4, "{x}: {got:?} {want:?}");
+            }
+        }
+    };
+    check(&g, &r.parallel);
+    let last = g.insert_after(other, Corrector::default()).unwrap();
+    g.corrector_mut(last).unwrap().primaries.saturation = 0.4;
+    check(&g, &r.parallel_in_a_row);
 }
 
 #[test]

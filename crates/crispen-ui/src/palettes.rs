@@ -1659,9 +1659,9 @@ impl App {
         let mut row = r.take_top(24.0);
         ui.note(row.take_left(120.0), "Put over input", Align::Left);
         let now = BlendMode::ALL.iter().position(|m| *m == c.blend);
-        let modes = || BlendMode::ALL.map(|m| format!("{m:?}")).to_vec();
-        let shown = format!("{:?}", c.blend);
-        if let Some(i) = ui.dropdown(row.take_left(150.0), "node blend", &shown, modes, now) {
+        let modes = || BlendMode::ALL.map(|m| m.name().to_owned()).to_vec();
+        let shown = c.blend.name();
+        if let Some(i) = ui.dropdown(row.take_left(150.0), "node blend", shown, modes, now) {
             c.blend = BlendMode::ALL[i];
         }
         r.take_top(10.0);

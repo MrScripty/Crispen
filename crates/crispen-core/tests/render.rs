@@ -508,12 +508,25 @@ fn shadows_brighten_areas_and_keep_their_texture() {
 }
 
 #[test]
-fn parallel_mix_averages_and_layer_uses_the_top_key() {
+fn parallel_mix_adds_changes_and_layer_uses_the_top_key() {
     let src = Image::from_fn(8, 8, |_, _| [0.4, 0.4, 0.4, 1.0]);
     let mut g = edited(|c| c.primaries.offset.master = 0.1);
     let b = g.add_parallel(1).unwrap();
     g.corrector_mut(b).unwrap().primaries.offset.master = -0.1;
     assert!((srgb(&g, &src).at(4, 4)[0] - 0.4).abs() < 2e-3);
+    // Two nodes in one branch, and a third branch: what they do adds up, just as
+    // one node with all of it.
+    let offset = |g: &mut NodeGraph, n, v| {
+        g.corrector_mut(n).unwrap().primaries.offset.master = v;
+    };
+    let c = g.add_parallel(1).unwrap();
+    offset(&mut g, b, 0.05);
+    offset(&mut g, c, -0.04);
+    let d = g.insert_after(c, Corrector::default()).unwrap();
+    offset(&mut g, d, 0.02);
+    let once = edited(|c| c.primaries.offset.master = 0.1 + 0.05 - 0.04 + 0.02);
+    let (many, once) = (srgb(&g, &src).at(4, 4), srgb(&once, &src).at(4, 4));
+    assert!((many[0] - once[0]).abs() < 1e-4, "{many:?} {once:?}");
 
     let mut g = edited(|c| c.primaries.offset.master = 0.1);
     let top = g.add_layer(1).unwrap();

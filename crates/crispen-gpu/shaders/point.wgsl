@@ -6,6 +6,7 @@
 @group(0) @binding(2) var<storage, read> L: array<f32>;
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+const LUMA_601 = vec3<f32>(0.299, 0.587, 0.114);
 const TAU: f32 = 6.283185307179586;
 const SATURATION_SCALE: f32 = 2.5;
 
@@ -491,7 +492,7 @@ fn grade(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
 fn edge(d: f32, soft: f32) -> f32 { return ramp(-soft * 0.5, soft * 0.5, d); }
 
 fn key_axes(x: vec3<f32>) -> vec3<f32> {
-    let y = dot(vec3<f32>(0.299, 0.587, 0.114), x);
+    let y = dot(LUMA_601, x);
     return vec3<f32>(y, (x.z - y) / 0.886, (x.x - y) / 0.701);
 }
 
@@ -727,20 +728,68 @@ fn hard(b: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
     return select(1.0 - 2.0 * (1.0 - b) * (1.0 - t), 2.0 * b * t, t < vec3<f32>(0.5));
 }
 
+fn ratio(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return a / select(max(b, vec3<f32>(1e-6)), min(b, vec3<f32>(-1e-6)), b < vec3<f32>(0.0));
+}
+
+// The color of one over the brightness of the other, both as YIQ.
+fn recolor(color: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    let i = dot(vec3<f32>(0.596, -0.274, -0.322), color);
+    let q = dot(vec3<f32>(0.212, -0.523, 0.311), color);
+    return dot(LUMA_601, light) + vec3<f32>(0.956, -0.272, -1.105) * i + vec3<f32>(0.621, -0.647, 1.702) * q;
+}
+
+fn far_from_grey(c: vec3<f32>) -> f32 { return length(c - dot(c, vec3<f32>(1.0 / 3.0))); }
+
+// `color` as far from grey as `strong`, with the luminance `y`.
+fn strength(color: vec3<f32>, strong: vec3<f32>, y: f32) -> vec3<f32> {
+    // What is left of a grey after rounding has no hue to strengthen.
+    let own = far_from_grey(color);
+    if own <= 1e-5 { return vec3<f32>(y); }
+    return y + (color - dot(LUMA, color)) * (far_from_grey(strong) / own);
+}
+
+fn dodge(b: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
+    return select(vec3<f32>(1.0), ratio(b, 1.0 - t), t < vec3<f32>(1.0));
+}
+
+fn burn(b: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
+    return select(vec3<f32>(0.0), 1.0 - ratio(1.0 - b, t), t > vec3<f32>(0.0));
+}
+
 fn blend(mode: u32, b: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
+    let one = vec3<f32>(1.0);
+    let low = t <= vec3<f32>(0.5);
+    let brighter = dot(b, one) - dot(t, one);
     switch mode {
         case 1u: { return b + t; }
         case 2u: { return b - t; }
         case 3u: { return b * t; }
-        case 4u: { return 1.0 - (1.0 - b) * (1.0 - t); }
-        case 5u: { return hard(t, b); }
-        case 6u: { return (1.0 - 2.0 * t) * b * b + 2.0 * t * b; }
-        case 7u: { return hard(b, t); }
-        case 8u: { return min(b, t); }
-        case 9u: { return max(b, t); }
-        case 10u: { return abs(b - t); }
-        case 11u: { return t + dot(LUMA, b) - dot(LUMA, t); }
-        case 12u: { return b + dot(LUMA, t) - dot(LUMA, b); }
+        case 4u: { return ratio(b, t); }
+        case 5u: { return 1.0 - (1.0 - b) * (1.0 - t); }
+        case 6u: { return hard(t, b); }
+        case 7u: {
+            let root = select(sqrt(max(b, vec3<f32>(0.0))), ((16.0 * b - 12.0) * b + 4.0) * b, b <= vec3<f32>(0.25));
+            return b + (2.0 * t - 1.0) * select(root - b, b * (1.0 - b), low);
+        }
+        case 8u: { return hard(b, t); }
+        case 9u: { return b + 2.0 * t - 1.0; }
+        case 10u: { return select(dodge(b, 2.0 * t - 1.0), burn(b, 2.0 * t), low); }
+        case 11u: { return select(max(b, 2.0 * t - 1.0), min(b, 2.0 * t), low); }
+        case 12u: { return select(vec3<f32>(0.0), one, b + t >= one); }
+        case 13u: { return dodge(b, t); }
+        case 14u: { return burn(b, t); }
+        case 15u: { return max(b + t - 1.0, vec3<f32>(0.0)); }
+        case 16u: { return min(b, t); }
+        case 17u: { return max(b, t); }
+        case 18u: { return select(t, b, brighter < 0.0); }
+        case 19u: { return select(t, b, brighter > 0.0); }
+        case 20u: { return abs(b - t); }
+        case 21u: { return b + t - 2.0 * b * t; }
+        case 22u: { return strength(t, b, dot(LUMA, b)); }
+        case 23u: { return strength(b, t, dot(LUMA, b)); }
+        case 24u: { return recolor(t, b); }
+        case 25u: { return recolor(b, t); }
         default: { return t; }
     }
 }

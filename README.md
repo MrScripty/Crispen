@@ -93,7 +93,7 @@ and everything runs on the CPU.
 - **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
   recovery; DNG and other stills
 - **Nodes** serial, parallel, layer, outside, splitter-combiner and OpenFX
-  plug-ins; per-node channels and blend modes; nodes shared between clips; groups
+  plug-ins; per-node channels and 26 blend modes; nodes shared between clips; groups
   and a timeline grade; versions, stills, keyframes
 - **Analysis** waveform, parade, vectorscope, histogram, CIE; auto balance, auto
   color, black, white and neutral pickers, shot match, 24-patch color chart match
@@ -266,6 +266,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
+| Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
@@ -313,6 +314,8 @@ Crispen differs from Resolve on purpose here:
 - Several windows: soft edges that meet are rounded off with Resolve's formula.
   Resolve applies it once more when the windows have different shapes, so changing
   one window's shape alters the edge of another; Crispen does not.
+- The saturation blend mode leaves pure greys grey, where Resolve turns them red.
+  Linear dodge is called Add.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
