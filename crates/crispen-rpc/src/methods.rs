@@ -440,7 +440,7 @@ methods! {
         s.edit_node(target(p.clip, p.scope), p.node, None, |n| n.add_printer_points(timeline, p.points))?;
         node_result(s, p.clip, p.scope, p.node)
     };
-    /// Connect the image of node `from` to input `slot` of node `to`; node 0 is the clip itself. With `key` true, the key of `from` limits `to` instead. `to` 0 is the end of the graph: `from` then becomes the finished picture or, with `key`, its transparency, and `from` 0 makes it opaque again.
+    /// Connect the image of node `from` to input `slot` of node `to`; node 0 is the clip itself. With `key` true, the key of `from` limits `to` instead; with `add` as well, it joins the keys already connected there. `to` 0 is the end of the graph: `from` then becomes the finished picture or, with `key`, its transparency, and `from` 0 makes it opaque again.
     edit connect_nodes(ConnectNodes) = |s, p| {
         s.edit_graph(target(p.clip, p.scope), |g| if p.to == INPUT {
             if p.key {
@@ -450,7 +450,7 @@ methods! {
             g.output = p.from;
             Ok(())
         } else if p.key {
-            g.connect_key(Some(p.from), p.to)
+            if p.add { g.add_key(p.from, p.to) } else { g.connect_key(Some(p.from), p.to) }
         } else {
             g.connect(p.from, p.to, p.slot as usize)
         })?;
@@ -943,7 +943,7 @@ params! {
     }
     ConnectNodes {
         clip: u32, #[serde(default)] scope: GradeScope, from: u32, to: u32,
-        #[serde(default)] slot: u32, #[serde(default)] key: bool,
+        #[serde(default)] slot: u32, #[serde(default)] key: bool, #[serde(default)] add: bool,
     }
     CopyGrade { from: u32, to: Vec<u32>, #[serde(default)] append: bool, }
     LayersOf { path: PathBuf, }

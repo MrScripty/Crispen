@@ -304,7 +304,9 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Combine => [at(0)[0], at(1)[1], at(2)[2], 1.0],
             Op::KeyMix => {
                 let (a, b) = (at(0), at(1));
-                with_alpha(rgb(a), a[3] * b[3])
+                let [gain, offset, invert] = [p.f[0], p.f[1], p.f[2]];
+                let k = point::adjust_key(b[3], gain, offset, invert != 0.0);
+                with_alpha(rgb(a), point::mix_keys(p.u[0], a[3], k))
             }
             Op::Object => [object(q, p, src, site); 4],
             Op::Depth => [depth(q, p, src, site); 4],

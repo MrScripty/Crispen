@@ -661,7 +661,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
     let out_block = b.pack_output()?;
     let mut output = b.emit_chain(current, Some(out_block), mode);
     for key in alphas {
-        output = b.pass(Op::KeyMix, &[output, key], b.size(), &[], &[]);
+        output = b.pass(Op::KeyMix, &[output, key], b.size(), &[0], &AS_IT_IS);
     }
     let packed = rq.luts.pack(&b.luts);
     Ok(Plan {
@@ -675,6 +675,9 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         output,
     })
 }
+
+/// Gain, offset and inversion of a key that is used unchanged.
+const AS_IT_IS: [f32; 3] = [1.0, 0.0, 0.0];
 
 /// What to show of a stereoscopic shot. Other shots have only one picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1671,27 +1674,41 @@ impl<'a> Builder<'a> {
         let size = self.size();
         match &n.kind {
             NodeKind::Corrector { corrector } => {
-                let key = n.key_input.map(|k| values[&k].source);
+                let linked = n.key_input.map(|k| values[&k].source);
                 if !n.enabled {
-                    let block = self.pack_node(&Corrector::default(), false)?;
+                    let block = self.pack_node(&Corrector::default(), 0)?;
                     return Ok(first.clone().then(block));
                 }
-                let key = if corrector.object.is_active() {
-                    Some(self.object_key(&corrector.object, key))
+                // Masks of the node itself keep their exact edges.
+                let own = corrector
+                    .object
+                    .is_active()
+                    .then(|| self.object_key(&corrector.object, None));
+                let own = if corrector.matte.is_active() {
+                    Some(self.matte_key(&corrector.matte, own)?)
                 } else {
-                    key
+                    own
                 };
-                let key = if corrector.matte.is_active() {
-                    Some(self.matte_key(&corrector.matte, key)?)
+                let own = if corrector.depth.enabled {
+                    Some(self.depth_key(&corrector.depth, own))
                 } else {
-                    key
+                    own
                 };
-                let key = if corrector.depth.enabled {
-                    Some(self.depth_key(&corrector.depth, key))
-                } else {
-                    key
+                let key = match (own, linked) {
+                    (Some(own), Some(linked)) => {
+                        let k = &corrector.key;
+                        let f = [k.input_gain, k.input_offset, k.input_invert as u32 as f32];
+                        let mode = k.input_adds as u32;
+                        Some(self.pass(Op::KeyMix, &[own, linked], size, &[mode], &f))
+                    }
+                    _ => own.or(linked),
                 };
-                let block = self.pack_node(corrector, key.is_some())?;
+                let keyed = match (own, linked) {
+                    (Some(_), _) => flag::KEYED,
+                    (None, Some(_)) => flag::KEYED | flag::LINKED,
+                    _ => 0,
+                };
+                let block = self.pack_node(corrector, keyed)?;
                 if is_spatial(corrector) {
                     let source = self.realize(first);
                     let nr = &corrector.noise_reduction;
@@ -1766,7 +1783,8 @@ impl<'a> Builder<'a> {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
                 let mut acc = ids[0];
                 for &id in &ids[1..] {
-                    acc = self.pass(Op::KeyMix, &[acc, id], size, &[], &[]);
+                    let mode = if acc == ids[0] { 2 } else { 1 };
+                    acc = self.pass(Op::KeyMix, &[acc, id], size, &[mode], &AS_IT_IS);
                 }
                 Ok(Lazy::texture(acc))
             }
@@ -2049,7 +2067,8 @@ impl<'a> Builder<'a> {
         Ok(at)
     }
 
-    fn pack_node(&mut self, c: &Corrector, linked_key: bool) -> Result<usize, PlanError> {
+    /// `keyed`: flags for a key that comes from outside the block.
+    fn pack_node(&mut self, c: &Corrector, keyed: u32) -> Result<usize, PlanError> {
         let at = self.block(node::LEN);
         let tl = self.rq.timeline;
         let space = c.color_space.unwrap_or(tl);
@@ -2069,7 +2088,7 @@ impl<'a> Builder<'a> {
         flags |= self.pack_curves(at, &c.curves);
         flags |= self.pack_perceptual(at, c, space.gamut);
         flags |= self.pack_slice(at, &c.slice);
-        flags |= self.pack_key(at, c, linked_key);
+        flags |= keyed | self.pack_key(at, c);
         if c.despill.amount > 0.0 {
             flags |= flag::DESPILL;
             let (sin, cos) = (c.despill.hue * std::f32::consts::TAU).sin_cos();
@@ -2403,7 +2422,7 @@ impl<'a> Builder<'a> {
         flag::SLICE
     }
 
-    fn pack_key(&mut self, at: usize, c: &Corrector, linked: bool) -> u32 {
+    fn pack_key(&mut self, at: usize, c: &Corrector) -> u32 {
         let mut flags = 0;
         let q = &c.qualifier;
         if q.enabled {
@@ -2414,7 +2433,7 @@ impl<'a> Builder<'a> {
                 QualifierMode::Luma => 2.0,
                 QualifierMode::ThreeD => 3.0,
             };
-            self.put(at + node::Q_MODE, &[mode, q.invert as u32 as f32]);
+            self.params[at + node::Q_MODE] = mode;
             self.params[at + node::Q_CENTER] = q.hue_center.rem_euclid(1.0);
             self.put(at + node::Q_HUE, &q.hue_edges());
             let saturation = q.saturation.edges(Band::SATURATION);
@@ -2456,13 +2475,25 @@ impl<'a> Builder<'a> {
             }
         }
         let k = &c.key;
-        if linked || !k.is_neutral() {
+        if !k.is_neutral() {
             flags |= flag::KEYED;
         }
-        self.put(
-            at + node::KEY_GAIN,
-            &[k.gain, k.offset, k.invert as u32 as f32],
-        );
+        let on = |v: bool| v as u32 as f32;
+        let matte = [
+            k.qualifier_gain,
+            k.qualifier_offset,
+            on(q.invert),
+            on(k.qualifier_adds),
+        ];
+        self.put(at + node::KEY_QUALIFIER, &matte);
+        let input = [
+            k.input_gain,
+            k.input_offset,
+            on(k.input_invert),
+            on(k.input_adds),
+        ];
+        self.put(at + node::KEY_INPUT, &input);
+        self.put(at + node::KEY_OUTPUT, &[k.gain, k.offset, on(k.invert)]);
         flags
     }
 

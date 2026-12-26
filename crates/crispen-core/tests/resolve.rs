@@ -5,11 +5,14 @@
 //! and came out, and how close each control has to be; `data/matte.json` holds
 //! pixels of cleaned mattes, `data/window.json` pixels of windows,
 //! `data/order.json` several tools in one node, `data/blend.json` two layers and
-//! what every blend mode makes of them.
+//! what every blend mode makes of them, `data/key_joins.json` pixels of keys made of
+//! several selections.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan, point};
-use crispen_core::grade::{BlendMode, Corrector, MatteFinesse, Qualifier, QualifierMode, Window};
+use crispen_core::grade::{
+    BlendMode, Corrector, KeyOutput, MatteFinesse, Qualifier, QualifierMode, Window,
+};
 use crispen_core::*;
 use serde::Deserialize;
 
@@ -328,6 +331,73 @@ fn windows_match_resolve() {
         for (x, y, k) in case.out {
             let a = out.at(x, y)[0];
             assert!((a - k).abs() < 0.0003, "{} at {x} {y}: {a} {k}", case.name);
+        }
+    }
+}
+
+#[test]
+fn joined_keys_match_resolve() {
+    #[derive(Deserialize)]
+    struct Joins {
+        circle: Window,
+        polygon: Window,
+        cases: Vec<Join>,
+    }
+    #[derive(Deserialize)]
+    struct Join {
+        name: String,
+        /// Mode of the qualifier, whose matte rises with the grey.
+        qualifier: Option<String>,
+        windows: Vec<Window>,
+        /// 1: the key of a node with a circle is connected; 2: with that of one with
+        /// a polygon.
+        connected: u32,
+        key: KeyOutput,
+        /// Column, row, grey and key.
+        out: Vec<(u32, u32, f32, f32)>,
+    }
+    let r: Joins = serde_json::from_str(include_str!("data/key_joins.json")).unwrap();
+    for case in r.cases {
+        let mut picture = Image::from_fn(960, 540, |_, _| [0.3, 0.3, 0.3, 1.0]);
+        for &(x, y, v, _) in &case.out {
+            picture.pixels[(y * 960 + x) as usize] = [v, v, v, 1.0];
+        }
+        let mut graph = NodeGraph::empty();
+        let window = |w: &Window| Corrector {
+            windows: vec![w.clone()],
+            ..Default::default()
+        };
+        let sources: Vec<_> = [&r.circle, &r.polygon][..case.connected as usize]
+            .iter()
+            .map(|w| graph.append(window(w)))
+            .collect();
+        let mut node = Corrector {
+            windows: case.windows,
+            key: case.key,
+            ..Default::default()
+        };
+        if let Some(mode) = case.qualifier {
+            let q = &mut node.qualifier;
+            q.enabled = true;
+            q.invert = mode.ends_with("-inverted");
+            if mode.starts_with("luma") {
+                q.mode = QualifierMode::Luma;
+                (q.luminance.low, q.luminance.low_soft) = (0.5, 1.0);
+            } else {
+                q.mode = QualifierMode::Rgb;
+                (q.red.low, q.red.low_soft) = (0.5, 1.0);
+            }
+        }
+        let node = graph.append(node);
+        for from in sources {
+            graph.add_key(from, node).unwrap();
+        }
+        let space = ColorSpace::DAVINCI;
+        let view = View::Matte { graph: 0, node };
+        let out = render_graph(&graph, &picture, space, space, None, view);
+        for (x, y, _, k) in case.out {
+            let a = out.at(x, y)[0];
+            assert!((a - k).abs() < 0.0001, "{} at {x} {y}: {a} {k}", case.name);
         }
     }
 }

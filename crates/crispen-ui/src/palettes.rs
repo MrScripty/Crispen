@@ -1628,7 +1628,7 @@ impl App {
 
     fn key(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
         let mut r = r;
-        r.w = r.w.min(420.0);
+        r.w = r.w.min(480.0);
         if heading(
             ui,
             r.take_top(22.0),
@@ -1637,32 +1637,57 @@ impl App {
         ) {
             c.key = KeyOutput::default();
         }
-        ui.slider(
-            r.take_top(28.0),
-            "Gain",
-            "key.gain",
-            &mut c.key.gain,
-            &number(0.0, 1.0, 1.0),
-        );
-        ui.slider(
-            r.take_top(28.0),
-            "Offset",
-            "key.offset",
-            &mut c.key.offset,
-            &number(-1.0, 1.0, 0.0),
-        );
-        let mut row = r.take_top(26.0);
-        ui.check(row.take_left(120.0), "Invert key", &mut c.key.invert);
-        for (on, name) in c.channels.iter_mut().zip(["Red", "Green", "Blue"]) {
-            ui.check(row.take_left(76.0), name, on);
+        let k = &mut c.key;
+        let sources = [
+            (
+                "Whole key",
+                ["key.gain", "key.offset"],
+                (&mut k.gain, &mut k.offset, &mut k.invert),
+                None,
+            ),
+            (
+                "Connected key",
+                ["key.input_gain", "key.input_offset"],
+                (&mut k.input_gain, &mut k.input_offset, &mut k.input_invert),
+                Some(&mut k.input_adds),
+            ),
+            (
+                "Qualifier",
+                ["key.qualifier_gain", "key.qualifier_offset"],
+                (
+                    &mut k.qualifier_gain,
+                    &mut k.qualifier_offset,
+                    &mut c.qualifier.invert,
+                ),
+                Some(&mut k.qualifier_adds),
+            ),
+        ];
+        for (name, paths, (gain, offset, invert), adds) in sources {
+            let mut row = r.take_top(28.0);
+            ui.note(row.take_left(96.0), name, Align::Left);
+            let cell = row.take_left(116.0);
+            ui.field(cell, "Gain", paths[0], gain, &number(0.0, 1.0, 1.0));
+            row.take_left(12.0);
+            let cell = row.take_left(116.0);
+            ui.field(cell, "Offset", paths[1], offset, &number(-1.0, 1.0, 0.0));
+            row.take_left(12.0);
+            ui.check(row.take_left(72.0), "Invert", invert);
+            if let Some(adds) = adds {
+                ui.check(row, "Add", adds);
+            }
         }
+        r.take_top(4.0);
         let mut row = r.take_top(24.0);
-        ui.note(row.take_left(120.0), "Put over input", Align::Left);
+        ui.note(row.take_left(96.0), "Put over input", Align::Left);
         let now = BlendMode::ALL.iter().position(|m| *m == c.blend);
         let modes = || BlendMode::ALL.map(|m| m.name().to_owned()).to_vec();
         let shown = c.blend.name();
         if let Some(i) = ui.dropdown(row.take_left(150.0), "node blend", shown, modes, now) {
             c.blend = BlendMode::ALL[i];
+        }
+        row.take_left(12.0);
+        for (on, name) in c.channels.iter_mut().zip(["Red", "Green", "Blue"]) {
+            ui.check(row.take_left(68.0), name, on);
         }
         r.take_top(10.0);
         let rows = if c.matte.path.is_empty() { 52.0 } else { 80.0 };

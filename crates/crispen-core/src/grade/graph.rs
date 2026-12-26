@@ -124,7 +124,7 @@ pub enum NodeKind {
     },
     /// Takes red, green and blue from its first, second and third input.
     Combiner,
-    /// Multiplies the keys of its inputs and passes the first image through.
+    /// Adds the keys of its inputs to each other and passes the first image through.
     KeyMixer,
     /// An external effect, run by whoever renders the graph.
     Effect {
@@ -448,7 +448,7 @@ impl NodeGraph {
     pub fn add_outside(&mut self, of: NodeId) -> Result<NodeId, GraphError> {
         self.corrector(of)?;
         let mut c = Corrector::default();
-        c.key.invert = true;
+        c.key.input_invert = true;
         let id = self.insert_after(of, c)?;
         self.node_mut(id)?.key_input = Some(of);
         Ok(id)
@@ -483,10 +483,13 @@ impl NodeGraph {
     /// Remove a node, joining its first input to everything it fed.
     /// Mixers left with one input dissolve.
     pub fn remove(&mut self, id: NodeId) -> Result<(), GraphError> {
-        let source = *self.node(id)?.inputs.first().unwrap_or(&INPUT);
+        let node = self.node(id)?;
+        let source = *node.inputs.first().unwrap_or(&INPUT);
+        // Without its mixer the first key stays connected.
+        let key = (node.kind == NodeKind::KeyMixer && source != INPUT).then_some(source);
         for n in &mut self.nodes {
             if n.key_input == Some(id) {
-                n.key_input = None;
+                n.key_input = key;
             }
             if n.kind.is_mixer()
                 && n.inputs.len() > 1
@@ -503,9 +506,10 @@ impl NodeGraph {
         self.alpha = self.alpha.filter(|a| *a != id);
         self.redirect(id, source, &[]);
         self.nodes.retain(|n| n.id != id);
-        let single = self.nodes.iter().find(|n| {
-            matches!(n.kind, NodeKind::Parallel | NodeKind::Layer { .. }) && n.inputs.len() < 2
-        });
+        let single = self
+            .nodes
+            .iter()
+            .find(|n| n.kind.is_mixer() && n.kind != NodeKind::Combiner && n.inputs.len() < 2);
         if let Some(m) = single.map(|n| n.id) {
             return self.remove(m);
         }
@@ -543,7 +547,43 @@ impl NodeGraph {
                 return Err(GraphError::Loop);
             }
         }
-        self.node_mut(to)?.key_input = from;
+        let before = std::mem::replace(&mut self.node_mut(to)?.key_input, from);
+        // A key mixer that nothing uses any more goes with its connection.
+        if let Some(b) = before.filter(|b| from != Some(*b))
+            && self.node(b)?.kind == NodeKind::KeyMixer
+            && self.alpha != Some(b)
+            && self.output != b
+            && !self.nodes.iter().any(|n| n.sources().any(|s| s == b))
+        {
+            self.nodes.retain(|n| n.id != b);
+        }
+        Ok(())
+    }
+
+    /// Connect the key of `from` to corrector `to` beside those already connected. A
+    /// key mixer joins them.
+    pub fn add_key(&mut self, from: NodeId, to: NodeId) -> Result<(), GraphError> {
+        let Some(now) = self.node(to)?.key_input.filter(|k| *k != from) else {
+            return self.connect_key(Some(from), to);
+        };
+        self.corrector(to)?;
+        self.node(from)?;
+        let mixed = self.node(now)?.kind == NodeKind::KeyMixer;
+        if from == to || self.depends_on(from, to) || (mixed && self.depends_on(from, now)) {
+            return Err(GraphError::Loop);
+        }
+        if let Some(mixer) = self.nodes.iter_mut().find(|n| n.id == now)
+            && mixer.kind == NodeKind::KeyMixer
+        {
+            if !mixer.inputs.contains(&from) {
+                mixer.inputs.push(from);
+            }
+            return Ok(());
+        }
+        let ([x, y], [x0, y0]) = (self.position_of(to), self.position_of(now));
+        let at = [(x + x0) * 0.5, y.max(y0) + 110.0];
+        let mixer = self.push(NodeKind::KeyMixer, vec![now, from], at);
+        self.node_mut(to)?.key_input = Some(mixer);
         Ok(())
     }
 
@@ -661,6 +701,31 @@ mod tests {
 
     fn ids(v: Vec<&Node>) -> Vec<NodeId> {
         v.iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn a_second_key_joins_the_first_in_a_mixer() {
+        let mut g = NodeGraph::default();
+        let [b, c, d] = std::array::from_fn(|_| g.append(Corrector::default()));
+        g.add_key(1, d).unwrap();
+        assert_eq!(g.node(d).unwrap().key_input, Some(1));
+        g.add_key(b, d).unwrap();
+        let mixer = g.node(d).unwrap().key_input.unwrap();
+        g.add_key(c, d).unwrap();
+        g.add_key(c, d).unwrap();
+        assert_eq!(g.node(mixer).unwrap().inputs, [1, b, c]);
+        assert!(g.add_key(d, d).is_err() && g.add_key(d, b).is_err());
+        g.validate().unwrap();
+        let mut cut = g.clone();
+        cut.connect_key(None, d).unwrap();
+        assert!(cut.node(mixer).is_err());
+        cut.validate().unwrap();
+        g.remove(c).unwrap();
+        assert_eq!(g.node(mixer).unwrap().inputs, [1, b]);
+        g.remove(1).unwrap();
+        assert!(g.node(mixer).is_err());
+        assert_eq!(g.node(d).unwrap().key_input, Some(b));
+        g.validate().unwrap();
     }
 
     #[test]
