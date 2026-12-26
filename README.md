@@ -264,10 +264,10 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
 | Matte: black and white clip, in/out, blur up to 30 | 0.0001 | 0.05 |
-| Matte: shadow, midtone, highlight, one at a time | 0.0001 to 0.008 | 0.033 |
-| Matte: clean black and white | 0.001 to 0.009 | 0.15 for 99 percent of pixels |
+| Matte: shadow, midtone, highlight | 0.0001 | 0.0002 |
+| Matte: clean black and white | 0.0001 | 0.0013 |
 | Matte: shrink, grow, opening and closing | 0.004 to 0.013 | an edge moves by a pixel |
-| Matte: denoise | 0.007 to 0.017 | 0.11 for 99 percent of pixels |
+| Matte: denoise | 0.0001 | 0.0002 |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
@@ -310,9 +310,10 @@ Crispen differs from Resolve on purpose here:
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard. A key on luminance alone can
   differ by 0.08.
-- Matte: clean black and clean white also remove the smallest specks and holes, as
-  in Resolve, but the strength at which one disappears can differ. Tones and
-  clipping combine a little differently.
+- Matte: denoise, clean black and clean white are a guided filter that follows the
+  edges in the picture's brightness, worked out at a smaller size like in Resolve.
+  That was compared at 540 and 1080 rows; at other sizes Crispen keeps the
+  proportions.
 - The pre-filter calms the picture before it is keyed and the post-filter fits a
   matte to the edges in the picture. They do the work of Resolve's with methods of
   their own. A sharp key was blurred by two pixels to see how much of its edge

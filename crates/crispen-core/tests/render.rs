@@ -377,10 +377,10 @@ fn matte_finesse_works_on_shapes() {
 
 #[test]
 fn strong_cleaning_removes_specks_and_holes() {
-    // A speck beside a block, and a hole in it.
+    // A speck far from a block, and a hole in it.
     let src = Image::from_fn(60, 1080, |x, y| {
         let on = ((20..50).contains(&x) && (5..35).contains(&y)) != ((x, y) == (30, 20));
-        let v = if on || (x, y) == (8, 8) { 1.0 } else { 0.0 };
+        let v = if on || (x, y) == (8, 200) { 1.0 } else { 0.0 };
         [v, v, v, 1.0]
     });
     let matte = |clean: f32| {
@@ -395,9 +395,10 @@ fn strong_cleaning_removes_specks_and_holes() {
         let view = View::Matte { graph: 0, node: 1 };
         render_with(&g, &src, ColorSpace::DAVINCI, &out, view)
     };
-    let marks = |m: &Image| [(8, 8), (30, 20), (20, 5), (49, 34)].map(|(x, y)| m.at(x, y)[0]);
-    assert_eq!(marks(&matte(0.1)), [1.0, 0.0, 1.0, 1.0]);
-    assert_eq!(marks(&matte(0.5)), [0.0, 1.0, 1.0, 1.0]);
+    let marks =
+        |m: &Image| [(8, 200), (30, 20), (20, 5), (49, 34)].map(|(x, y)| m.at(x, y)[0] > 0.5);
+    assert_eq!(marks(&matte(0.1)), [true, false, true, true]);
+    assert_eq!(marks(&matte(0.5)), [false, true, true, true]);
 }
 
 #[test]

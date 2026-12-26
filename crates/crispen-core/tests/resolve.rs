@@ -2,11 +2,12 @@
 //! and its ACES 2.0 rendering against OpenColorIO's.
 //!
 //! `data/resolve.json` and `data/hdr_wheels.json` hold the colors that went in
-//! and came out, and how close each control has to be.
+//! and came out, and how close each control has to be; `data/matte.json` holds
+//! pixels of cleaned mattes.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan};
-use crispen_core::grade::Corrector;
+use crispen_core::grade::{Corrector, MatteFinesse, QualifierMode};
 use crispen_core::*;
 use serde::Deserialize;
 
@@ -78,9 +79,24 @@ fn render(
     to: ColorSpace,
     output: Option<&OutputTransform>,
 ) -> Image {
+    let source = Image::from_fn(colors.len() as u32, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    render_view(node, &source, from, to, output, View::Final)
+}
+
+fn render_view(
+    node: Corrector,
+    source: &Image,
+    from: ColorSpace,
+    to: ColorSpace,
+    output: Option<&OutputTransform>,
+    view: View,
+) -> Image {
     let mut graph = NodeGraph::default();
     *graph.corrector_mut(1).unwrap() = node;
-    let size = [colors.len() as u32, 1];
+    let size = [source.width, source.height];
     let unused = OutputTransform::default();
     let rq = RenderRequest {
         graphs: &[&graph],
@@ -98,15 +114,11 @@ fn render(
         mattes: &Default::default(),
         masks: &NoMasks,
         frame: 0,
-        view: View::Final,
+        view,
         frames: 1,
         keep_timeline: output.is_none(),
     };
-    let source = Image::from_fn(size[0], 1, |x, _| {
-        let [r, g, b] = colors[x as usize];
-        [r, g, b, 1.0]
-    });
-    cpu::render(&plan(&rq).unwrap(), &source)
+    cpu::render(&plan(&rq).unwrap(), source)
 }
 
 #[test]
@@ -144,6 +156,58 @@ fn hdr_wheels_match_resolve() {
     for set in &r.sets {
         for c in &set.cases {
             check(&c.case, &set.colors, c.space);
+        }
+    }
+}
+
+#[test]
+fn matte_finesse_matches_resolve() {
+    #[derive(Deserialize)]
+    struct Mattes {
+        at: Vec<[u32; 2]>,
+        cases: Vec<Matte>,
+    }
+    #[derive(Deserialize)]
+    struct Matte {
+        name: String,
+        finesse: MatteFinesse,
+        out: Vec<f32>,
+        within: f32,
+    }
+    let r: Mattes = serde_json::from_str(include_str!("data/matte.json")).unwrap();
+    // Even areas and noise of two strengths, with a dot every 40 by 30 pixels.
+    let chart = Image::from_fn(960, 540, |x, y| {
+        let level = ((x / 120 * 3 + y / 90 * 5) % 8) as f32 / 7.0;
+        let noise = ((x * 7919 + y * 104_729) % 97) as f32 / 96.0 - 0.5;
+        let v = if x % 40 == 20 && y % 30 == 15 {
+            1.0 - level
+        } else {
+            (level + [0.0, 0.1, 0.3][(y / 90 % 3) as usize] * noise).clamp(0.0, 1.0)
+        };
+        [v, v, v, 1.0]
+    });
+    for case in &r.cases {
+        let mut node = Corrector::default();
+        node.qualifier.enabled = true;
+        node.qualifier.mode = QualifierMode::Rgb;
+        (node.qualifier.red.low, node.qualifier.red.low_soft) = (0.5, 1.0);
+        node.qualifier.finesse = case.finesse.clone();
+        let view = View::Matte { graph: 0, node: 1 };
+        let out = render_view(
+            node,
+            &chart,
+            ColorSpace::DAVINCI,
+            ColorSpace::DAVINCI,
+            None,
+            view,
+        );
+        for (&[x, y], b) in r.at.iter().zip(&case.out) {
+            let a = out.at(x, y)[0];
+            assert!(
+                (a - b).abs() < case.within,
+                "{} at {x}, {y}: {a} {b}",
+                case.name
+            );
         }
     }
 }

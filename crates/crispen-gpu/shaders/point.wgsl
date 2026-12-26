@@ -11,6 +11,7 @@ const SATURATION_SCALE: f32 = 2.5;
 
 fn pu(at: u32) -> u32 { return u32(P[at]); }
 fn p3(at: u32) -> vec3<f32> { return vec3<f32>(P[at], P[at + 1u], P[at + 2u]); }
+fn p2(at: u32) -> vec2<f32> { return vec2<f32>(P[at], P[at + 1u]); }
 fn p4(at: u32) -> vec4<f32> { return vec4<f32>(P[at], P[at + 1u], P[at + 2u], P[at + 3u]); }
 fn l3(at: u32) -> vec3<f32> { return vec3<f32>(L[at], L[at + 1u], L[at + 2u]); }
 fn tf(at: u32) -> Tf { return Tf(pu(at), p4(at + 1u), p4(at + 5u)); }
@@ -542,24 +543,18 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     return falloff(d, P[near], P[near + 1u]) * (k + e.w * k * k * (1.0 - k));
 }
 
-fn clip_matte(k: f32, lo: f32, hi: f32) -> f32 {
-    return clamp((k - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+fn clip_matte(b: u32, k: f32) -> f32 {
+    let r = p2(b + N_Q_LEVELS);
+    return clamp((k - r.x) / max(r.y - r.x, 1e-4), 0.0, 1.0);
 }
 
-fn matte_levels(b: u32, matte: f32) -> f32 {
-    var k = clamp(matte, 0.0, 1.0);
+fn tone_matte(b: u32, k: f32, x: vec3<f32>) -> f32 {
     let tone = p3(b + N_Q_TONE);
-    if any(tone != vec3<f32>(0.0)) {
-        let rest = 1.0 - k;
-        let rise = 1.4688 * pow(k, 0.7767) * pow(1.0 - 0.9726 * k, -0.2543);
-        let p = k * rest;
-        let middle = sqrt(p) * (1.7841 + 1.9367 * sqrt(p) + 0.9784 * p);
-        k = clamp(k + rise * dot(tone, vec3<f32>(rest * rest, middle, k * k)), 0.0, 1.0);
-    }
-    let r = p4(b + N_Q_LEVELS);
-    k = clip_matte(k, r.x, r.y);
-    k = clip_matte(k, r.z, 1.0);
-    return clip_matte(k, 0.0, 1.0 - r.w);
+    if all(tone == vec3<f32>(0.0)) { return k; }
+    let y = clamp(dot(LUMA, x), 0.0, 1.0);
+    let rest = 1.0 - y;
+    let more = 4.0 * dot(tone, vec3<f32>(rest * rest * rest, 3.0 * y * rest, y * y * y));
+    return clamp(k * (1.0 + more), 0.0, 1.0);
 }
 
 fn finish_matte(b: u32, matte: f32) -> f32 {
@@ -637,7 +632,7 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
     var k = windows(b, site, height) * linked;
     if (flags & F_QUALIFIER) != 0u {
         var q = matte;
-        if q < 0.0 { q = matte_levels(b, qualify(b, x)); }
+        if q < 0.0 { q = tone_matte(b, clip_matte(b, qualify(b, x)), x); }
         k *= finish_matte(b, q);
     }
     if P[b + N_KEY_INVERT] != 0.0 { k = 1.0 - k; }

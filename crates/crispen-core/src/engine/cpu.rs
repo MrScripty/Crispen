@@ -103,7 +103,59 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Lens => lens(q, src[0], p, site),
             Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
             Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
-            Op::MatteLevels => [point::matte_levels(q, p.u[0] as usize, at(0)[0]); 4],
+            Op::MatteClip => [point::clip_matte(q, p.u[0] as usize, at(0)[0]); 4],
+            Op::MatteTone => {
+                let b = p.u[0] as usize;
+                let x = point::to_node_space(q, b, rgb(at(1)));
+                [point::tone_matte(q, b, at(0)[0], x); 4]
+            }
+            Op::MattePack => {
+                // The middle of the block, between its middle pixels if it has two.
+                let n = p.u[1] as i32;
+                let (mut light, mut k) = (0.0, 0.0);
+                for dy in [(n - 1) / 2, n / 2] {
+                    for dx in [(n - 1) / 2, n / 2] {
+                        let at = |i: usize| src[i].clamped(x as i32 * n + dx, y as i32 * n + dy);
+                        light += brightness(q, p.u[0], at(1)) * 0.25;
+                        k += at(0)[0] * 0.25;
+                    }
+                }
+                [light, k, light * light, light * k]
+            }
+            Op::MatteSpread => {
+                let [y, _, square, _] = at(0);
+                [(square - y * y).max(0.0), 0.0, 0.0, 1.0]
+            }
+            Op::Average => {
+                let mut sum = [0.0f32; 4];
+                for v in &src[0].pixels {
+                    sum = std::array::from_fn(|c| sum[c] + v[c]);
+                }
+                sum.map(|v| v / src[0].pixels.len() as f32)
+            }
+            Op::MatteFit => {
+                let [y, k, square, product] = at(0);
+                let spread = (square - y * y).max(0.0);
+                let noise = if p.u[0] != 0 {
+                    p.f[0] * src[1].at(0, 0)[0] / (spread + p.f[1])
+                } else {
+                    p.f[0]
+                };
+                let a = (product - y * k) / (spread + noise).max(1e-9);
+                [a, k - a * y, 0.0, 1.0]
+            }
+            Op::MatteApply => {
+                let (k, n) = (at(0)[0], p.u[1] as f32);
+                let fit = src[1].bilinear(site.x / n, site.y / n);
+                let even = fit[0] * brightness(q, p.u[0], at(2)) + fit[1];
+                let rest = 1.0 - p.f[0];
+                let k = match p.u[2] {
+                    0 => even,
+                    1 => (k.min(even) - p.f[0]) / rest,
+                    _ => k.max(even) / rest,
+                };
+                [k.clamp(0.0, 1.0); 4]
+            }
             Op::Grade => {
                 let area = (p.u[1] != 0).then(|| soft(1)).map(|a| [a[0], a[1]]);
                 with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
@@ -482,6 +534,11 @@ fn resample(src: &Image, f: &[f32; 8], s: Site) -> [f32; 4] {
         return sum.map(|v| v / (n * n) as f32);
     }
     sharp(src, x, y)
+}
+
+/// The brightness of a pixel as a node sees it.
+fn brightness(q: Params, node: u32, v: [f32; 4]) -> f32 {
+    dot(LUMA, point::to_node_space(q, node as usize, rgb(v)))
 }
 
 fn guide_mean(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
