@@ -57,7 +57,7 @@ pub struct Site {
 
 impl<'a> Params<'a> {
     #[inline]
-    fn f(&self, at: usize) -> f32 {
+    pub(super) fn f(&self, at: usize) -> f32 {
         self.p[at]
     }
     #[inline]

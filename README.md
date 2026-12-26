@@ -263,11 +263,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Qualifier, the key itself: HSL and RGB | 0.0001 | 0.0003 |
 | Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
 | Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
-| Matte: black and white clip, in/out, blur up to 30 | 0.0001 | 0.05 |
-| Matte: shadow, midtone, highlight | 0.0001 | 0.0002 |
-| Matte: clean black and white | 0.0001 | 0.0013 |
-| Matte: shrink, grow, opening and closing | 0.004 to 0.013 | an edge moves by a pixel |
-| Matte: denoise | 0.0001 | 0.0002 |
+| Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a blur 0.1 beside the frame's edge |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 

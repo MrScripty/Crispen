@@ -85,8 +85,13 @@ pub enum Op {
     /// of it at strong edges, little in texture. Input: averages of
     /// [`Op::ToneLevel`]. `f = [variance that counts as an edge]`.
     ToneSolve,
-    /// Grow or shrink a matte along a line. `u = [axis, reach]`, `f = [sign]`.
+    /// The highest value along a line. `u = [axis, reach]`, `f = [sign]`; the lowest
+    /// with a sign of −1.
     Morph,
+    /// The highest value of a matte at some places around each pixel, or the lowest
+    /// with a sign of −1. `u = [list of places, count, margin to add around the
+    /// picture, margin to take away]`, `f = [sign]`.
+    Grow,
     /// Average blocks of `u[0]`² pixels.
     Down,
     /// Gaussian. `u = [axis, reach]`, `f = sigma per channel`.
@@ -1206,23 +1211,39 @@ impl<'a> Builder<'a> {
         self.pass(Op::GuideMean, &[row], size, &[1, reach, 0], &[1e6])
     }
 
-    /// Grow a matte by a radius, or shrink it by a negative one. Lines along
-    /// four directions add up to an octagon, which is close to a circle.
+    /// Grow a matte by a radius, or shrink it by a negative one.
     fn grow(&mut self, mut k: TexId, radius: f32) -> TexId {
         let size = self.size();
-        let reach = self.pixels(radius.abs()).round().min(128.0);
-        let diagonal = (reach * 0.293).round();
-        for (axis, reach) in [reach - 2.0 * diagonal, diagonal]
-            .into_iter()
-            .enumerate()
-            .filter(|(_, reach)| *reach > 0.0)
-        {
-            for turn in 0..2 {
-                let u = [(axis * 2) as u32 + turn, reach as u32];
-                k = self.pass(Op::Morph, &[k], size, &u, &[radius.signum()]);
-            }
+        // Without the rounding error of the fraction.
+        let reach = (self.pixels(radius.abs()) + 1e-3).floor() as u32;
+        // An 8K picture with the margin still fits into a texture.
+        let reach = reach.min(255);
+        let steps = super::shape::steps(reach);
+        let sign = [radius.signum()];
+        for step in &steps.round {
+            let [list, count] = self.places(step);
+            k = self.pass(Op::Grow, &[k], size, &[list, count], &sign);
+        }
+        let last = steps.lines.len().saturating_sub(1);
+        for (i, step) in steps.lines.iter().enumerate() {
+            let [list, count] = self.places(step);
+            let (size, out, back) = match i {
+                _ if i == last => (size, 0, steps.margin),
+                0 => (size.map(|s| s + 2 * steps.margin), steps.margin, 0),
+                _ => (size.map(|s| s + 2 * steps.margin), 0, 0),
+            };
+            k = self.pass(Op::Grow, &[k], size, &[list, count, out, back], &sign);
         }
         k
+    }
+
+    /// A list for [`Op::Grow`] and how long it is.
+    fn places(&mut self, places: &[[i32; 2]]) -> [u32; 2] {
+        let at = self.block(places.len() * 2);
+        for (i, p) in places.iter().enumerate() {
+            self.put(at + i * 2, &p.map(|v| v as f32));
+        }
+        [at as u32, places.len() as u32]
     }
 
     fn fit_to_source(&mut self, k: TexId, strength: f32) -> TexId {
@@ -1834,9 +1855,6 @@ impl<'a> Builder<'a> {
             }
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             k = self.clean_matte(b, k, clean, finesse.denoise, MatteCleaning::Noise);
-            k = self.grow(k, finesse.shrink_grow);
-            k = self.grow(k, finesse.open_close);
-            k = self.grow(k, -finesse.open_close);
             if finesse.black_clip != 0.0 || finesse.white_clip != 1.0 {
                 k = self.pass(Op::MatteClip, &[k], size, &[b], &[]);
             }
@@ -1845,6 +1863,9 @@ impl<'a> Builder<'a> {
             if [finesse.shadow, finesse.midtone, finesse.highlight] != [1.0; 3] {
                 k = self.pass(Op::MatteTone, &[k, clean], size, &[b], &[]);
             }
+            k = self.grow(k, finesse.shrink_grow);
+            k = self.grow(k, finesse.open_close);
+            k = self.grow(k, -finesse.open_close);
             k = self.soften(k, finesse.blur);
             self.fit_to(clean, k, finesse.post_filter)
         });

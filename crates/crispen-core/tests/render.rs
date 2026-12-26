@@ -376,6 +376,32 @@ fn matte_finesse_works_on_shapes() {
 }
 
 #[test]
+fn growing_has_the_shape_of_resolve() {
+    // One white pixel, grown by 27.
+    let src = Image::from_fn(81, 540, |x, y| {
+        let v = ((x, y) == (40, 270)) as u8 as f32;
+        [v, v, v, 1.0]
+    });
+    let g = edited(|c| {
+        c.qualifier.enabled = true;
+        c.qualifier.mode = QualifierMode::Rgb;
+        (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.5, 1.0);
+        c.qualifier.finesse.shrink_grow = 0.05;
+    });
+    let out = OutputTransform::default();
+    let view = View::Matte { graph: 0, node: 1 };
+    let m = render_with(&g, &src, ColorSpace::DAVINCI, &out, view);
+    // How far DaVinci Resolve reaches to the right, from the middle row down.
+    let reach = [
+        27, 26, 26, 26, 25, 25, 25, 24, 24, 24, 23, 23, 23, 22, 22, 22, 21, 20, 19, 18, 17, 16, 15,
+    ];
+    for (row, reach) in reach.into_iter().enumerate() {
+        let on = |x: &u32| m.at(*x, 270 + row as u32)[0] > 0.5;
+        assert_eq!((40..81).filter(on).count(), reach + 1, "row {row}");
+    }
+}
+
+#[test]
 fn strong_cleaning_removes_specks_and_holes() {
     // A speck far from a block, and a hole in it.
     let src = Image::from_fn(60, 1080, |x, y| {
