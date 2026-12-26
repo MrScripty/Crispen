@@ -1087,6 +1087,44 @@ fn black_offset_moves_only_the_darkest_tones() {
     }
 }
 
+#[test]
+fn hdr_saturation_stays_smooth_in_extreme_highlights() {
+    // From linear 50 to 3 million, all of one hue.
+    let src = Image::from_fn(400, 1, |x, _| {
+        let v = 50.0 * (x as f32 * 0.04).exp2();
+        [v, v * 0.7, v * 0.5, 1.0]
+    });
+    let mut graph = NodeGraph::default();
+    graph.corrector_mut(1).unwrap().hdr.global.saturation = 2.0;
+    let linear: ColorSpace = "davinci-wg/linear".parse().unwrap();
+    let rq = RenderRequest {
+        graphs: &[&graph],
+        luts: &LutLibrary::default(),
+        source_size: [400, 1],
+        output_size: [400, 1],
+        source_space: linear,
+        timeline: linear,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 0,
+        view: View::Final,
+        frames: 1,
+        keep_timeline: true,
+    };
+    let out = cpu::render(&plan(&rq).unwrap(), &src);
+    let balance = |x: u32| out.at(x, 0)[2] / out.at(x, 0)[0];
+    for x in 1..400 {
+        assert!(out.at(x, 0)[2] < src.at(x, 0)[2], "{x} got more colorful");
+        assert!((balance(x) - balance(x - 1)).abs() < 0.01, "step at {x}");
+    }
+}
+
 fn with_lens(src: &Image, lens: Lens) -> Image {
     let size = [src.width, src.height];
     let rq = RenderRequest {

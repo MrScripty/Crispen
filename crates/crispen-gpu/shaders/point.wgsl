@@ -97,20 +97,37 @@ fn jz_to_xyz(j: vec3<f32>) -> vec3<f32> {
         dot(vec3<f32>(-0.09098281, -0.3127283, 1.5227666), cones));
 }
 
-const BOOST = vec4<f32>(2.38, 4.545, 1.775, 2.461);
+const LIMIT = array<vec3<f32>, 6>(
+    vec3<f32>(48.5656, 0.40491, -0.01716), vec3<f32>(106.5307, 0.31249, -0.01777),
+    vec3<f32>(138.2806, 0.47906, -0.00986), vec3<f32>(196.1102, 0.20183, -0.08289),
+    vec3<f32>(266.7955, 0.49651, -0.0477), vec3<f32>(333.6755, 0.33104, -0.00397));
+
+fn boost(j: vec3<f32>, luma: f32, sat: f32) -> f32 {
+    // atan2 has no value at zero.
+    if all(j.yz == vec2<f32>(0.0)) { return 1.0; }
+    var hue = degrees(atan2(j.z, j.y));
+    hue += select(0.0, 360.0, hue < LIMIT[0].x);
+    hue += select(0.0, 360.0, hue < LIMIT[0].x);
+    var i = 0u;
+    for (var n = 1u; n < 6u; n++) { i = select(i, n, LIMIT[n].x <= hue); }
+    let at = LIMIT[i];
+    let next = LIMIT[(i + 1u) % 6u];
+    let u = (hue - at.x) / (next.x - at.x + select(0.0, 360.0, i == 5u));
+    let limit = mix(at.y, next.y, u) + at.z * u * (1.0 - u);
+    let light = min(j.x, 1.0);
+    let jz = 0.44 * light / (1.0 - 0.56 * light);
+    let near = length(j.yz) / (limit * pow(max(jz, 1e-9), 0.4));
+    let more = 3.0 * (sat - 1.0) * min(luma + 2.0 * near, 1.0);
+    return max((1.0 + more) / (1.0 + more * near), 1.0);
+}
 
 fn saturate_even(b: u32, v: vec3<f32>, sat: f32) -> vec3<f32> {
-    if dot(p3(b + N_HDR_TO_XYZ + 3u), v) <= 0.0 { return v; }
-    var k = sat;
-    if sat > 1.0 {
-        let high = max(max(max(v.x, v.y), v.z), 1e-9);
-        let purity = 1.0 - max(min(min(v.x, v.y), v.z), 0.0) / high;
-        let more = min(sat, 3.0) - 1.0;
-        let left = 1.0 - powr(vec3<f32>(purity), BOOST.y).x;
-        let fade = powr(vec3<f32>(left), BOOST.z).x;
-        k = 1.0 + BOOST.x * more * fade / (1.0 + BOOST.w * more * purity);
-    }
+    let luma = dot(p3(b + N_HDR_TO_XYZ + 3u), v);
+    if luma <= 0.0 { return v; }
     let j = jz_from_xyz(max(apply(b + N_HDR_TO_XYZ, v), vec3<f32>(0.0)));
+    var k = sat;
+    if sat > 1.0 { k = boost(j, luma, sat); }
+    if k == 1.0 { return v; }
     let o = jz_to_xyz(j * vec3<f32>(1.0, k, k));
     return apply(b + N_HDR_FROM_XYZ, max(o, vec3<f32>(0.0)));
 }

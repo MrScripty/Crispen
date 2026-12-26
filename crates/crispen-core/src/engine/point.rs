@@ -230,26 +230,49 @@ mod jzazbz {
     }
 }
 
-/// How a saturation above one fades out toward pure colors, fitted to renders of
-/// DaVinci Resolve: strength, two exponents, and a slowdown of strong boosts.
-const BOOST: [f32; 4] = [2.38, 4.545, 1.775, 2.461];
+/// How colorful a boost can make a color: `[hue in degrees, limit, bend of the
+/// line to the next corner]` in JzAzBz, at a lightness `Jz` of one. Measured in
+/// renders of DaVinci Resolve.
+const LIMIT: [[f32; 3]; 6] = [
+    [48.5656, 0.404_91, -0.017_16],
+    [106.5307, 0.312_49, -0.017_77],
+    [138.2806, 0.479_06, -0.009_86],
+    [196.1102, 0.201_83, -0.082_89],
+    [266.7955, 0.496_51, -0.047_7],
+    [333.6755, 0.331_04, -0.003_97],
+];
+
+/// Factor on the colorfulness of `[light, a, b]` for a saturation above one. It
+/// fades out toward the limit of the hue, and in dark colors near grey, where it
+/// would raise noise. `luma`: linear luminance.
+fn boost([light, a, b]: Rgb, luma: f32, sat: f32) -> f32 {
+    let hue = (b.atan2(a).to_degrees() - LIMIT[0][0]).rem_euclid(360.0) + LIMIT[0][0];
+    let i = LIMIT.iter().rposition(|c| c[0] <= hue).unwrap_or(0);
+    let ([from, low, bend], next) = (LIMIT[i], LIMIT[(i + 1) % 6]);
+    let u = (hue - from) / (next[0] - from).rem_euclid(360.0);
+    let limit = mix(low, next[1], u) + bend * u * (1.0 - u);
+    // Jz of the published space; `light` is one at 10,000 nits, where it stops.
+    let light = light.min(1.0);
+    let jz = 0.44 * light / (1.0 - 0.56 * light);
+    let near = a.hypot(b) / (limit * jz.max(1e-9).powf(0.4));
+    let more = 3.0 * (sat - 1.0) * (luma + 2.0 * near).min(1.0);
+    ((1.0 + more) / (1.0 + more * near)).max(1.0)
+}
 
 /// Move a color away from or toward the grey of the same lightness.
 fn saturate_even(q: Params, b: usize, v: Rgb, sat: f32) -> Rgb {
-    let to_xyz = q.m3(b + node::HDR_TO_XYZ);
-    if dot(q.v3(b + node::HDR_TO_XYZ + 3), v) <= 0.0 {
+    let luma = dot(q.v3(b + node::HDR_TO_XYZ + 3), v);
+    if luma <= 0.0 {
         return v;
     }
-    let mut k = sat;
-    if sat > 1.0 {
-        let high = v[0].max(v[1]).max(v[2]).max(1e-9);
-        let purity = 1.0 - v[0].min(v[1]).min(v[2]).max(0.0) / high;
-        let more = sat.min(3.0) - 1.0;
-        let fade = (1.0 - purity.powf(BOOST[1])).max(0.0).powf(BOOST[2]);
-        k = 1.0 + BOOST[0] * more * fade / (1.0 + BOOST[3] * more * purity);
+    let to_xyz = q.m3(b + node::HDR_TO_XYZ);
+    let jz = jzazbz::from_xyz(apply(to_xyz, v).map(|c| c.max(0.0)));
+    let k = if sat > 1.0 { boost(jz, luma, sat) } else { sat };
+    // At its limit a color stays as it is, also outside the visible ones.
+    if k == 1.0 {
+        return v;
     }
-    let [light, a, b_] = jzazbz::from_xyz(apply(to_xyz, v).map(|c| c.max(0.0)));
-    let out = jzazbz::to_xyz([light, a * k, b_ * k]);
+    let out = jzazbz::to_xyz([jz[0], jz[1] * k, jz[2] * k]);
     apply(q.m3(b + node::HDR_FROM_XYZ), out.map(|c| c.max(0.0)))
 }
 
