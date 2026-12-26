@@ -296,8 +296,12 @@ fn balance(q: Params, b: usize, v: Rgb, [x, y]: [f32; 2], share: f32) -> Rgb {
 fn hdr_wheels(q: Params, b: usize, lin: Rgb) -> Rgb {
     let weights = q.v3(b + node::HDR_TO_XYZ + 3);
     let luma = dot(weights, lin);
-    let stops = (luma.max(1e-6) / 0.18).log2();
-    let more = q.f(b + node::HDR_CONTRAST) * (stops - q.f(b + node::HDR_PIVOT));
+    // In noise around black the channels cancel out. Lowering the contrast would
+    // blow it up by its luminance, so negative channels count as positive here.
+    let stops = (dot(weights, lin.map(f32::abs)).max(1e-6) / 0.18).log2();
+    let past = stops - q.f(b + node::HDR_PIVOT);
+    // Contrast ends 16 stops above the pivot.
+    let more = (q.f(b + node::HDR_CONTRAST) * past).min((16.0 - past).max(0.0));
     // Exposure and balance.
     let mut sum = q.v3(b + node::HDR_GLOBAL);
     sum[0] += more;

@@ -2117,10 +2117,12 @@ impl<'a> Builder<'a> {
         };
         self.put(at + node::HDR_GLOBAL, &gains(&h.global));
         self.params[at + node::HDR_SAT] = h.global.saturation;
-        self.put(
-            at + node::HDR_CONTRAST,
-            &[h.contrast.max(0.0) - 1.0, h.pivot],
-        );
+        let slope = if h.contrast > 1.0 {
+            h.contrast.powi(4)
+        } else {
+            h.contrast.max(0.0)
+        };
+        self.put(at + node::HDR_CONTRAST, &[slope - 1.0, h.pivot]);
         self.params[at + node::HDR_BLACK] = h.black_offset * BLACK_OFFSET;
         let zones = h.zones();
         let mut ramps = [[0.0; 2]; 6];

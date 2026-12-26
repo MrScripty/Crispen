@@ -1087,21 +1087,16 @@ fn black_offset_moves_only_the_darkest_tones() {
     }
 }
 
-#[test]
-fn hdr_saturation_stays_smooth_in_extreme_highlights() {
-    // From linear 50 to 3 million, all of one hue.
-    let src = Image::from_fn(400, 1, |x, _| {
-        let v = 50.0 * (x as f32 * 0.04).exp2();
-        [v, v * 0.7, v * 0.5, 1.0]
-    });
+/// Render a row of linear colors through one node, without a display transform.
+fn linear_row(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
     let mut graph = NodeGraph::default();
-    graph.corrector_mut(1).unwrap().hdr.global.saturation = 2.0;
+    edit(graph.corrector_mut(1).unwrap());
     let linear: ColorSpace = "davinci-wg/linear".parse().unwrap();
     let rq = RenderRequest {
         graphs: &[&graph],
         luts: &LutLibrary::default(),
-        source_size: [400, 1],
-        output_size: [400, 1],
+        source_size: [src.width, 1],
+        output_size: [src.width, 1],
         source_space: linear,
         timeline: linear,
         output: &OutputTransform::default(),
@@ -1117,7 +1112,43 @@ fn hdr_saturation_stays_smooth_in_extreme_highlights() {
         frames: 1,
         keep_timeline: true,
     };
-    let out = cpu::render(&plan(&rq).unwrap(), &src);
+    cpu::render(&plan(&rq).unwrap(), src)
+}
+
+#[test]
+fn low_hdr_contrast_does_not_blow_up_noise_around_black() {
+    let noise: [[f32; 3]; 4] = [
+        [0.001; 3],
+        [-0.001; 3],
+        [0.001, -0.0004, 0.0008],
+        [-0.0009, 0.0003, 0.001],
+    ];
+    let src = Image::from_fn(4, 1, |x, _| {
+        let [r, g, b] = noise[x as usize];
+        [r, g, b, 1.0]
+    });
+    let out = linear_row(&src, |c| c.hdr.contrast = 0.5);
+    let grey = out.at(0, 0)[0];
+    assert!((grey - (0.18f32 * 0.001).sqrt()).abs() < 1e-4, "{grey}");
+    for x in 0..4 {
+        let most = out.at(x, 0)[..3].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(
+            most < 1.5 * grey,
+            "{:?} became {:?}",
+            src.at(x, 0),
+            out.at(x, 0)
+        );
+    }
+}
+
+#[test]
+fn hdr_saturation_stays_smooth_in_extreme_highlights() {
+    // From linear 50 to 3 million, all of one hue.
+    let src = Image::from_fn(400, 1, |x, _| {
+        let v = 50.0 * (x as f32 * 0.04).exp2();
+        [v, v * 0.7, v * 0.5, 1.0]
+    });
+    let out = linear_row(&src, |c| c.hdr.global.saturation = 2.0);
     let balance = |x: u32| out.at(x, 0)[2] / out.at(x, 0)[0];
     for x in 1..400 {
         assert!(out.at(x, 0)[2] < src.at(x, 0)[2], "{x} got more colorful");

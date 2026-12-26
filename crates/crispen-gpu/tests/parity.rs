@@ -526,7 +526,7 @@ fn every_tool_matches_the_reference() {
     for offset in [0.4, -0.4] {
         cases.push(Case::new(format!("black offset {offset}"), |c| {
             c.hdr.black_offset = offset;
-            (c.hdr.contrast, c.hdr.pivot) = (1.0 + offset, -0.5);
+            (c.hdr.contrast, c.hdr.pivot) = ([1.1, 0.6][usize::from(offset < 0.0)], -0.5);
             (c.hdr.shadow.exposure, c.hdr.dark.exposure) = (2.5, 2.0);
         }));
     }

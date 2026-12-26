@@ -2201,7 +2201,7 @@ fn hdr(ui: &mut Ui, r: Rect, h: &mut HdrWheels, added: &mut bool) {
         "Contrast",
         "hdr.contrast",
         &mut h.contrast,
-        &number(0.0, 3.0, 1.0).speed(0.003),
+        &number(0.0, 2.0, 1.0).speed(0.001),
     );
     ui.field(
         rect(row.x + 132.0, row.y, 104.0, 24.0),
