@@ -226,16 +226,31 @@ fn contrast(b: u32, flags: u32, x: vec4<f32>) -> vec4<f32> {
     return pivot + size * s_curve(b, (x - pivot) / size, beyond);
 }
 
-fn shadows_highlights(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
-    let around = area.x * dot(LUMA, x) + area.y;
-    let y = clamp(abs(around), 0.002, 1.0);
-    let low = -log2(y) * (0.405 - y * (0.17 + 0.04 * y));
-    let high = 1.0 - pow1(1.0 - y, P[b + N_HIGHLIGHT_KNEE]);
-    let stops = vec2<f32>(low * P[b + N_SHADOWS], high * P[b + N_HIGHLIGHTS]);
-    let rise = max(stops, vec2<f32>(0.0));
-    let fall = min(stops, vec2<f32>(0.0));
-    let up = exp2(rise.x + rise.y);
-    return x * up - around * up * (1.0 - exp2(fall.x + fall.y));
+// See shadows, highlights and tones in point.rs.
+fn shadows(y: f32, power: f32, end: f32) -> f32 {
+    let t = 8.0 * y - 7.5;
+    if t >= 1.0 { return 0.0; }
+    if t <= 0.0 { return (1.0 - y / 2.0) * (pow1(y, power) - y); }
+    return end * (1.0 - t) * (1.0 - t * (0.592 - 0.127 * t));
+}
+
+fn highlights(y: f32, power: f32, end: f32) -> f32 {
+    if y > 1.875 { return end * max(2.0 - y, 0.0) * 8.0; }
+    return y / 2.0 * (2.0 - 2.0 * pow1(1.0 - y / 2.0, power) - y);
+}
+
+fn tones(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
+    let own = dot(LUMA, x);
+    let y = area.x * own + area.y;
+    var ratio = mix(P[b + N_BLACKS], P[b + N_BLACKS + 1u], max(y / 0.004, 0.0));
+    if y >= 0.004 {
+        let low = shadows(y, P[b + N_SHADOWS], P[b + N_TONE_ENDS]);
+        let high = highlights(y, P[b + N_HIGHLIGHTS], P[b + N_TONE_ENDS + 1u]);
+        ratio = 1.0 + (low + high) / y;
+    }
+    let o = x * max(ratio, 1.0) - y * (1.0 - min(ratio, 1.0));
+    let now = dot(LUMA, o);
+    return o + P[b + N_DETAIL] * max(now * (2.0 - now), 0.0) * (own - y);
 }
 
 fn color_boost(b: u32, x: vec3<f32>) -> vec3<f32> {
@@ -464,7 +479,7 @@ const ALONE = vec2<f32>(1.0, 0.0);
 fn grade(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
     let flags = pu(b + N_FLAGS);
     var o = before_tone(b, flags, x);
-    if (flags & F_TONE) != 0u { o = shadows_highlights(b, o, area); }
+    if (flags & F_TONE) != 0u { o = tones(b, o, area); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
     if (flags & F_HDR) != 0u {
         let t = tf(b + N_TF);

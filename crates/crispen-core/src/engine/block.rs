@@ -68,7 +68,9 @@ block! {
         S_CURVE: 7,
         // Tables of red, green and blue.
         LOG: 3,
-        SHADOWS: 1, HIGHLIGHTS: 1, HIGHLIGHT_KNEE: 1, BOOST: 1,
+        // Exponents of shadows and highlights; what they change where they fade out;
+        // their factors in black and just above; the amount of midtone detail.
+        SHADOWS: 1, HIGHLIGHTS: 1, TONE_ENDS: 2, BLACKS: 2, DETAIL: 1, BOOST: 1,
         SATURATION: 9,
         MIXER: 9,
         CURVES: 4,
