@@ -371,6 +371,7 @@ fn every_tool_matches_the_reference() {
                 stroke(&[], true),
             ];
             c.qualifier.adaptive = true;
+            c.qualifier.grid = true;
             c.qualifier.luma_round = 0.7;
             c.primaries.saturation = 0.2;
         }),

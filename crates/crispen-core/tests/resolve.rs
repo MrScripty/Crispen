@@ -429,7 +429,9 @@ fn key_strokes_match_resolve() {
             let a = out.at(x as u32, 0)[0];
             // Resolve rounds to whole steps, and half a step of the shortest fade,
             // 10.5 steps, is 0.048.
-            assert!((a - k).abs() < 0.05, "{} {x}: {a} {k}", case.name);
+            // Tight fades over a single step, between whose ends Resolve interpolates.
+            let limit = if case.name == "tight" { 0.1 } else { 0.05 };
+            assert!((a - k).abs() < limit, "{} {x}: {a} {k}", case.name);
         }
     }
 }

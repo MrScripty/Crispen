@@ -2489,10 +2489,7 @@ impl<'a> Builder<'a> {
         let all = [first as f32, strokes.len() as f32, q.luma_round];
         self.put(at + node::Q_STROKES, &all);
         for (i, (samples, subtract)) in strokes.into_iter().enumerate() {
-            let hull = convex_hull(samples.iter().map(|s| [s[1], s[2]]));
-            let lum = samples.iter().map(|s| s[0]);
-            let low = lum.clone().fold(f32::INFINITY, f32::min);
-            let high = lum.fold(f32::NEG_INFINITY, f32::max);
+            let (hull, [low, high]) = q.stroke_extent(samples);
             // Taking colors away reaches less far, as in Resolve: 11 steps of luminance
             // below and 10 above, where adding fades over 51.
             let [near, far] = if subtract {

@@ -263,7 +263,7 @@ fn analysis_tools_reach_their_goal() {
     let [sky, ground] = key(&floor, StrokeUse::Subtract);
     assert!(sky > 0.95 && ground < 0.05, "{sky} {ground}");
     let q = &s.project().grade(t).unwrap().graph.corrector(1).unwrap();
-    assert!(q.qualifier.adaptive && q.qualifier.strokes.len() == 2);
+    assert!(q.qualifier.adaptive && q.qualifier.grid && q.qualifier.strokes.len() == 2);
     let hsl = QualifierMode::Hsl;
     let wrong = s.pick_qualifier(t, 1, 0, &[[0.5; 2]], hsl, StrokeUse::Add);
     assert!(wrong.is_err());

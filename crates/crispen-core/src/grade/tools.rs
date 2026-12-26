@@ -616,6 +616,9 @@ params! {
         /// Fade over a longer distance the more colorful a stroke is, so that greys
         /// stay out. A softness of 0.2 is then what DaVinci Resolve starts with.
         adaptive: bool = false,
+        /// Widen every sample to the cell around it in DaVinci Resolve's tables of 256
+        /// steps, as Resolve does. The tolerances count from the cell's border.
+        grid: bool = false,
         /// [`KeyShape`] has useful values for the next five.
         ///
         /// How far from the samples' hue and saturation a color is still fully
@@ -689,8 +692,11 @@ params! {
     }
 }
 
-/// Steps of DaVinci Resolve's table of blue and red differences per unit of them.
+/// Steps of DaVinci Resolve's tables per unit of blue and red difference, and of
+/// luminance, whose table starts below black.
 const KEY_STEPS: f32 = 128.0 * 0.9;
+const KEY_LUMA_STEPS: f32 = 256.0 * 0.9;
+const KEY_LUMA_START: f32 = 256.0 * 0.05;
 
 /// The smallest convex outline around points, counterclockwise.
 pub fn convex_hull(points: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
@@ -728,6 +734,30 @@ impl Qualifier {
             .filter(|s| !s.0.is_empty())
     }
 
+    /// The outline of a stroke in blue and red difference, and its range of luminance.
+    pub(crate) fn stroke_extent(&self, samples: &[[f32; 3]]) -> (Vec<[f32; 2]>, [f32; 2]) {
+        let cell = |v: f32, steps: f32, start: f32| {
+            let at = (v * steps + start).floor();
+            [at, at + 1.0].map(|c| (c - start) / steps)
+        };
+        let mut corners = Vec::with_capacity(samples.len() * 4);
+        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
+        for &[l, u, v] in samples {
+            let ([low, high], us, vs) = if self.grid {
+                (
+                    cell(l, KEY_LUMA_STEPS, KEY_LUMA_START),
+                    cell(u, KEY_STEPS, 0.0),
+                    cell(v, KEY_STEPS, 0.0),
+                )
+            } else {
+                ([l; 2], [u; 2], [v; 2])
+            };
+            range = [range[0].min(low), range[1].max(high)];
+            corners.extend(us.iter().flat_map(|u| vs.map(|v| [*u, v])));
+        }
+        (convex_hull(corners.into_iter()), range)
+    }
+
     /// Over what distance the key fades around a stroke with this outline.
     pub(crate) fn stroke_softness(&self, hull: &[[f32; 2]]) -> f32 {
         if !self.adaptive {
@@ -735,15 +765,22 @@ impl Qualifier {
         }
         // Resolve's rule, from its distance between the outline and grey.
         let grey = distance_to_outline(hull) * KEY_STEPS;
-        let steps = (0.67 * (grey - 10.6)).max(2.5);
+        let near = if self.grid { 10.0 } else { 10.6 };
+        let steps = (0.67 * (grey - near)).max(2.5);
         steps / KEY_STEPS * self.softness / Self::default().softness
     }
 
     /// Change the samples of a 3D key by a stroke.
     pub fn add_stroke(&mut self, samples: Vec<[f32; 3]>, how: StrokeUse) {
         if how == StrokeUse::Replace {
-            let fresh = self.samples.is_empty() && self.strokes.is_empty();
-            self.adaptive |= fresh && self.softness == Self::default().softness;
+            let d = Self::default();
+            let shape = |q: &Self| {
+                let luma = [q.luma_tolerance, q.luma_softness, q.luma_round];
+                ([q.tolerance, q.softness], luma, q.adaptive, q.grid)
+            };
+            if self.samples.is_empty() && self.strokes.is_empty() && shape(self) == shape(&d) {
+                self.set_shape(KeyShape::Flat);
+            }
             (self.samples, self.strokes) = (samples, Vec::new());
         } else {
             let subtract = how == StrokeUse::Subtract;
@@ -754,23 +791,19 @@ impl Qualifier {
     pub fn set_shape(&mut self, shape: KeyShape) {
         let d = Self::default();
         self.adaptive = matches!(shape, KeyShape::Flat | KeyShape::Soft);
+        self.grid = true;
+        let (step, luma_step) = (1.0 / KEY_STEPS, 1.0 / KEY_LUMA_STEPS);
         let v = match shape {
-            KeyShape::Flat => [
-                d.tolerance,
-                d.softness,
-                d.luma_tolerance,
-                d.luma_softness,
-                0.0,
-            ],
+            KeyShape::Flat => [step, d.softness, d.luma_tolerance, d.luma_softness, 0.0],
             KeyShape::Soft => [
-                d.tolerance,
+                step,
                 d.softness * 1.225,
                 d.luma_tolerance,
                 d.luma_softness,
                 1.0,
             ],
-            KeyShape::Tight => [0.0049, 0.0087, 0.0022, 0.0043, 0.0],
-            KeyShape::Luma => [4.0, d.softness, 0.0022, 0.0043, 0.0],
+            KeyShape::Tight => [0.0, step, 0.0, luma_step, 0.0],
+            KeyShape::Luma => [4.0, d.softness, 0.0, luma_step, 0.0],
         };
         [
             self.tolerance,
