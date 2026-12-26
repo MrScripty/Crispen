@@ -177,7 +177,8 @@ fn hdr_wheels(b: u32, lin: vec3<f32>) -> vec3<f32> {
 
 fn lgg(x: vec4<f32>, offset: vec4<f32>, lift: vec4<f32>, gain: vec4<f32>, inv_gamma: vec4<f32>) -> vec4<f32> {
     let v = gain * (x + lift * (1.0 - x)) + offset;
-    return select(v, pow(max(v, vec4<f32>(1e-30)), inv_gamma), v > vec4<f32>(0.0));
+    // Mirrored below zero, so dark colors stay in order.
+    return sign(v) * pow(max(abs(v), vec4<f32>(1e-30)), inv_gamma);
 }
 
 fn primaries(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
@@ -449,12 +450,9 @@ fn despill(b: u32, x: vec3<f32>) -> vec3<f32> {
 fn before_tone(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
     var o = x;
     if (flags & F_DESPILL) != 0u { o = despill(b, o); }
-    if (flags & (F_WHITE | F_HDR)) != 0u {
+    if (flags & F_WHITE) != 0u {
         let t = tf(b + N_TF);
-        var lin = decode(t, o);
-        if (flags & F_WHITE) != 0u { lin = apply(b + N_WHITE, lin); }
-        if (flags & F_HDR) != 0u { lin = hdr_wheels(b, lin); }
-        o = encode(t, lin);
+        o = encode(t, apply(b + N_WHITE, decode(t, o)));
     }
     return o;
 }
@@ -467,6 +465,10 @@ fn grade(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
     var o = before_tone(b, flags, x);
     if (flags & F_TONE) != 0u { o = shadows_highlights(b, o, area); }
     if (flags & F_BOOST) != 0u { o = color_boost(b, o); }
+    if (flags & F_HDR) != 0u {
+        let t = tf(b + N_TF);
+        o = encode(t, hdr_wheels(b, decode(t, o)));
+    }
     if (flags & (F_PRIMARY | F_CONTRAST | F_CURVES)) != 0u { o = primaries(b, flags, o); }
     if (flags & F_LOG_WHEELS) != 0u {
         o = vec3<f32>(curve(pu(b + N_LOG), o.x), curve(pu(b + N_LOG + 1u), o.y), curve(pu(b + N_LOG + 2u), o.z));

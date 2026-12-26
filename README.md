@@ -242,7 +242,8 @@ Linux; `CRISPEN_BRAW` names another one.
 
 The controls were measured against DaVinci Resolve Studio 20.3.2 with a chart of
 about half a million colors, one node, float OpenEXR in and out. Differences are
-shares of the 0 to 1 signal range, for colors inside it.
+shares of the 0 to 1 signal range, for colors inside it. From -0.5 to 2, lift, gamma,
+gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 
 | | Typical | Largest |
 |---|---|---|
@@ -253,7 +254,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Contrast, up to 1.5 | 0.0009 | 0.002 |
 | Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
 | Color boost, apart from Resolve's dither of up to 0.001 | below 0.0001 | 0.0002 |
-| Several of these in one node | 0.002 | 0.038 |
+| Up to nine color tools in one node, without curves | 0.002 | 0.007 for 99 percent of colors |
 | HDR wheels: exposure and black offset | 0.0004 | 0.003 |
 | HDR wheels: contrast from 0.5 to 2, for visible colors | below 0.0001 | 0.001 for 99 percent of colors |
 | HDR wheels: balance of any strength, saturation up to 1, for colors without a channel near black | below 0.0001 | 0.0013 for 99 percent of colors |
@@ -299,6 +300,9 @@ Crispen differs from Resolve on purpose here:
   them half a step too low from a table of 1024 values. That darkens by about
   0.0005 times the slope, also where a wheel does nothing. Crispen leaves it out;
   without it the wheels differ by 0.0001 for 99 percent of colors.
+- White balance comes first in a node and works on light. In Resolve it follows color
+  boost and works on the signal. Every other color tool measured here, from shadows and
+  highlights to the color slice, runs in Resolve's order.
 - Curves are evaluated exactly. Resolve reads them from a table that is stretched
   by 3 percent, which is most of the difference above; a sharp curve through four
   points differs by up to 0.095.
