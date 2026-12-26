@@ -10,8 +10,8 @@ use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
-    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, Follower, GRID, Looks, Model,
-    Point, SIDE, SeeDepth, Segment, SegmentError, View, select,
+    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, Files, FindFaces, Follower, GRID, Looks,
+    Model, Point, Recall, SIDE, SeeDepth, Segment, SegmentError, Tracker, View, select,
 };
 use serde::Serialize;
 
@@ -67,7 +67,7 @@ impl Finder {
     /// `engine` renders.
     fn model(&self, engine: &Engine) -> Result<Arc<dyn Segment>> {
         opened(&self.model, || {
-            let other = |files: [&[u8]; 4]| engine.object_network(files);
+            let other = |files: Files<'_>| engine.object_network(files);
             Ok(Arc::new(Model::open_with(&crate::model_folder(), other)?))
         })
     }
@@ -554,6 +554,13 @@ impl Work {
         let start = self.masks.get(self.clip.id, &self.mask, from);
         let outline = start.ok_or_else(|| no_outline(from))?.values();
         let mut last = self.picture(from)?;
+        let mut done = Ok(());
+        let mut remember = |recall: Recall| {
+            done = self.recall(&*model, recall, from, frames, &outline);
+        };
+        if model.recall(&mut remember) {
+            return done;
+        }
         let look = |sharing, frame, picture: &Image| {
             let (finder, clip) = (&self.finder, &self.clip);
             let view = finder.view(&*model, sharing, clip, frame, picture)?;
@@ -582,6 +589,37 @@ impl Work {
         self.sibling().study(frames, &look, &mut find)?;
         if follower.missed() > 0 {
             self.job.lost.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Follow with the model's own memory.
+    fn recall(
+        &self,
+        model: &dyn Segment,
+        recall: Recall,
+        from: u32,
+        frames: &[u32],
+        outline: &[f32],
+    ) -> Result<()> {
+        let (finder, masks, job) = (&self.finder, &self.masks, &self.job);
+        let (clip, mask) = (&self.clip, &self.mask);
+        let look =
+            |sharing, frame, picture: &Image| finder.view(model, sharing, clip, frame, picture);
+        let first = look(1, from, &*self.sibling().picture(from)?)?;
+        let mut tracker = Tracker::new(recall, from, &first, outline)?;
+        let mut find = |frame, _: Arc<Image>, view: Arc<View>| {
+            for (f, outline) in tracker.next(frame, &view)? {
+                masks.insert(clip.id, mask, f, Mask::new(&outline));
+                job.found(f);
+            }
+            let missed = tracker.missed();
+            job.missed.store(missed as u32, Ordering::Relaxed);
+            Ok(true)
+        };
+        self.sibling().study(frames, &look, &mut find)?;
+        if tracker.missed() > 0 {
+            job.lost.store(true, Ordering::Relaxed);
         }
         Ok(())
     }

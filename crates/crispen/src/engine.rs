@@ -236,12 +236,18 @@ impl Engine {
     #[cfg(all(feature = "objects", feature = "gpu"))]
     pub(crate) fn object_network(
         &self,
-        [study, study_weights, outline, outline_weights]: [&[u8]; 4],
+        files: crispen_segment::Files,
     ) -> Option<crispen_segment::Elsewhere> {
         let ctx = self.network_gpu()?;
-        let (study, outline) = rayon::join(
-            || crispen_gpu::ObjectEncoder::new(ctx, study, study_weights),
-            || crispen_gpu::OutlineNetwork::new(ctx, outline, outline_weights),
+        let ([study, study_weights], [outline, outline_weights]) = (files.study, files.outline);
+        let ((study, outline), memory) = rayon::join(
+            || {
+                rayon::join(
+                    || crispen_gpu::ObjectEncoder::new(ctx, study, study_weights),
+                    || crispen_gpu::OutlineNetwork::new(ctx, outline, outline_weights),
+                )
+            },
+            || crispen_gpu::ObjectMemory::new(ctx, files.memory?),
         );
         let (study, outline) = (study?, outline?);
         Some(crispen_segment::Elsewhere {
@@ -252,8 +258,13 @@ impl Engine {
                     return Err(format!("no more than {most} points can be used"));
                 }
                 let o = outline.run(&view.0, points).map_err(|e| e.to_string())?;
-                Ok((o.scores, o.outlines))
+                Ok(crispen_segment::Drawn {
+                    scores: o.scores,
+                    outlines: o.outlines,
+                    notes: o.notes,
+                })
             }),
+            memory: memory.map(|m| Box::new(Remembering(m)) as Box<dyn crispen_segment::Memory>),
         })
     }
 
@@ -267,7 +278,10 @@ impl Engine {
     }
 
     #[cfg(all(feature = "objects", not(feature = "gpu")))]
-    pub(crate) fn object_network(&self, _: [&[u8]; 4]) -> Option<crispen_segment::Elsewhere> {
+    pub(crate) fn object_network(
+        &self,
+        _: crispen_segment::Files,
+    ) -> Option<crispen_segment::Elsewhere> {
         None
     }
 
@@ -867,4 +881,47 @@ fn quantize(i: &Image, scale: f32) -> impl Iterator<Item = f32> + '_ {
 pub(crate) fn fit([w, h]: [u32; 2], [mw, mh]: [u32; 2]) -> [u32; 2] {
     let k = (mw as f64 / w as f64).min(mh as f64 / h as f64).min(1.0);
     [w, h].map(|v| ((v as f64 * k).round() as u32).max(1))
+}
+
+/// The network's memory on the GPU.
+#[cfg(all(feature = "objects", feature = "gpu"))]
+struct Remembering(crispen_gpu::ObjectMemory);
+
+#[cfg(all(feature = "objects", feature = "gpu"))]
+fn kept(k: &crispen_segment::Kept) -> std::result::Result<&crispen_gpu::Remembered, String> {
+    k.downcast_ref()
+        .ok_or_else(|| "this was kept by another memory".into())
+}
+
+#[cfg(all(feature = "objects", feature = "gpu"))]
+impl crispen_segment::Memory for Remembering {
+    fn presence(&self, notes: &[f32]) -> f32 {
+        self.0.presence(notes)
+    }
+
+    fn remember(
+        &self,
+        view: &crispen_segment::View,
+        outline: &[f32],
+        note: Option<&[f32]>,
+        given: bool,
+    ) -> std::result::Result<crispen_segment::Kept, String> {
+        let r = self.0.remember(&view.0, outline, note, given);
+        Ok(Arc::new(r.map_err(|e| e.to_string())?))
+    }
+
+    fn recall(
+        &self,
+        view: &crispen_segment::View,
+        (first, age): (&crispen_segment::Kept, u32),
+        pictures: &[&crispen_segment::Kept],
+        pointers: &[(&crispen_segment::Kept, u32)],
+    ) -> std::result::Result<crispen_segment::View, String> {
+        let pictures = pictures.iter().map(|k| kept(k));
+        let pictures = pictures.collect::<std::result::Result<Vec<_>, _>>()?;
+        let pointers = pointers.iter().map(|(k, age)| Ok((kept(k)?, *age)));
+        let pointers = pointers.collect::<std::result::Result<Vec<_>, String>>()?;
+        let seen = (self.0).recall(&view.0, (kept(first)?, age), &pictures, &pointers);
+        seen.map(crispen_segment::View).map_err(|e| e.to_string())
+    }
 }

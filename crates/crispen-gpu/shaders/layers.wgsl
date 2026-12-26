@@ -26,7 +26,7 @@ struct Step {
     queries: u32,
     keys: u32,
     // Attention: how many keys of a rectangle mean something, where scores are kept,
-    // the first head to work on, and how many together.
+    // the first head to work on or where shares are kept, and how many together.
     count: u32,
     scores: u32,
     head: u32,
@@ -448,4 +448,199 @@ fn compare(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     V[S.dst + i] = vec4<F>(fit);
+}
+
+// Attention with a single wide head to very many keys, one grid of them after the other.
+// The place `offsets` holds how many whole grids of keys there are, and how many single
+// ones after them; NOTHING means one grid. Counts are whole fours. First comes how well
+// queries fit the keys of grid `count`, in squares of eight by eight.
+const WIDE: u32 = 64u;
+// Each grid is divided into parts, whose findings are kept by themselves: for eight
+// queries the logarithms of their weights, and then the means of what they found.
+const PARTS: u32 = 4u;
+const PART: u32 = 8u + 8u * WIDE;
+
+fn grids(at: u32) -> vec2<u32> { return vec2<u32>(vec2<f32>(V[at].xy)); }
+
+fn keys_here() -> u32 {
+    let whole = S.size.x * S.size.y;
+    if S.offsets == NOTHING { return whole; }
+    let g = grids(S.offsets);
+    return select(select(0u, g.y, S.count == g.x), whole, S.count < g.x);
+}
+
+fn four(at: u32) -> mat4x4<F> {
+    return mat4x4<F>(V[at], V[at + WIDE], V[at + 2u * WIDE], V[at + 3u * WIDE]);
+}
+
+fn more(sum: mat4x4<f32>, m: mat4x4<F>) -> mat4x4<f32> {
+    return mat4x4<f32>(sum[0] + vec4<f32>(m[0]), sum[1] + vec4<f32>(m[1]), sum[2] + vec4<f32>(m[2]), sum[3] + vec4<f32>(m[3]));
+}
+
+@compute @workgroup_size(8, 8)
+fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
+    let queries = S.size.x * S.size.y;
+    if id.x * 8u >= queries || id.y * 8u >= keys_here() { return; }
+    let q = S.src + id.x * 8u * WIDE;
+    let k = S.plus + (S.count * queries + id.y * 8u) * WIDE;
+    var a = mat4x4<f32>();
+    var b = mat4x4<f32>();
+    var c = mat4x4<f32>();
+    var d = mat4x4<f32>();
+    for (var g = 0u; g < WIDE; g++) {
+        let q1 = four(q + g);
+        let q2 = four(q + 4u * WIDE + g);
+        let k1 = transpose(four(k + g));
+        let k2 = transpose(four(k + 4u * WIDE + g));
+        a = more(a, k1 * q1);
+        b = more(b, k2 * q1);
+        c = more(c, k1 * q2);
+        d = more(d, k2 * q2);
+    }
+    if id.y * 8u + 4u >= keys_here() {
+        // Only the first four are there.
+        let never = vec4<f32>(-9e5);
+        b = mat4x4<f32>(never, never, never, never);
+        d = b;
+    }
+    let dst = S.head + (id.x * (queries / 8u) + id.y) * 16u;
+    for (var n = 0u; n < 4u; n++) {
+        V[dst + n] = vec4<F>(a[n] / 16.0);
+        V[dst + 4u + n] = vec4<F>(b[n] / 16.0);
+        V[dst + 8u + n] = vec4<F>(c[n] / 16.0);
+        V[dst + 12u + n] = vec4<F>(d[n] / 16.0);
+    }
+}
+
+// What four queries found: groups of channels by columns of queries.
+struct Gained {
+    // The score near the largest so far that weights are relative to.
+    high: vec4<f32>,
+    weight: vec4<f32>,
+    one: mat4x4<f32>,
+    two: mat4x4<f32>,
+}
+
+fn gain(before: Gained, scores: mat4x4<f32>, one: mat4x4<f32>, two: mat4x4<f32>) -> Gained {
+    var o = before;
+    let t = transpose(scores);
+    let top = max(max(t[0], t[1]), max(t[2], t[3]));
+    let up = top > o.high + 16.0;
+    if any(up) {
+        let less = select(vec4<f32>(1.0), exp(max(o.high - top, vec4<f32>(-80.0))), up);
+        o.high = select(o.high, top, up);
+        o.weight *= less;
+        o.one = mat4x4<f32>(o.one[0] * less.x, o.one[1] * less.y, o.one[2] * less.z, o.one[3] * less.w);
+        o.two = mat4x4<f32>(o.two[0] * less.x, o.two[1] * less.y, o.two[2] * less.z, o.two[3] * less.w);
+    }
+    let low = vec4<f32>(-80.0);
+    let w = mat4x4<f32>(
+        exp(max(scores[0] - o.high.x, low)),
+        exp(max(scores[1] - o.high.y, low)),
+        exp(max(scores[2] - o.high.z, low)),
+        exp(max(scores[3] - o.high.w, low)));
+    o.weight += vec4<f32>(1.0) * w;
+    o.one += one * w;
+    o.two += two * w;
+    return o;
+}
+
+fn single(m: mat4x4<F>) -> mat4x4<f32> { return more(mat4x4<f32>(), m); }
+
+fn scores_at(at: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(vec4<f32>(V[at]), vec4<f32>(V[at + 1u]), vec4<f32>(V[at + 2u]), vec4<f32>(V[at + 3u]));
+}
+
+fn part_at(eight: u32, part: u32) -> u32 { return S.scores + (eight * S.together + part) * PART; }
+
+fn keep_gained(at: u32, first: u32, group: u32, g: Gained) {
+    for (var n = 0u; n < 4u; n++) {
+        let found = max(g.weight[n], 1e-30);
+        V[at + 8u + (first + n) * WIDE + group] = vec4<F>(g.one[n] / found);
+        V[at + 8u + (first + n) * WIDE + group + 1u] = vec4<F>(g.two[n] / found);
+        if group == 0u {
+            // Half precision holds it in two parts.
+            var weight = vec2<f32>(-60000.0, 0.0);
+            if g.weight[n] > 0.0 {
+                let l = g.high[n] + log(g.weight[n]);
+                weight = vec2<f32>(floor(l), fract(l));
+            }
+            V[at + first + n] = vec4<F>(vec4<f32>(weight, 0.0, 0.0));
+        }
+    }
+}
+
+// Two groups of channels of eight queries, from one part of the grid. Here `plus` is where
+// the values are.
+@compute @workgroup_size(8, 8)
+fn collect(@builtin(global_invocation_id) id: vec3<u32>) {
+    let queries = S.size.x * S.size.y;
+    if id.x * 8u >= queries || id.y >= WIDE / 2u || id.z >= PARTS { return; }
+    let eights = (keys_here() + 7u) / 8u;
+    let each = (eights + PARTS - 1u) / PARTS;
+    let group = id.y * 2u;
+    let nothing = Gained(vec4<f32>(-1e30), vec4<f32>(0.0), mat4x4<f32>(), mat4x4<f32>());
+    var a = nothing;
+    var b = nothing;
+    for (var k = min(id.z * each, eights); k < min((id.z + 1u) * each, eights); k++) {
+        let s = S.head + (id.x * (queries / 8u) + k) * 16u;
+        let v = S.plus + (S.count * queries + k * 8u) * WIDE + group;
+        let one = single(four(v));
+        let two = single(four(v + 1u));
+        let three = single(four(v + 4u * WIDE));
+        let last = single(four(v + 4u * WIDE + 1u));
+        a = gain(a, scores_at(s), one, two);
+        a = gain(a, scores_at(s + 4u), three, last);
+        b = gain(b, scores_at(s + 8u), one, two);
+        b = gain(b, scores_at(s + 12u), three, last);
+    }
+    let at = part_at(id.x, S.count * PARTS + id.z);
+    keep_gained(at, 0u, group, a);
+    keep_gained(at, 4u, group, b);
+}
+
+// Joins what was found in all `together` parts.
+@compute @workgroup_size(8, 8)
+fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= S.size.x * S.size.y || id.y >= WIDE { return; }
+    let n = id.x % 8u;
+    let first = part_at(id.x / 8u, 0u) + n;
+    var whole = -60000.0;
+    for (var p = 0u; p < S.together; p++) { whole = max(whole, f32(V[first + p * PART].x)); }
+    var sum = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var p = 0u; p < S.together; p++) {
+        let at = first + p * PART;
+        let w = vec2<f32>(V[at].xy);
+        let weight = exp(max(w.x - whole, -80.0) + w.y);
+        weights += weight;
+        sum += weight * vec4<f32>(V[at - n + 8u + n * WIDE + id.y]);
+    }
+    V[S.dst + id.x * WIDE + id.y] = vec4<F>(sum / weights);
+}
+
+// Turn pairs of channels by angles that depend on the place, which `weights` lists as
+// cosines and sines for one grid of `keys` tokens. Single tokens after whole grids stay.
+@compute @workgroup_size(8, 8)
+fn turn(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= S.size.x * S.size.y || id.y >= S.groups_out { return; }
+    if S.offsets != NOTHING && id.x >= grids(S.offsets).x * S.keys { return; }
+    let i = S.dst + id.x * S.groups_out + id.y;
+    let a = vec4<f32>(constant(S.weights * 4u + id.x % S.keys * S.groups_out + id.y));
+    let v = vec4<f32>(V[i]);
+    V[i] = vec4<F>(vec4<f32>(v.xz * a.xz - v.yw * a.yw, v.yw * a.xz + v.xz * a.yw).xzyw);
+}
+
+// 7×7 weights around every place, for each channel by itself.
+@compute @workgroup_size(8, 8)
+fn around_each(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= S.size) || id.z >= S.groups_out { return; }
+    let n = S.groups_out;
+    var sum = vec4<f32>(0.0);
+    for (var tap = 0u; tap < 49u; tap++) {
+        let p = id.xy + vec2<u32>(tap % 7u, tap / 7u) - 3u;
+        if any(p >= S.size) { continue; }
+        sum += vec4<f32>(constant(S.weights * 4u + id.z * 49u + tap)) * vec4<f32>(V[S.src + (p.y * S.size.x + p.x) * n + id.z]);
+    }
+    V[S.dst + (id.y * S.size.x + id.x) * n + id.z] = vec4<F>(sum + vec4<f32>(constant(S.offsets + id.z)));
 }

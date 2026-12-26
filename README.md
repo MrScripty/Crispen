@@ -140,18 +140,20 @@ a node to what was clicked.
 ### Objects, faces and depth
 
 Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)
-(Apache 2.0, 156 MB). Depth and relighting need
+(Apache 2.0, 156 MB), and following them works best with the memory of
+[the same network](https://huggingface.co/facebook/sam2.1-hiera-small) (Apache 2.0,
+184 MB). Depth and relighting need
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
 (Apache 2.0, 95 MB). Face parts need
 [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
-part of this repository. `make models` downloads these three to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
+part of this repository. `make models` downloads all of these to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. Following took a tenth of a second a frame, depth half of
-that, and a face a tenth. Without a graphics card the first click takes
+same one a few hundredths. Following took a fifth of a second a frame, or a tenth
+without the network's memory, depth a twentieth, and a face a tenth. Without a graphics card the first click takes
 five seconds or more, so does each frame while following, and depth takes one to one
 and a half and is less fine.
 
@@ -195,10 +197,11 @@ Linux; `CRISPEN_BRAW` names another one.
 - Other camera raw means what LibRaw reads (DNG, CR2, NEF, ARW …), one file per
   frame, in builds with the `oiio` feature.
 - An object that goes out of sight is looked for in the frames after that, and gets no
-  outline until it is back. In a test with 30 people in 20 real shots, a wall moved in
-  front of each. All were found again, one of them only by the shirt. When they stayed
-  away, one was taken for somebody in similar clothes for four frames. Where that
-  happens, or an outline goes wrong, click again there and continue.
+  outline until it is back. In a test with 32 people in real shots of 40 frames, a wall
+  moved in front of each, and 27 came into view again. With the network's memory 26 of
+  them were found, without it 18, and nobody was taken for the five who had left. The
+  outline of a head can grow to the whole person who comes near. Where one goes
+  wrong, click again there and continue. The memory needs a graphics card.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
   the picture. They hold while both eyes can be seen. Retouching smooths skin,
   brightens eyes and colors lips; it does not reshape a face or remove single marks,
