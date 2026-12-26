@@ -777,16 +777,10 @@ fn edge(d: f32, soft: f32) -> f32 {
     ramp(-soft * 0.5, soft * 0.5, d)
 }
 
+/// Between edges: where the selection starts, is full, begins to fade and ends.
 #[inline]
 fn band(q: Params, at: usize, x: f32) -> f32 {
-    let (lo, hi, ls, hs) = (q.f(at), q.f(at + 1), q.f(at + 2), q.f(at + 3));
-    let up = if lo <= 0.0 { 1.0 } else { edge(x - lo, ls) };
-    let down = if hi >= 1.0 {
-        1.0
-    } else {
-        1.0 - edge(x - hi, hs)
-    };
-    up * down
+    ramp(q.f(at), q.f(at + 1), x) * (1.0 - ramp(q.f(at + 2), q.f(at + 3), x))
 }
 
 fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -812,19 +806,21 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let p = key_axes(x);
     let lum = band(q, b + node::Q_LUM, p[0]);
     if mode == 2 {
-        return lum;
+        // Starts gently at the dark end and then rises in a straight line, as Resolve's.
+        let toe = (0.5 - lum).max(0.0);
+        return 1.0 - (1.0 - lum) * (8.0 / 7.0) + toe * toe * (4.0 / 7.0);
     }
     if mode == 0 {
-        let at = b + node::Q_HUE;
-        let (center, half) = (q.f(at), [q.f(at + 1), q.f(at + 2)]);
-        let mut color = band(q, b + node::Q_SAT, p[1].hypot(p[2]));
-        if half[0] + half[1] < 1.0 {
-            let turns = p[2].atan2(p[1]) / std::f32::consts::TAU;
-            let d = (turns - center + 2.5).fract() - 0.5;
-            let side = usize::from(d > 0.0);
-            color *= 1.0 - edge(d.abs() - half[side], q.f(at + 3 + side));
-        }
-        return lum.min(color);
+        let saturation = p[1].hypot(p[2]);
+        let color = band(q, b + node::Q_SAT, saturation);
+        // What is left of a grey after rounding has no hue.
+        let turns = if saturation > 1e-6 {
+            p[2].atan2(p[1]) / std::f32::consts::TAU
+        } else {
+            0.0
+        };
+        let d = (turns - q.f(b + node::Q_CENTER) + 2.5).fract() - 0.5;
+        return lum.min(color * band(q, b + node::Q_HUE, d));
     }
     let (at, n) = (
         q.u(b + node::Q_SAMPLES) as usize,

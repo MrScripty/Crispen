@@ -7,7 +7,7 @@
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan};
-use crispen_core::grade::{Corrector, MatteFinesse, QualifierMode};
+use crispen_core::grade::{Corrector, MatteFinesse, Qualifier, QualifierMode};
 use crispen_core::*;
 use serde::Deserialize;
 
@@ -156,6 +156,46 @@ fn hdr_wheels_match_resolve() {
     for set in &r.sets {
         for c in &set.cases {
             check(&c.case, &set.colors, c.space);
+        }
+    }
+}
+
+#[test]
+fn keys_match_resolve() {
+    #[derive(Deserialize)]
+    struct Keys {
+        colors: Vec<[f32; 3]>,
+        cases: Vec<Key>,
+    }
+    #[derive(Deserialize)]
+    struct Key {
+        name: String,
+        qualifier: Qualifier,
+        out: Vec<f32>,
+    }
+    let r: Keys = serde_json::from_str(include_str!("data/key.json")).unwrap();
+    let chart = Image::from_fn(r.colors.len() as u32, 1, |x, _| {
+        let [r, g, b] = r.colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    for case in r.cases {
+        let mut node = Corrector {
+            qualifier: case.qualifier,
+            ..Default::default()
+        };
+        node.qualifier.enabled = true;
+        let view = View::Matte { graph: 0, node: 1 };
+        let out = render_view(
+            node,
+            &chart,
+            ColorSpace::DAVINCI,
+            ColorSpace::DAVINCI,
+            None,
+            view,
+        );
+        for (x, k) in case.out.iter().enumerate() {
+            let a = out.at(x as u32, 0)[0];
+            assert!((a - k).abs() < 0.0003, "{} at {x}: {a} {k}", case.name);
         }
     }
 }

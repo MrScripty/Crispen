@@ -353,20 +353,16 @@ const UNIT: Number = number(0.0, 1.0, 0.0).decimals(3).speed(0.002);
 const UNIT_HIGH: Number = number(0.0, 1.0, 1.0).decimals(3).speed(0.002);
 
 /// The selected part of a strip and its soft edges.
-fn shade(ui: &mut Ui, r: Rect, b: &Band) {
+fn shade(ui: &mut Ui, r: Rect, edges: [f32; 4]) {
     let x = |v: f32| r.x + v.clamp(0.0, 1.0) * r.w;
     let dark = [0.0, 0.0, 0.0, 0.72];
-    // An open side has no edge.
-    let low = if b.low > 0.0 { b.low_soft * 0.5 } else { 0.0 };
-    let high = if b.high < 1.0 { b.high_soft * 0.5 } else { 0.0 };
-    let (left, right) = (x(b.low - low), x(b.high + high));
+    let [left, full, fading, right] = edges.map(x);
     ui.d.fill(rect(r.x, r.y, left - r.x, r.h), 0.0, dark);
     ui.d.fill(rect(right, r.y, r.right() - right, r.h), 0.0, dark);
-    let top = [x(b.low + low), x(b.high - high)];
-    ui.d.line([left, r.bottom()], [top[0], r.y], 1.2, BRIGHT);
-    ui.d.line([top[1], r.y], [right, r.bottom()], 1.2, BRIGHT);
-    if top[1] > top[0] {
-        ui.d.line([top[0], r.y + 0.5], [top[1], r.y + 0.5], 1.2, BRIGHT);
+    ui.d.line([left, r.bottom()], [full, r.y], 1.2, BRIGHT);
+    ui.d.line([fading, r.y], [right, r.bottom()], 1.2, BRIGHT);
+    if fading > full {
+        ui.d.line([full, r.y + 0.5], [fading, r.y + 0.5], 1.2, BRIGHT);
     }
 }
 
@@ -391,7 +387,12 @@ pub fn band(ui: &mut Ui, r: Rect, label: &str, path: &str, b: &mut Band, color: 
             b.high = (b.high + d).clamp(b.low, 1.0);
         }
     }
-    shade(ui, strip, b);
+    let range = if path.ends_with("saturation") {
+        Band::SATURATION
+    } else {
+        Band::SIGNAL
+    };
+    shade(ui, strip, b.edges(range));
     let row = r.take_top(24.0);
     let mut cell = |i, label, name: &str, v: &mut f32, n| {
         ui.field(
@@ -427,28 +428,26 @@ pub fn hue_band(ui: &mut Ui, r: Rect, q: &mut Qualifier) {
         // The band can straddle the ends, so it is drawn for each turn.
         ui.d.push_clip(strip);
         let x = |v: f32| strip.x + v * strip.w;
-        let [low, high] = q
-            .hue_edges()
-            .map(|(at, soft)| [at - soft * 0.5, at + soft * 0.5]);
-        let outside = 1.0 - low[1] - high[1];
+        let [start, full, fading, end] = q.hue_edges();
+        let outside = 1.0 - (end - start);
         for turn in -1..=1 {
             let c = q.hue_center + turn as f32;
             if outside > 0.0 {
                 ui.d.fill(
-                    rect(x(c + high[1]), strip.y, outside * strip.w, strip.h),
+                    rect(x(c + end), strip.y, outside * strip.w, strip.h),
                     0.0,
                     [0.0, 0.0, 0.0, 0.72],
                 );
             }
             ui.d.line(
-                [x(c - low[1]), strip.bottom()],
-                [x(c - low[0]), strip.y],
+                [x(c + start), strip.bottom()],
+                [x(c + full), strip.y],
                 1.2,
                 BRIGHT,
             );
             ui.d.line(
-                [x(c + high[0]), strip.y],
-                [x(c + high[1]), strip.bottom()],
+                [x(c + fading), strip.y],
+                [x(c + end), strip.bottom()],
                 1.2,
                 BRIGHT,
             );

@@ -493,12 +493,10 @@ fn key_axes(x: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(y, (x.z - y) / 0.886, (x.x - y) / 0.701);
 }
 
+// Between edges: where the selection starts, is full, begins to fade and ends.
 fn band(at: u32, x: f32) -> f32 {
-    let r = p4(at);
-    var k = 1.0;
-    if r.x > 0.0 { k = edge(x - r.x, r.z); }
-    if r.y < 1.0 { k *= 1.0 - edge(x - r.y, r.w); }
-    return k;
+    let e = p4(at);
+    return ramp(e.x, e.y, x) * (1.0 - ramp(e.z, e.w, x));
 }
 
 fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -518,18 +516,19 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     }
     let p = key_axes(x);
     let lum = band(b + N_Q_LUM, p.x);
-    if mode == 2u { return lum; }
+    if mode == 2u {
+        // Starts gently at the dark end and then rises in a straight line, as Resolve's.
+        let toe = max(0.5 - lum, 0.0);
+        return 1.0 - (1.0 - lum) * (8.0 / 7.0) + toe * toe * (4.0 / 7.0);
+    }
     if mode == 0u {
-        let h = p3(b + N_Q_HUE);
-        var color = band(b + N_Q_SAT, length(p.yz));
-        if h.y + h.z < 1.0 {
-            var turns = 0.0;
-            if p.y != 0.0 || p.z != 0.0 { turns = atan2(p.z, p.y) / TAU; }
-            let d = fract(turns - h.x + 2.5) - 0.5;
-            let side = select(0u, 1u, d > 0.0);
-            color *= 1.0 - edge(abs(d) - h[1u + side], P[b + N_Q_HUE + 3u + side]);
-        }
-        return min(lum, color);
+        let saturation = length(p.yz);
+        let color = band(b + N_Q_SAT, saturation);
+        // What is left of a grey after rounding has no hue.
+        var turns = 0.0;
+        if saturation > 1e-6 { turns = atan2(p.z, p.y) / TAU; }
+        let d = fract(turns - P[b + N_Q_CENTER] + 2.5) - 0.5;
+        return min(lum, color * band(b + N_Q_HUE, d));
     }
     let at = pu(b + N_Q_SAMPLES);
     let n = pu(b + N_Q_COUNT);
