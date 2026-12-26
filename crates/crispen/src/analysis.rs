@@ -288,7 +288,8 @@ impl Session {
         })
     }
 
-    /// Set the qualifier so it selects the colors at the given positions.
+    /// Set the qualifier so it selects the colors at the given positions. A 3D key can
+    /// also be extended or reduced by them.
     pub fn pick_qualifier(
         &mut self,
         t: Target,
@@ -296,7 +297,13 @@ impl Session {
         frame: u32,
         points: &[[f32; 2]],
         mode: QualifierMode,
+        how: StrokeUse,
     ) -> Result<()> {
+        if mode != QualifierMode::ThreeD && how != StrokeUse::Replace {
+            return Err(Error::Invalid(
+                "only a 3D key has strokes that add or subtract".into(),
+            ));
+        }
         if points.is_empty() || points.len() > MAX_SAMPLES {
             return Err(Error::Invalid(format!(
                 "pick between 1 and {MAX_SAMPLES} positions"
@@ -342,13 +349,14 @@ impl Session {
                     q.blue = range(&mut codes.iter().map(|c| c[2]), 0.06);
                 }
                 QualifierMode::ThreeD => {
-                    q.samples = hsl
+                    let samples = hsl
                         .iter()
                         .map(|[h, s, l]| {
                             let (sn, cs) = (h * std::f32::consts::TAU).sin_cos();
                             [*l, s * cs, s * sn]
                         })
                         .collect();
+                    q.add_stroke(samples, how);
                 }
             }
         })

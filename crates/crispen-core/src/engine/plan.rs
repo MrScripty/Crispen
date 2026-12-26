@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::block::{
     self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, flag,
-    input, light, node, output, window,
+    input, light, node, output, stroke, window,
 };
 use super::tone_curves::{contrast, log_wheels};
 use crate::color::aces2;
@@ -2442,22 +2442,8 @@ impl<'a> Builder<'a> {
             for (i, b) in [&q.red, &q.green, &q.blue].into_iter().enumerate() {
                 self.put(at + node::Q_RGB + i * 4, &b.edges(Band::SIGNAL));
             }
-            let samples = self.params.len() as f32;
-            let kept = q.samples.len().min(64);
-            self.params.extend(q.samples[..kept].iter().flatten());
-            self.put(
-                at + node::Q_SAMPLES,
-                &[samples, kept as f32, q.tolerance, q.softness],
-            );
-            let lum = q.samples[..kept].iter().map(|s| s[0]);
-            let low = lum.clone().fold(f32::INFINITY, f32::min);
-            let high = lum.fold(f32::NEG_INFINITY, f32::max);
-            if kept > 0 {
-                let reach = (high - low) * 0.5 + q.luma_tolerance;
-                self.put(
-                    at + node::Q_NEAR + 2,
-                    &[(low + high) * 0.5, reach, q.luma_softness, q.luma_round],
-                );
+            if q.mode == QualifierMode::ThreeD {
+                self.pack_strokes(at, q);
             }
             let f = &q.finesse;
             let tone = [f.shadow, f.midtone, f.highlight].map(|v| v - 1.0);
@@ -2495,6 +2481,38 @@ impl<'a> Builder<'a> {
         self.put(at + node::KEY_INPUT, &input);
         self.put(at + node::KEY_OUTPUT, &[k.gain, k.offset, on(k.invert)]);
         flags
+    }
+
+    fn pack_strokes(&mut self, at: usize, q: &Qualifier) {
+        let strokes: Vec<_> = q.key_strokes().collect();
+        let first = self.block(stroke::LEN * strokes.len());
+        let all = [first as f32, strokes.len() as f32, q.luma_round];
+        self.put(at + node::Q_STROKES, &all);
+        for (i, (samples, subtract)) in strokes.into_iter().enumerate() {
+            let (hull, [low, high]) = q.stroke_extent(samples);
+            // Taking colors away reaches less far, as in Resolve: 11 steps of luminance
+            // below and 10 above, where adding fades over 51.
+            let [near, far] = if subtract {
+                [0.633, 10.5 / 51.0]
+            } else {
+                [1.0; 2]
+            };
+            let points = self.params.len() as f32;
+            self.params.extend(hull.iter().flatten());
+            self.put(
+                first + i * stroke::LEN,
+                &[
+                    points,
+                    hull.len() as f32,
+                    subtract as u32 as f32,
+                    q.tolerance,
+                    q.stroke_softness(&hull) * near,
+                    (low + high) * 0.5,
+                    (high - low) * 0.5 + q.luma_tolerance,
+                    q.luma_softness * far,
+                ],
+            );
+        }
     }
 
     fn pack_window(&mut self, at: usize, w: &Window) {

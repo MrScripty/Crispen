@@ -44,6 +44,9 @@ crispen-rpc call get_exports
   `track_object` follows it through the shot, also when it is hidden for a while. A
   long track goes on in the background; `get_object` reports on it. View `highlight` to
   check, above all where it comes back.
+- For a color that is hard to separate, use `pick_qualifier` with `mode` `3d` and
+  several points on the thing. Then look at the matte, and call it again with `how`
+  `add` on what is missing and `subtract` on what should not be there.
 - A key, object or depth range with a rough edge: raise `post_filter`, which fits the
   edge to the picture. A noisy key: raise `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole

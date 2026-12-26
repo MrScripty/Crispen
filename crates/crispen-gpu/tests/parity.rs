@@ -360,6 +360,18 @@ fn every_tool_matches_the_reference() {
             c.qualifier.enabled = true;
             c.qualifier.mode = QualifierMode::ThreeD;
             c.qualifier.samples = vec![[0.4, 0.2, 0.1], [0.5, 0.3, 0.0]];
+            let stroke = |samples: &[[f32; 3]], subtract| KeyStroke {
+                samples: samples.to_vec(),
+                subtract,
+            };
+            let triangle = [[0.3, -0.3, 0.1], [0.4, -0.1, 0.2], [0.35, -0.2, -0.2]];
+            c.qualifier.strokes = vec![
+                stroke(&triangle, false),
+                stroke(&[[0.38, -0.1, 0.0]], true),
+                stroke(&[], true),
+            ];
+            c.qualifier.adaptive = true;
+            c.qualifier.grid = true;
             c.qualifier.luma_round = 0.7;
             c.primaries.saturation = 0.2;
         }),

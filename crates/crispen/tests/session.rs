@@ -224,8 +224,15 @@ fn analysis_tools_reach_their_goal() {
     assert!(spread(&mut s) < 0.03, "{} from {before}", spread(&mut s));
     s.auto_color(t, 1, 0).unwrap();
 
-    s.pick_qualifier(t, 1, 0, &[[0.69, 0.1]], QualifierMode::Hsl)
-        .unwrap();
+    s.pick_qualifier(
+        t,
+        1,
+        0,
+        &[[0.69, 0.1]],
+        QualifierMode::Hsl,
+        StrokeUse::Replace,
+    )
+    .unwrap();
     let matte = FrameOptions::default().view(FrameView::Matte {
         scope: Scope::Clip,
         node: 1,
@@ -239,6 +246,27 @@ fn analysis_tools_reach_their_goal() {
         "{sample:?}"
     );
     assert!(s.sample(t, 1, 0, [1.5, 0.0]).is_err());
+
+    // Strokes of a 3D key: the sky, then the ground as well, then without it again.
+    let mut key = |at: &[[f32; 2]], how| {
+        s.pick_qualifier(t, 1, 0, at, QualifierMode::ThreeD, how)
+            .unwrap();
+        let m = s.render(clip, 0, &matte).unwrap();
+        let m = s.read(&m).unwrap();
+        [m.at(220, 20)[0], m.at(100, 120)[0]]
+    };
+    let [sky, ground] = key(&[[0.69, 0.1]], StrokeUse::Replace);
+    assert!(sky > 0.95 && ground < 0.05, "{sky} {ground}");
+    let floor = [[0.25, 0.6], [0.37, 0.6], [0.37, 0.73], [0.25, 0.73]];
+    let both = key(&floor, StrokeUse::Add);
+    assert!(both.iter().all(|k| *k > 0.95), "{both:?}");
+    let [sky, ground] = key(&floor, StrokeUse::Subtract);
+    assert!(sky > 0.95 && ground < 0.05, "{sky} {ground}");
+    let q = &s.project().grade(t).unwrap().graph.corrector(1).unwrap();
+    assert!(q.qualifier.adaptive && q.qualifier.grid && q.qualifier.strokes.len() == 2);
+    let hsl = QualifierMode::Hsl;
+    let wrong = s.pick_qualifier(t, 1, 0, &[[0.5; 2]], hsl, StrokeUse::Add);
+    assert!(wrong.is_err());
 }
 
 #[test]

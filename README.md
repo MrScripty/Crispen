@@ -262,8 +262,11 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL, RGB and Luma, also with edges that meet | 0.0001 | 0.0003 |
-| Qualifier, the key itself: 3D, its Flat and Soft shapes | 0.005 | 0.02 for 99 percent of colors |
-| Qualifier, the key itself: 3D, its Tight and Luma shapes | 0.003 | 0.08 for 99 percent of colors |
+| 3D qualifier, inside the selection: one picked color with some saturation | 0.001 to 0.004 | 0.006 to 0.02 for 99 percent of colors |
+| 3D qualifier, inside the selection: one picked color close to grey | 0.007 to 0.012 | 0.15 to 0.24 for 99 percent of colors |
+| 3D qualifier, inside the selection: Soft and Luma shapes | 0.001 to 0.009 | 0.02 |
+| 3D qualifier, inside the selection: Tight shape | 0.025 | 0.11 |
+| 3D qualifier, strokes added and taken away | 0.007 | 0.045 |
 | Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
@@ -320,6 +323,9 @@ Crispen differs from Resolve on purpose here:
 - Object masks, mattes from files and depth ranges limit the rest of a node's key by
   plain multiplication, so that their edges stay exact. How Resolve joins its Magic
   Mask has not been measured.
+- A 3D key widens picked colors to Resolve's grid of 256 steps, but fades evenly
+  around them, where Resolve interpolates between the grid's points. That shows in
+  fades of a few steps: the Tight shape, and colors close to grey.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in

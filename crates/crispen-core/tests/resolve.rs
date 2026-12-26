@@ -6,7 +6,7 @@
 //! pixels of cleaned mattes, `data/window.json` pixels of windows,
 //! `data/order.json` several tools in one node, `data/blend.json` two layers and
 //! what every blend mode makes of them, `data/key_joins.json` pixels of keys made of
-//! several selections.
+//! several selections, `data/key_strokes.json` colors and what 3D keys make of them.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan, point};
@@ -398,6 +398,40 @@ fn joined_keys_match_resolve() {
         for (x, y, _, k) in case.out {
             let a = out.at(x, y)[0];
             assert!((a - k).abs() < 0.0001, "{} at {x} {y}: {a} {k}", case.name);
+        }
+    }
+}
+
+/// Strokes of a 3D key, whose outlines are those that Resolve made of them.
+#[test]
+fn key_strokes_match_resolve() {
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        qualifier: Qualifier,
+        /// Luminance, blue and red difference, and matte.
+        out: Vec<[f32; 4]>,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!("data/key_strokes.json")).unwrap();
+    for case in cases {
+        let color = |[y, b, r, _]: &[f32; 4]| {
+            let (r, b) = (y + 0.701 * r, y + 0.886 * b);
+            [r, (y - 0.299 * r - 0.114 * b) / 0.587, b, 1.0]
+        };
+        let colors: Vec<_> = case.out.iter().map(color).collect();
+        let picture = Image::from_fn(colors.len() as u32, 1, |x, _| colors[x as usize]);
+        let mut graph = NodeGraph::default();
+        graph.corrector_mut(1).unwrap().qualifier = case.qualifier;
+        let space = ColorSpace::DAVINCI;
+        let view = View::Matte { graph: 0, node: 1 };
+        let out = render_graph(&graph, &picture, space, space, None, view);
+        for (x, [.., k]) in case.out.iter().enumerate() {
+            let a = out.at(x as u32, 0)[0];
+            // Resolve rounds to whole steps, and half a step of the shortest fade,
+            // 10.5 steps, is 0.048.
+            // Tight fades over a single step, between whose ends Resolve interpolates.
+            let limit = if case.name == "tight" { 0.1 } else { 0.05 };
+            assert!((a - k).abs() < limit, "{} {x}: {a} {k}", case.name);
         }
     }
 }

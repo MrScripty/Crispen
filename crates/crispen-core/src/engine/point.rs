@@ -5,7 +5,7 @@
 
 use super::block::{
     AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, PIN, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS,
-    flag, input, node, output, window,
+    flag, input, node, output, stroke, window,
 };
 use crate::color::aces2;
 use crate::color::perceptual::{SATURATION_SCALE, key_axes};
@@ -783,7 +783,7 @@ fn band(q: Params, at: usize, x: f32) -> f32 {
     ramp(q.f(at), q.f(at + 1), x) * (1.0 - ramp(q.f(at + 2), q.f(at + 3), x))
 }
 
-fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (pa, ba) = ([p[0] - a[0], p[1] - a[1]], [b[0] - a[0], b[1] - a[1]]);
     let along = pa[0] * ba[0] + pa[1] * ba[1];
     let h = (along / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9)).clamp(0.0, 1.0);
@@ -820,25 +820,25 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
         let d = (turns - q.f(b + node::Q_CENTER) + 2.5).fract() - 0.5;
         return lum.min(color * band(q, b + node::Q_HUE, d));
     }
-    let (at, n) = (
-        q.u(b + node::Q_SAMPLES) as usize,
-        q.u(b + node::Q_COUNT) as usize,
-    );
-    let mut d = 1e9f32;
-    for i in 0..n {
-        let sample = |i: usize| [q.f(at + i * 3 + 1), q.f(at + i * 3 + 2)];
-        let chroma = [p[1], p[2]];
-        d = d.min(segment_distance(
-            chroma,
-            sample(i),
-            sample((i + 1).min(n - 1)),
-        ));
+    let first = q.u(b + node::Q_STROKES) as usize;
+    let mut k = 0.0f32;
+    for i in 0..q.u(b + node::Q_COUNT) as usize {
+        let at = first + i * stroke::LEN;
+        let (points, n) = (q.u(at + stroke::POINTS), q.u(at + stroke::COUNT));
+        // Everything inside the outline is as good as a sample.
+        let d = polygon_distance(q, points as usize, n as usize, [p[1], p[2]]).max(0.0);
+        let [middle, reach, soft] = q.v3(at + stroke::LUM);
+        let lum = falloff((p[0] - middle).abs(), reach, soft);
+        let lum = lum + q.f(b + node::Q_ROUND) * lum * lum * (1.0 - lum);
+        let near = at + stroke::NEAR;
+        let near = falloff(d, q.f(near), q.f(near + 1)) * lum;
+        k = if q.f(at + stroke::SUBTRACT) != 0.0 {
+            k.min(1.0 - near)
+        } else {
+            k.max(near)
+        };
     }
-    let near = b + node::Q_NEAR;
-    let [middle, reach, soft] = q.v3(near + 2);
-    let lum = falloff((p[0] - middle).abs(), reach, soft);
-    let round = q.f(near + 5) * lum * lum * (1.0 - lum);
-    falloff(d, q.f(near), q.f(near + 1)) * (lum + round)
+    k
 }
 
 /// The matte within its black and white point.
