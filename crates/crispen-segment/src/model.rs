@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tract_linalg::multithread::{Executor, multithread_tract_scope};
 use tract_onnx::prelude::*;
 
-use crate::{GRID, Looks, SIDE, SegmentError};
+use crate::{GRID, Looks, Memory, Recall, SIDE, SegmentError};
 
 /// Each half is a file with its structure, which names the one with its numbers.
 const ENCODER: [(&str, &str); 2] = [
@@ -31,6 +31,12 @@ const DECODER: [(&str, &str); 2] = [
     ),
 ];
 
+/// The whole network once more, of which only the memory is used. It may be missing.
+const MEMORY: (&str, &str) = (
+    "sam2.1_small/model.safetensors",
+    "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
+);
+
 const STEEPNESS: f32 = 4.0;
 
 /// Mean and spread of the colors that the encoder expects.
@@ -53,15 +59,34 @@ pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
 
 /// Answers a question about a picture that was studied: points in it, up to [`SIDE`],
-/// and their kinds, as SAM numbers them. Returns how good each outline is, and the
-/// [`GRID`]² numbers of the outlines one after the other, positive on the object.
-pub type Outline =
-    Box<dyn Fn(&View, &[([f32; 2], u32)]) -> Result<(Vec<f32>, Vec<f32>), String> + Send + Sync>;
+/// and their kinds, as SAM numbers them.
+pub type Outline = Box<dyn Fn(&View, &[([f32; 2], u32)]) -> Result<Drawn, String> + Send + Sync>;
 
-/// Both halves of the model, run in another way.
+/// Answers to a question about a picture.
+#[derive(Debug, Clone, Default)]
+pub struct Drawn {
+    /// How good each outline is.
+    pub scores: Vec<f32>,
+    /// The [`GRID`]² numbers of the outlines one after the other, positive on the object.
+    pub outlines: Vec<f32>,
+    /// What the network says about whether something is there, and about each outline, for
+    /// its memory. Empty without one.
+    pub notes: Vec<f32>,
+}
+
+/// Both halves of the model, run in another way, and its memory.
 pub struct Elsewhere {
     pub study: Encode,
     pub outline: Outline,
+    pub memory: Option<Box<dyn Memory>>,
+}
+
+/// Files of the model: the structure and the weights of the half that studies pictures,
+/// the same of the half that outlines objects, and the memory if it is there.
+pub struct Files<'a> {
+    pub study: [&'a [u8]; 2],
+    pub outline: [&'a [u8]; 2],
+    pub memory: Option<&'a [u8]>,
 }
 
 enum Way {
@@ -99,6 +124,20 @@ pub trait Segment: Send + Sync {
     fn looks(&self, _: &View) -> Option<Looks> {
         None
     }
+
+    /// Run `follow` with the model's own memory, which is better at this. `false` if it
+    /// has none.
+    fn recall(&self, _follow: &mut dyn FnMut(Recall)) -> bool {
+        false
+    }
+}
+
+/// How strongly a place belongs to an object.
+///
+/// Steeper than the model's own probabilities, which leave faint traces of things it was
+/// unsure about.
+pub(crate) fn strength(v: &f32) -> f32 {
+    1.0 / (1.0 + (-STEEPNESS * v).exp())
 }
 
 /// Where the object is, in fractions of the picture's width and height.
@@ -174,21 +213,30 @@ impl Model {
         Self::open_with(folder, |_| None)
     }
 
-    /// Open the model, and run it with what `other` makes of its files: the structure
-    /// and the weights of the half that studies pictures, and the same of the half that
-    /// outlines objects. `None` runs it on the CPU.
+    /// Open the model, and run it with what `other` makes of its files. `None` runs it on
+    /// the CPU, without the memory.
     pub fn open_with(
         folder: &Path,
-        other: impl FnOnce([&[u8]; 4]) -> Option<Elsewhere>,
+        other: impl FnOnce(Files) -> Option<Elsewhere>,
     ) -> Result<Self, SegmentError> {
-        let names = [ENCODER[0], ENCODER[1], DECODER[0], DECODER[1]];
-        let files: Vec<_> = names.into_par_iter().map(|n| read(folder, n)).collect();
+        let names = [ENCODER[0], ENCODER[1], DECODER[0], DECODER[1], MEMORY];
+        let mut files: Vec<_> = names.into_par_iter().map(|n| read(folder, n)).collect();
+        let memory = match files.pop().transpose() {
+            Err(SegmentError::Missing(_)) => None,
+            other => other?,
+        };
         // Of several problems, the first in this order is reported.
         let files = files.into_iter().collect::<Result<Vec<_>, _>>()?;
-        if let Some(o) = other(std::array::from_fn(|i| files[i].as_slice())) {
+        let file = |i: usize| files[i].as_slice();
+        let all = Files {
+            study: [file(0), file(1)],
+            outline: [file(2), file(3)],
+            memory: memory.as_deref(),
+        };
+        if let Some(o) = other(all) {
             return Ok(Self(Way::Other(o)));
         }
-        drop(files);
+        drop((files, memory));
         let model = |half: [(&str, &str); 2]| reader().model_for_path(folder.join(half[0].0));
         let fact = |shape: &[usize]| f32::fact(shape).into();
         let decoder = model(DECODER)?;
@@ -214,7 +262,7 @@ fn outline(
     threads: &Executor,
     view: &View,
     points: &[([f32; 2], u32)],
-) -> Result<(Vec<f32>, Vec<f32>), SegmentError> {
+) -> Result<Drawn, SegmentError> {
     let n = points.len();
     let places: Vec<f32> = points.iter().flat_map(|p| p.0).collect();
     let kinds: Vec<i64> = points.iter().map(|p| p.1.into()).collect();
@@ -231,13 +279,54 @@ fn outline(
     }
     let out = multithread_tract_scope(threads.clone(), || decoder.run(inputs))?;
     let numbers = |i: usize| Ok::<_, TractError>(out[i].to_plain_array_view::<f32>()?.to_owned());
-    Ok((
-        numbers(0)?.into_iter().collect(),
-        numbers(1)?.into_iter().collect(),
-    ))
+    Ok(Drawn {
+        scores: numbers(0)?.into_iter().collect(),
+        outlines: numbers(1)?.into_iter().collect(),
+        notes: Vec::new(),
+    })
+}
+
+impl Model {
+    fn draw(&self, view: &View, prompt: &Prompt) -> Result<Drawn, SegmentError> {
+        let corners = prompt
+            .area
+            .map(|[l, t, r, b]| [([l, t], TOP_LEFT), ([r, b], BOTTOM_RIGHT)]);
+        let points: Vec<_> = corners
+            .into_iter()
+            .flatten()
+            .chain(prompt.points.iter().map(|p| (*p, ON_OBJECT)))
+            .map(|(p, kind)| (p.map(|v| v.clamp(0.0, 1.0) * SIDE as f32), kind))
+            .collect();
+        let drawn = match &self.0 {
+            Way::Cpu {
+                decoder, threads, ..
+            } => outline(decoder, threads, view, &points)?,
+            Way::Other(other) => (other.outline)(view, &points).map_err(SegmentError::Model)?,
+        };
+        let fits = drawn.outlines.len() == drawn.scores.len() * GRID * GRID;
+        if !fits || drawn.outlines.iter().any(|v| v.is_nan()) {
+            return Err(SegmentError::Model("unexpected output".into()));
+        }
+        Ok(drawn)
+    }
 }
 
 impl Segment for Model {
+    fn recall(&self, follow: &mut dyn FnMut(Recall)) -> bool {
+        let Way::Other(Elsewhere {
+            memory: Some(memory),
+            ..
+        }) = &self.0
+        else {
+            return false;
+        };
+        follow(Recall {
+            memory: &**memory,
+            draw: &|view, prompt| self.draw(view, prompt),
+        });
+        true
+    }
+
     fn view(
         &self,
         sharing: usize,
@@ -296,29 +385,9 @@ impl Segment for Model {
     }
 
     fn outlines(&self, view: &View, prompt: &Prompt) -> Result<Vec<Candidate>, SegmentError> {
-        let corners = prompt
-            .area
-            .map(|[l, t, r, b]| [([l, t], TOP_LEFT), ([r, b], BOTTOM_RIGHT)]);
-        let points: Vec<_> = corners
-            .into_iter()
-            .flatten()
-            .chain(prompt.points.iter().map(|p| (*p, ON_OBJECT)))
-            .map(|(p, kind)| (p.map(|v| v.clamp(0.0, 1.0) * SIDE as f32), kind))
-            .collect();
-        let (scores, outlines) = match &self.0 {
-            Way::Cpu {
-                decoder, threads, ..
-            } => outline(decoder, threads, view, &points)?,
-            Way::Other(other) => (other.outline)(view, &points).map_err(SegmentError::Model)?,
-        };
-        // Steeper than the model's own probabilities, which leave faint traces of
-        // things it was unsure about.
-        let strength = |v: &f32| 1.0 / (1.0 + (-STEEPNESS * v).exp());
-        let values: Vec<f32> = outlines.par_iter().map(strength).collect();
-        if values.len() != scores.len() * GRID * GRID || values.iter().any(|v| v.is_nan()) {
-            return Err(SegmentError::Model("unexpected output".into()));
-        }
-        let candidates = values.chunks(GRID * GRID).zip(scores.iter());
+        let drawn = self.draw(view, prompt)?;
+        let values: Vec<f32> = drawn.outlines.par_iter().map(strength).collect();
+        let candidates = values.chunks(GRID * GRID).zip(&drawn.scores);
         Ok(candidates
             .map(|(outline, score)| Candidate {
                 outline: outline.to_vec(),

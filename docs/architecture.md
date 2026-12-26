@@ -74,15 +74,22 @@ Mattes from other files are extra sources of the plan and get the same placement
 An object mask is a small grid, 256 cells square, for each frame. It is a rough
 guide: along the outline the renderer compares each pixel with the colors on both
 sides, so the edge follows the full-size picture. Finding the grids takes a
-neural network and about a tenth of a second a frame, so it happens once, on threads
+neural network and a tenth or a fifth of a second a frame, so it happens once, on threads
 of its own, and rendering only reads the result. The network's first half studies a
 picture and takes most of the time; the second half answers clicks. Both have shaders
 in `crispen-gpu` (`encoder.rs` and `outline.rs`) and fall back to the CPU together.
 Several pictures are in the works at the same time, so that the graphics card does not
 wait for the CPU.
 
-While an object is followed, `memory.rs` in `crispen-segment` keeps what the first half
-found at some places on it, and at the places elsewhere that resemble it most. If the
+While an object is followed, each frame is compared with earlier ones by the memory that
+the network was trained with (`recall.rs` in `crispen-segment`, `memory.rs` in
+`crispen-gpu`). It keeps the frame where the user chose the object, the six before the
+present one, and a short description of the object from fifteen. Every place of the new
+frame looks at all of these before the second half draws the outline, and says whether
+the object is in sight. Tests compare it with a separate program in double precision.
+
+Without the file for that, or without a graphics card, `memory.rs` in `crispen-segment`
+does the work with less. It keeps what the first half found at some places on it, and at the places elsewhere that resemble it most. If the
 object goes out of sight, these tell where in the next frames it may be back. That
 counts only when enough of it has been seen for a few frames, and is as close to the
 object as it was before; until then nothing is stored. Frames in between get an empty

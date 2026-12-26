@@ -53,7 +53,10 @@ const LARGER: u32 = LARGE + 128 * 128 * 16;
 const WANTED: u32 = LARGER + 256 * 256 * 8;
 /// How good the outlines are, in the second of four tokens, and then the outlines.
 const RESULT: u32 = WANTED + 4 * 4 * 8;
-const TOTAL: u32 = RESULT + 4 + (OUTLINE_SIDE * OUTLINE_SIDE) as u32;
+const OUTLINES_AT: u32 = RESULT + 4;
+/// What became of the network's own tokens, of which there are [`OWN`].
+const OWN_AT: u32 = OUTLINES_AT + (OUTLINE_SIDE * OUTLINE_SIDE) as u32;
+const TOTAL: u32 = OWN_AT + 8 * 64;
 
 /// Rows and columns, which only count together.
 const ALL_TOKENS: [u32; 2] = [TOKENS, 1];
@@ -73,6 +76,9 @@ pub struct OutlineNetwork {
 pub struct Outlines {
     pub scores: Vec<f32>,
     pub outlines: Vec<f32>,
+    /// What the network says about whether something is there at all, and then what it
+    /// says about each outline: 256 numbers each. [`crate::ObjectMemory`] reads them.
+    pub notes: Vec<f32>,
 }
 
 impl OutlineNetwork {
@@ -134,8 +140,11 @@ impl OutlineNetwork {
             let kind = &self.kinds[*kind as usize * CHANNELS as usize..];
             tokens.extend(place.zip(kind).map(|(p, k)| p + k));
         }
-        // The network was trained with one that means nothing at the end.
-        tokens.extend(&self.no_point);
+        // The network was trained with one that means nothing at the end, and with another
+        // one where nobody asks and it goes by its memory.
+        for _ in 0..1 + points.is_empty() as usize {
+            tokens.extend(&self.no_point);
+        }
         let count = [[(tokens.len() / CHANNELS as usize) as f32, 0.0, 0.0, 0.0]];
         tokens.resize((TOKENS * CHANNELS) as usize, 0.0);
         let inputs = [
@@ -145,6 +154,13 @@ impl OutlineNetwork {
         ];
         let out = self.machine.run(&inputs, RESULT..TOTAL)?;
         let (scores, places) = out.split_at(4);
+        let (places, own) = places.split_at(OUTLINE_SIDE * OUTLINE_SIDE);
+        let own = own.as_flattened().chunks_exact(CHANNELS as usize);
+        // Not the one about the scores, nor that of the first of four outlines.
+        let notes = own
+            .take(OWN)
+            .enumerate()
+            .filter(|(i, _)| ![1, 2].contains(i));
         // The first of four is meant for questions with a single answer.
         Ok(Outlines {
             scores: scores[1][1..]
@@ -154,6 +170,7 @@ impl OutlineNetwork {
             outlines: (1..=OUTLINES)
                 .flat_map(|k| places.iter().map(move |p| p[k]))
                 .collect(),
+            notes: notes.flat_map(|(_, n)| n).copied().collect(),
         })
     }
 }
@@ -291,11 +308,12 @@ fn network(l: &mut Layers) -> Option<()> {
         groups_in: 8,
         src: LARGER,
         plus: WANTED,
-        dst: RESULT + 4,
+        dst: OUTLINES_AT,
         ..Step::default()
     };
     l.steps.push((Kind::Compare, s));
-    // Whether the object is there at all, which nobody asks.
+    l.sum([8, 1], CHANNELS, [NOW, NOTHING, NOTHING], OWN_AT);
+    // Whether the object is there at all, which only the memory asks.
     l.leave_out(3)
 }
 
@@ -376,7 +394,7 @@ fn look(
 
 #[cfg(test)]
 mod tests {
-    use crispen_segment::{Elsewhere, GRID, Model, Prompt, SIDE, Segment};
+    use crispen_segment::{Drawn, Elsewhere, GRID, Model, Prompt, SIDE, Segment};
 
     use super::*;
     use crate::encoder::ObjectEncoder;
@@ -417,7 +435,8 @@ mod tests {
         assert!(OutlineNetwork::new(&ctx, &[], &[]).is_none());
         let on_cpu = answers(&Model::open(folder).unwrap());
         for numbers in [Numbers::of(&ctx.device), Numbers::Single] {
-            let model = Model::open_with(folder, |[a, b, c, d]| {
+            let model = Model::open_with(folder, |f| {
+                let ([a, b], [c, d]) = (f.study, f.outline);
                 let study = ObjectEncoder::new(&ctx, a, b).unwrap();
                 let outline = OutlineNetwork::with_numbers(&ctx, numbers, c, d).unwrap();
                 let bad = outline.run(&[0.0; 8], &[]);
@@ -426,8 +445,13 @@ mod tests {
                     study: Box::new(move |p| study.run(p).map_err(|e| e.to_string())),
                     outline: Box::new(move |view, points| {
                         let o = outline.run(&view.0, points).map_err(|e| e.to_string())?;
-                        Ok((o.scores, o.outlines))
+                        Ok(Drawn {
+                            scores: o.scores,
+                            outlines: o.outlines,
+                            notes: o.notes,
+                        })
                     }),
+                    memory: None,
                 })
             });
             for (n, (a, b)) in on_cpu.iter().zip(answers(&model.unwrap())).enumerate() {
