@@ -77,8 +77,8 @@ pub enum Op {
     /// Per-pixel tools into node space. Inputs: picture, solution of
     /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
-    /// The luminance that shadows and highlights go by, and its square.
-    /// `u = [node]`.
+    /// The luminance that shadows, highlights and detail go by, and its square, in a
+    /// smaller picture. `u = [node]`.
     ToneLevel,
     /// How the brightness of an area follows from that of a pixel, `a·y + b`: all
     /// of it at strong edges, little in texture. Input: averages of
@@ -122,8 +122,6 @@ pub enum Op {
     FilterApply,
     /// `mix(in0, in1, f0)`.
     Lerp,
-    /// Local contrast against a blurred image. `f = [amount]`.
-    Detail,
     /// Smooth color with fine texture. Inputs: picture, without fine texture,
     /// smooth. `f = [amount, texture]`.
     Retouch,
@@ -771,8 +769,8 @@ enum MatteCleaning {
     White = 2,
 }
 
-/// Differences in brightness that shadows and highlights take for the edge of an
-/// area, squared. Fitted to DaVinci Resolve, like the default reach.
+/// Differences in brightness that shadows, highlights and detail take for the edge
+/// of an area, squared, as in DaVinci Resolve.
 const TONE_EDGE: f32 = 0.01;
 
 /// Differences in brightness and color that skin smoothing takes for a blemish
@@ -1262,27 +1260,23 @@ impl<'a> Builder<'a> {
         self.fit_to(picture, k, strength)
     }
 
-    /// The brightness of areas for shadows and highlights: a guided filter (He,
-    /// Sun and Tang, 2010) of the picture by itself.
+    /// The brightness of areas for shadows, highlights and detail: the fast guided
+    /// filter (He and Sun, 2015) of the picture by itself, in the sizes that DaVinci
+    /// Resolve uses.
     fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
         if !looks_around(c) {
             return None;
         }
-        let sigma = self.pixels(c.primaries.tone_reach);
-        if sigma < 0.5 {
-            return None;
-        }
         let size = self.size();
-        let mut level = self.pass(Op::ToneLevel, &[picture], size, &[block as u32], &[]);
-        let factor = (sigma / 3.0).floor().clamp(1.0, 16.0) as u32;
-        let small = size.map(|s| s.div_ceil(factor));
-        if factor > 1 {
-            level = self.pass(Op::Down, &[level], small, &[factor], &[]);
-        }
-        let sigma = sigma / factor as f32;
-        let mean = self.average(level, sigma);
+        let longer = size[0].max(size[1]) as f32;
+        let reach = (c.primaries.tone_reach.min(MAX_RADIUS) * longer).ceil() as u32;
+        let factor = (size[0] / 320).clamp(1, 4).max(reach / 32);
+        let small = size.map(|s| (s / factor).max(1));
+        let reach = (reach / factor).max(1);
+        let level = self.pass(Op::ToneLevel, &[picture], small, &[block as u32], &[]);
+        let mean = self.box_average(level, reach);
         let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[TONE_EDGE]);
-        Some(self.average(fit, sigma))
+        Some(self.box_average(fit, reach))
     }
 
     /// Gaussian average of all four channels.
@@ -1940,16 +1934,6 @@ impl<'a> Builder<'a> {
             Some(areas) => self.pass(Op::Grade, &[clean, areas], size, &[b, 1], &[]),
             None => self.pass(Op::Grade, &[clean], size, &[b], &[]),
         };
-        if c.primaries.midtone_detail != 0.0 {
-            let soft = self.blur(g, [self.pixels(0.02); 3]);
-            g = self.pass(
-                Op::Detail,
-                &[g, soft],
-                size,
-                &[],
-                &[c.primaries.midtone_detail],
-            );
-        }
         if c.skin.amount > 0.0 {
             g = self.smooth_skin(&c.skin, g);
         }
@@ -2214,16 +2198,11 @@ impl<'a> Builder<'a> {
                 self.put(at + node::S_CURVE, &contrast(k, p.pivot.clamp(0.01, 0.99)));
             }
         }
-        if p.shadows != 0.0 || p.highlights != 0.0 {
+        if [p.shadows, p.highlights, p.midtone_detail] != [0.0; 3] {
             flags |= flag::TONE;
-            let (s, h) = (p.shadows, p.highlights);
-            let bent = if h > 0.0 {
-                0.547 - 0.098 * h
-            } else {
-                0.543 + 0.064 * h
-            };
-            let knee = 1.5 * (h * (0.53 + 0.11 * h)).exp();
-            self.put(at + node::SHADOWS, &[s * (1.26 - 0.26 * s), h * bent, knee]);
+            let [s, h] = [p.shadows, p.highlights].map(|v| v.clamp(-1.0, 1.0));
+            let tones = super::point::tone_params(s, h, p.midtone_detail);
+            self.put(at + node::SHADOWS, &tones);
         }
         if p.color_boost != 0.0 {
             flags |= flag::BOOST;
@@ -2633,16 +2612,16 @@ fn uses_time(nr: &NoiseReduction) -> bool {
     nr.temporal_frames > 0 && (nr.temporal_luma > 0.0 || nr.temporal_chroma > 0.0) && nr.blend > 0.0
 }
 
-/// Whether shadows and highlights go by areas instead of pixels.
+/// Whether there are tools that go by areas instead of pixels.
 fn looks_around(c: &Corrector) -> bool {
     let p = &c.primaries;
-    (p.shadows != 0.0 || p.highlights != 0.0) && p.tone_reach > 0.0
+    let used = [p.shadows, p.highlights, p.midtone_detail] != [0.0; 3];
+    used && p.tone_reach > 0.0
 }
 
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
-    c.primaries.midtone_detail != 0.0
-        || looks_around(c)
+    looks_around(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.repair.flicker > 0.0

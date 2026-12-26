@@ -248,8 +248,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | | Typical | Largest |
 |---|---|---|
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
-| Shadows, highlights, on even grey areas | 0.001 | 0.008 |
-| Shadows, highlights, on two real shots | up to 0.003 | 0.008 for 99 percent of pixels |
+| Shadows, highlights and midtone detail, alone and together, on a chart with noise and hard edges in three picture sizes | 0.0002 to 0.0008 | 0.005 |
 | Log wheels, at any strength and together | 0.0005 to 0.0016 | 0.002 |
 | Contrast, up to 1.5 | 0.0009 | 0.002 |
 | Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
@@ -288,9 +287,11 @@ Crispen differs from Resolve on purpose here:
   percent off.
 - ACES and P3-DCI whites are adapted with Bradford, as the Academy does. Resolve
   uses CAT02.
-- Shadows and highlights go by the brightness of the area around a pixel, as
-  Resolve's do, so texture keeps its contrast. `tone_reach` sets how far they look;
-  0 judges each pixel by itself, which is also what an exported LUT has to do.
+- Shadows, highlights and midtone detail are computed exactly. Resolve reads them
+  from a table that is shifted by half a step, which makes dark areas up to 0.001
+  darker, also with midtone detail alone; that is the difference in the table above.
+  `tone_reach` sets how far the three look around. 0 judges each pixel by itself,
+  which is also what an exported LUT has to do.
 - HDR balance and saturation work in the JzAzBz color space, like Resolve's. In
   linear light every balance tested was within 0.15 percent for every color, in
   Rec.2020, DaVinci Wide Gamut and eleven camera and ACES color spaces. Resolve
@@ -393,7 +394,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 3 nodes: primaries, curves and HDR wheels, a keyed window | 0.8 ms | 2.7 ms | 9.6 ms |
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
-| Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
+| Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Dehaze | 1.5 ms | 4.6 ms | 18 ms |

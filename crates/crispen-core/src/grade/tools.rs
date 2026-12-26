@@ -81,7 +81,8 @@ params! {
         pivot: f32 = 0.435,
         /// Roll contrast off toward 0 and 1 instead of extending in a line.
         contrast_s_curve: bool = true,
-        /// −1..1 local contrast in the midtones.
+        /// −1..1 differences from the surroundings, less in the dark; edges stay.
+        /// 1 is 100 in DaVinci Resolve.
         midtone_detail: f32 = 0.0,
         /// −1..1 saturation of weakly saturated colors.
         color_boost: f32 = 0.0,
@@ -89,10 +90,11 @@ params! {
         shadows: f32 = 0.0,
         /// −1..1. Brightens or darkens bright areas and keeps their texture.
         highlights: f32 = 0.0,
-        /// How far `shadows` and `highlights` look around to tell dark areas from
-        /// bright ones, as a fraction of image height. They stop at strong edges.
-        /// 0 judges each pixel by itself, which flattens texture.
-        tone_reach: f32 = 0.011,
+        /// How far `shadows`, `highlights` and `midtone_detail` look around to tell
+        /// areas apart, as a fraction of the longer side of the picture. They stop at
+        /// strong edges. 0 judges each pixel by itself: that flattens texture and
+        /// leaves `midtone_detail` nothing to do.
+        tone_reach: f32 = 0.01,
         /// 0..2, neutral 1.
         saturation: f32 = 1.0,
         /// Rotation in degrees; positive turns red toward yellow.

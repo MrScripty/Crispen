@@ -11,7 +11,7 @@
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan, point};
 use crispen_core::grade::{
-    BlendMode, Corrector, KeyOutput, MatteFinesse, Qualifier, QualifierMode, Window,
+    BlendMode, Corrector, KeyOutput, MatteFinesse, Primaries, Qualifier, QualifierMode, Window,
 };
 use crispen_core::*;
 use serde::Deserialize;
@@ -156,7 +156,10 @@ fn controls_match_resolve() {
 }
 
 fn check(case: &Case, colors: &[[f32; 3]], space: ColorSpace) {
-    let out = render(case.node.clone(), colors, space, space, None);
+    // The colors lie side by side, but were areas of their own in Resolve.
+    let mut node = case.node.clone();
+    node.primaries.tone_reach = 0.0;
+    let out = render(node, colors, space, space, None);
     assert_eq!(case.out.len(), colors.len());
     for (a, b) in out.pixels.iter().zip(&case.out) {
         let off = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
@@ -488,6 +491,22 @@ fn matte_finesse_matches_resolve() {
     }
 }
 
+/// Even areas with strong edges, and noise.
+fn noisy_areas(w: u32, h: u32) -> Image {
+    Image::from_fn(w, h, |x, y| {
+        let (a, b) = (x * 8 / w, y * 6 / h);
+        let noise = ((x * 7919 + y * 104_729) % 97) as f32 / 96.0 - 0.5;
+        let tint = ((x * 31 + y * 17) % 89) as f32 / 88.0 - 0.5;
+        let v = |i, k, d| 0.1 + 0.7 * ((a * i + b * k) % d) as f32 / (d - 1) as f32;
+        let [r, g, b] = [
+            v(3, 5, 8),
+            v(1, 2, 5) + 0.03 * tint,
+            v(2, 1, 6) - 0.03 * tint,
+        ];
+        [r + 0.1 * noise, g + 0.1 * noise, b + 0.1 * noise, 1.0]
+    })
+}
+
 /// The pre- and post-filter of a matte, also with the other tools for it.
 #[test]
 fn key_filters_match_resolve() {
@@ -503,20 +522,7 @@ fn key_filters_match_resolve() {
         out: Vec<f32>,
     }
     let r: Filters = serde_json::from_str(include_str!("data/key_filters.json")).unwrap();
-    // Even areas with strong edges, and noise.
-    let (w, h) = (960, 540);
-    let chart = Image::from_fn(w, h, |x, y| {
-        let (a, b) = (x * 8 / w, y * 6 / h);
-        let noise = ((x * 7919 + y * 104_729) % 97) as f32 / 96.0 - 0.5;
-        let tint = ((x * 31 + y * 17) % 89) as f32 / 88.0 - 0.5;
-        let v = |i, k, d| 0.1 + 0.7 * ((a * i + b * k) % d) as f32 / (d - 1) as f32;
-        let [r, g, b] = [
-            v(3, 5, 8),
-            v(1, 2, 5) + 0.03 * tint,
-            v(2, 1, 6) - 0.03 * tint,
-        ];
-        [r + 0.1 * noise, g + 0.1 * noise, b + 0.1 * noise, 1.0]
-    });
+    let chart = noisy_areas(960, 540);
     for case in &r.cases {
         let mut node = Corrector::default();
         node.qualifier.enabled = true;
@@ -536,6 +542,52 @@ fn key_filters_match_resolve() {
             0.0003
         };
         assert!(worst < within, "{}: {worst}", case.name);
+    }
+}
+
+/// Shadows, highlights and midtone detail, which go by the area around a pixel.
+#[test]
+fn areas_match_resolve() {
+    #[derive(Deserialize)]
+    struct Areas {
+        cases: Vec<Area>,
+    }
+    #[derive(Deserialize)]
+    struct Area {
+        size: [u32; 2],
+        primaries: Primaries,
+        at: Vec<[u32; 2]>,
+        out: Vec<[f32; 3]>,
+    }
+    let r: Areas = serde_json::from_str(include_str!("data/areas.json")).unwrap();
+    for case in r.cases {
+        let [w, h] = case.size;
+        let chart = noisy_areas(w, h);
+        let node = Corrector {
+            primaries: case.primaries,
+            ..Corrector::default()
+        };
+        let space = ColorSpace::DAVINCI;
+        let out = render_view(node.clone(), &chart, space, space, None, View::Final);
+        let off: Vec<f32> = case
+            .at
+            .iter()
+            .zip(&case.out)
+            .flat_map(|(&[x, y], b)| {
+                let a = out.at(x, y);
+                (0..3).map(move |c| (a[c] - b[c]).abs())
+            })
+            .collect();
+        let worst = off.iter().copied().fold(0.0, f32::max);
+        let mean = off.iter().sum::<f32>() / off.len() as f32;
+        // Resolve reads the curves from a table, up to 0.001 off in dark areas. The
+        // steep part of shadows and contrast add to that.
+        let p = &node.primaries;
+        let case = format!(
+            "{w}x{h}, {} {} {} {}: {worst}, on average {mean}",
+            p.midtone_detail, p.shadows, p.highlights, p.contrast
+        );
+        assert!(worst < 0.005 && mean < 0.0015, "{case}");
     }
 }
 
