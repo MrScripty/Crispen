@@ -20,7 +20,7 @@ use crate::staging::Staging;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 60] = [
+const OPS: [(Op, &str); 63] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -42,13 +42,16 @@ const OPS: [(Op, &str); 60] = [
     (Op::GuideMean, "guide_mean"),
     (Op::GuideSolve, "guide_solve"),
     (Op::GuideApply, "guide_apply"),
+    (Op::FilterPack, "filter_pack"),
+    (Op::FilterSolve, "filter_solve"),
+    (Op::FilterApply, "filter_apply"),
     (Op::Lerp, "lerp"),
-    (Op::Detail, "detail"),
     (Op::Retouch, "retouch"),
     (Op::FlickerLevel, "flicker_level"),
     (Op::FlickerShift, "flicker_shift"),
     (Op::FlickerSum, "flicker_sum"),
     (Op::FlickerFix, "flicker_fix"),
+    (Op::HazeArea, "haze_area"),
     (Op::HazeLight, "haze_light"),
     (Op::HazeDark, "haze_dark"),
     (Op::HazePack, "haze_pack"),

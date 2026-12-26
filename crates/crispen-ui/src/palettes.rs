@@ -911,6 +911,14 @@ impl App {
             }
         }
         let row = side.take_top(25.0);
+        ui.field(
+            row.column(0, 2, 8.0),
+            "Edge fit",
+            "qualifier.finesse.edge_fit",
+            &mut f.edge_fit,
+            &UNIT,
+        );
+        let row = side.take_top(25.0);
         let d = &mut c.despill;
         ui.field(
             row.column(0, 2, 8.0),
@@ -1207,7 +1215,7 @@ impl App {
                 tint: [1.0, 0.28, 0.06],
             };
         }
-        left.take_top(6.0);
+        left.take_top(3.0);
         if heading(ui, left.take_top(22.0), "Mist", "mist") {
             c.mist = Mist::default();
         }
@@ -1225,7 +1233,7 @@ impl App {
             &mut c.mist.radius,
             &number(0.0, 0.2, 0.02).decimals(3),
         );
-        left.take_top(6.0);
+        left.take_top(3.0);
         if heading(ui, left.take_top(22.0), "Dehaze", "dehaze") {
             c.dehaze = Dehaze::default();
         }
@@ -1236,6 +1244,15 @@ impl App {
             &mut c.dehaze.amount,
             &number(-1.0, 1.0, 0.0),
         );
+        let row = left.take_top(26.0);
+        let picking = self.viewer.picker == Picker::Haze;
+        if ui.toggle(row.column(0, 2, 6.0), "Pick haze", picking) {
+            self.viewer.picker = if picking { Picker::None } else { Picker::Haze };
+        }
+        let found = c.dehaze.color == [0.0; 3];
+        if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
+            c.dehaze.color = [0.0; 3];
+        }
         if heading(ui, right.take_top(22.0), "Film grain", "grain") {
             c.grain = Grain::default();
         }
@@ -1261,7 +1278,7 @@ impl App {
             &mut g.saturation,
             &number(0.0, 1.0, 0.3),
         );
-        right.take_top(12.0);
+        right.take_top(5.0);
         if heading(ui, right.take_top(22.0), "LUT", "lut") {
             c.lut = None;
         }
@@ -1291,7 +1308,7 @@ impl App {
                 &number(0.0, 1.0, 1.0),
             );
         }
-        right.take_top(6.0);
+        right.take_top(3.0);
         if heading(ui, right.take_top(22.0), "Lens blur", "lens blur") {
             c.lens_blur = LensBlur::default();
         }
@@ -1320,6 +1337,29 @@ impl App {
             &number(0.0, 9.0, 0.0).decimals(0).speed(0.05),
         ) {
             l.blades = blades.round() as u32;
+        }
+        let row = right.take_top(26.0);
+        let shape = [
+            (
+                "Curve",
+                "curvature",
+                &mut l.curvature,
+                number(-1.0, 1.0, 0.0),
+            ),
+            (
+                "Turn",
+                "rotation",
+                &mut l.rotation,
+                number(-360.0, 360.0, 0.0).decimals(0).speed(0.5),
+            ),
+            ("Oval", "oval", &mut l.oval, number(0.4, 2.5, 1.0)),
+            ("Rim", "rim", &mut l.rim, number(-1.0, 1.0, 0.0)),
+            ("Mirror", "mirror", &mut l.mirror, number(0.0, 0.9, 0.0)),
+        ];
+        let rows = [row, right.take_top(26.0)];
+        for (i, (label, name, v, n)) in shape.into_iter().enumerate() {
+            let cell = rows[i / 3].column(i % 3, 3, 6.0);
+            ui.field(cell, label, &format!("lens_blur.{name}"), v, &n);
         }
         let row = right.take_top(26.0);
         if ui.toggle(row.column(0, 3, 6.0), "By depth", l.by_depth) {

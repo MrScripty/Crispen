@@ -73,9 +73,9 @@ and everything runs on the CPU.
   curve and gradient windows with tracking; objects selected with a click and
   followed through the shot, also after they were hidden; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
-  matte finesse; pre- and post-filters that fit keys, objects and depth to the
-  edges in the picture; a key as the transparency of the finished picture; a range
-  of depth
+  matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
+  in keys, objects and depth; a key as the transparency of the finished picture; a
+  range of depth
 - **Relighting** a sun or a lamp that follows the shapes in the picture
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
@@ -83,7 +83,8 @@ and everything runs on the CPU.
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
   dirt and flicker removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
-  dehaze; lens blur with round or cornered discs, also by depth
+  dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
+  anamorphic and mirror lenses, also by depth
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
@@ -207,8 +208,8 @@ Linux; `CRISPEN_BRAW` names another one.
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
 - Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze
-  too. Limit the node or lower the amount there. Neither it nor lens blur has been compared with
-  Resolve's.
+  too. Limit the node or lower the amount there, or pick the haze's color, which
+  helps most with dim haze.
 - Speeds in an edit are constant and repeat or skip
   whole frames; wipes and other transitions become dissolves; compound clips and
   titles are left out. A joined export takes the first sound track of clips at
@@ -220,10 +221,8 @@ Linux; `CRISPEN_BRAW` names another one.
   or HDR10+.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
-- Flicker removal works on areas of about a fifth of the picture's height and
-  reads ten more frames, so a UHD export ran at about 16 frames a second with it. In a test with
-  added flicker on three shots, 76 to 87% of it went. It does not remove narrow
-  dark bars that roll through the picture.
+- Flicker removal reads ten more frames, so a UHD export ran at about 16 frames a
+  second with it. It does not remove narrow dark bars that roll through the picture.
 - There is no HDR viewer on macOS or X11.
 - The HDR viewer has not been checked on a real HDR display yet.
 - Motion blur cannot tell which of two things is nearer, so a still person in
@@ -248,8 +247,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | | Typical | Largest |
 |---|---|---|
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
-| Shadows, highlights, on even grey areas | 0.001 | 0.008 |
-| Shadows, highlights, on two real shots | up to 0.003 | 0.008 for 99 percent of pixels |
+| Shadows, highlights and midtone detail, alone and together, on a chart with noise and hard edges in three picture sizes | 0.0002 to 0.0008 | 0.005 |
 | Log wheels, at any strength and together | 0.0005 to 0.0016 | 0.002 |
 | Contrast, up to 1.5 | 0.0009 | 0.002 |
 | Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
@@ -267,7 +265,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | 3D qualifier, inside the selection: Soft and Luma shapes | 0.001 to 0.009 | 0.02 |
 | 3D qualifier, inside the selection: Tight shape | 0.025 | 0.11 |
 | 3D qualifier, strokes added and taken away | 0.007 | 0.045 |
-| Matte: every slider but pre- and post-filter, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
+| Matte: every slider, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
 | Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
@@ -288,9 +286,11 @@ Crispen differs from Resolve on purpose here:
   percent off.
 - ACES and P3-DCI whites are adapted with Bradford, as the Academy does. Resolve
   uses CAT02.
-- Shadows and highlights go by the brightness of the area around a pixel, as
-  Resolve's do, so texture keeps its contrast. `tone_reach` sets how far they look;
-  0 judges each pixel by itself, which is also what an exported LUT has to do.
+- Shadows, highlights and midtone detail are computed exactly. Resolve reads them
+  from a table that is shifted by half a step, which makes dark areas up to 0.001
+  darker, also with midtone detail alone; that is the difference in the table above.
+  `tone_reach` sets how far the three look around. 0 judges each pixel by itself,
+  which is also what an exported LUT has to do.
 - HDR balance and saturation work in the JzAzBz color space, like Resolve's. In
   linear light every balance tested was within 0.15 percent for every color, in
   Rec.2020, DaVinci Wide Gamut and eleven camera and ACES color spaces. Resolve
@@ -330,15 +330,12 @@ Crispen differs from Resolve on purpose here:
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard.
-- Matte: denoise, clean black and clean white are a guided filter that follows the
-  edges in the picture's brightness, worked out at a smaller size like in Resolve.
-  That was compared at 540 and 1080 rows; at other sizes Crispen keeps the
-  proportions.
-- The pre-filter calms the picture before it is keyed and the post-filter fits a
-  matte to the edges in the picture. They do the work of Resolve's with methods of
-  their own. A sharp key was blurred by two pixels to see how much of its edge
-  comes back: the average error fell from 0.027 to 0.015 with the post-filter at
-  full strength, while Resolve's raised it to 0.041. That is one key in one shot.
+- Matte: Resolve's post-filter evens out a matte, but makes a blurred edge no
+  sharper. Crispen has the same one, and Edge fit beside it, which brings back
+  sharp edges from the picture. A sharp key was blurred by two pixels to see how
+  much of its edge comes back: the average error fell from 0.027 to 0.015 with Edge
+  fit at full strength, while Resolve's post-filter raised it to 0.041. That is
+  one key in one shot. The post-filter of objects and depth ranges is Edge fit.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
@@ -376,6 +373,37 @@ averages in dB, higher is closer, with the best of the settings tried for each s
 
 UltraNR is the better choice for mild noise in single frames, and it is much faster.
 
+Dehazing was compared on ten shots of rooms with people, to which haze of a known
+color and thickness was added by their depth. This is how far the result is from the
+clear picture, in CIELAB units on average, with the best strength for each shot:
+
+| | Hazy | Crispen | Crispen, color given | Resolve | Resolve, color given |
+|---|---|---|---|---|---|
+| Dim haze | 16.9 | 9.5 | **6.0** | 9.6 | 9.4 |
+| Medium | 24.9 | 11.1 | **7.2** | 20.2 | 20.3 |
+| Bright | 33.6 | 16.0 | **8.8** | 31.6 | 31.5 |
+
+Resolve leaves bright, even areas alone as if they were sky. In faint, dim haze it is
+closer than Crispen as long as Crispen has to find the color: 6.4 against 8.5. The
+haze was added with the curve of a camera. When Crispen reads the same pictures with
+the curve of a display, as it does with Rec.709 video unless told otherwise, it gets
+to 11.5, 13.9 and 18.9 without the color. There were no outdoor shots in the test.
+
+Flicker was added to three shots, different in every frame. With eleven frames to
+average, about 30 percent of it has to stay. Resolve's setting is the best of its
+three, Light Flicker:
+
+| | Crispen | Resolve |
+|---|---|---|
+| Left of flicker in the whole picture | **32%** | 43% |
+| Left of flicker in patches a third of the height wide | **36%** | 46% |
+| Error in fine detail, of 1000 | **3** | 8 |
+
+Lens blur averages linear light, as a lens does, and the discs have smooth edges.
+Resolve averages the encoded signal and offers its Highlights slider to make up for
+the bright lights that this loses. Crispen has no counterpart for its shapes such as
+hearts, or for blurring the colors apart.
+
 Selecting objects and estimating depth use neural networks in both, and there is no
 right answer to measure against. On the same shots:
 
@@ -396,11 +424,11 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 3 nodes: primaries, curves and HDR wheels, a keyed window | 0.8 ms | 2.7 ms | 9.6 ms |
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
-| Shadows and highlights | 1.4 ms | 6.2 ms | 29 ms |
+| Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
-| Dehaze | 1.5 ms | 4.6 ms | 18 ms |
-| Lens blur, radius 2% of the height | 2.6 ms | 4.8 ms | 16 ms |
+| Dehaze | 2.1 ms | 5.6 ms | 19 ms |
+| Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
 Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own

@@ -22,7 +22,8 @@ Every frame takes the same path, in 32-bit float:
    timeline space. Log-encoded tools see the log signal; tools defined
    on light (temperature, exposure, blur, glow) decode it themselves.
    Inside a node, the per-pixel tools run in a fixed order: white balance,
-   shadows and highlights, color boost, HDR wheels, lift/gamma/gain/offset,
+   shadows, highlights and midtone detail, color boost, HDR wheels,
+   lift/gamma/gain/offset,
    contrast, curves, log wheels, saturation and hue, RGB mixer, color slice, then
    the other hue-based tools and soft clip. DaVinci Resolve has the same order,
    only its white balance follows color boost.
@@ -98,6 +99,9 @@ a small network finds on each frame.
 A tool has to look the same in a small preview as at full size. Lengths are therefore
 fractions of the picture's height, and filters for noise, which has the size of the
 source's pixels, skip the steps that a smaller picture has already averaged away.
+
+Dehazing takes the color of the haze from the brightest large area that is even, since
+lamps and lit things can be brighter than haze but are small or uneven.
 
 Flicker removal compares the light of each area with up to five frames on each side,
 lined up along the motion, and brings it to their average. Taking as many frames

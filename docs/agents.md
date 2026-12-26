@@ -47,16 +47,19 @@ crispen-rpc call get_exports
 - For a color that is hard to separate, use `pick_qualifier` with `mode` `3d` and
   several points on the thing. Then look at the matte, and call it again with `how`
   `add` on what is missing and `subtract` on what should not be there.
-- A key, object or depth range with a rough edge: raise `post_filter`, which fits the
-  edge to the picture. A noisy key: raise `pre_filter` first.
+- A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
+  the picture; for an object or depth range that is `post_filter`. A noisy key: raise
+  `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. `retouch_face` adds a node for each of the three with a light retouch;
   change its strength with `skin.amount` in the first. Keep it subtle.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
-- `dehaze.amount` clears haze, or adds to it below 0. `lens_blur` blurs like a lens; after
-  `find_depth`, set `by_depth` and `focus` (0 far, 1 near) to blur only what is
-  nearer or farther.
+- `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a
+  tint, `pick_haze` at the haziest, farthest place gives it the right color.
+- `lens_blur` blurs like a lens; after `find_depth`, set `by_depth` and `focus` (0 far,
+  1 near) to blur only what is nearer or farther. `blades`, `curvature`, `oval`, `rim`
+  and `mirror` shape its discs.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
   `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.
   `get_scene` lists its objects, `pick_object` tells what is at a place, and

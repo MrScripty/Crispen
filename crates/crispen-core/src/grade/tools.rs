@@ -81,7 +81,8 @@ params! {
         pivot: f32 = 0.435,
         /// Roll contrast off toward 0 and 1 instead of extending in a line.
         contrast_s_curve: bool = true,
-        /// −1..1 local contrast in the midtones.
+        /// −1..1 differences from the surroundings, less in the dark; edges stay.
+        /// 1 is 100 in DaVinci Resolve.
         midtone_detail: f32 = 0.0,
         /// −1..1 saturation of weakly saturated colors.
         color_boost: f32 = 0.0,
@@ -89,10 +90,11 @@ params! {
         shadows: f32 = 0.0,
         /// −1..1. Brightens or darkens bright areas and keeps their texture.
         highlights: f32 = 0.0,
-        /// How far `shadows` and `highlights` look around to tell dark areas from
-        /// bright ones, as a fraction of image height. They stop at strong edges.
-        /// 0 judges each pixel by itself, which flattens texture.
-        tone_reach: f32 = 0.011,
+        /// How far `shadows`, `highlights` and `midtone_detail` look around to tell
+        /// areas apart, as a fraction of the longer side of the picture. They stop at
+        /// strong edges. 0 judges each pixel by itself: that flattens texture and
+        /// leaves `midtone_detail` nothing to do.
+        tone_reach: f32 = 0.01,
         /// 0..2, neutral 1.
         saturation: f32 = 1.0,
         /// Rotation in degrees; positive turns red toward yellow.
@@ -820,7 +822,8 @@ params! {
     /// fractions of image height.
     MatteFinesse {
         /// 0..1 evens out the picture that the key is made from, for noise and
-        /// the blocks of strong compression. What the node shows stays sharp.
+        /// the blocks of strong compression, and keeps its edges. What the node shows
+        /// stays sharp.
         pre_filter: f32 = 0.0,
         /// 0..1 evens out noise and keeps the edges that the picture has too.
         denoise: f32 = 0.0,
@@ -842,9 +845,12 @@ params! {
         /// 0..1 fills up high values, and with larger values small holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
-        /// 0..1 fits the finished matte to the edges in the picture, such as hair.
-        /// Larger values look for edges farther away.
+        /// 0..1 evens out the finished matte and takes over edges of the picture.
         post_filter: f32 = 0.0,
+        /// 0..1 brings back sharp edges where the matte is softer than the picture,
+        /// such as hair. Larger values look for edges farther away. This is what
+        /// `post_filter` of an object or depth key does.
+        edge_fit: f32 = 0.0,
         /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
@@ -879,6 +885,7 @@ impl MatteFinesse {
             || self.denoise > 0.0
             || self.pre_filter > 0.0
             || self.post_filter > 0.0
+            || self.edge_fit > 0.0
             || self.clean_black.max(self.clean_white) > 0.0
             || self.shrink_grow != 0.0
             || self.open_close != 0.0
@@ -1284,6 +1291,9 @@ params! {
     Dehaze {
         /// -1..1; below 0 adds to the haze that is there.
         amount: f32 = 0.0,
+        /// The color of the haze where it hides everything, in linear light. Black
+        /// finds it in the picture.
+        color: [f32; 3] = [0.0; 3],
     }
 }
 
@@ -1298,6 +1308,19 @@ params! {
         highlights: f32 = 0.0,
         /// Blades of the aperture, which give the discs corners. Below 3 it is round.
         blades: u32 = 0,
+        /// -1..1; above 0 the blades are curved outward, and at 1 the discs are round.
+        /// Below 0 they are curved inward, which makes a star.
+        curvature: f32 = 0.0,
+        /// Turns the corners clockwise, in degrees.
+        rotation: f32 = 0.0,
+        /// Height of the discs relative to their width, such as 2 for an anamorphic
+        /// lens.
+        oval: f32 = 1.0,
+        /// -1..1; above 0 the rim of a disc is brighter than its middle, below 0 it
+        /// fades out.
+        rim: f32 = 0.0,
+        /// 0..0.9, the part of the radius that the mirror of a mirror lens hides.
+        mirror: f32 = 0.0,
         by_depth: bool = false,
         /// Depth that is sharp: 0 is the farthest and 1 the nearest.
         focus: f32 = 0.8,

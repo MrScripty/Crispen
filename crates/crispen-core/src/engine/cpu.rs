@@ -110,16 +110,8 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 [point::tone_matte(q, b, at(0)[0], x); 4]
             }
             Op::MattePack => {
-                // The middle of the block, between its middle pixels if it has two.
-                let n = p.u[1] as i32;
-                let (mut light, mut k) = (0.0, 0.0);
-                for dy in [(n - 1) / 2, n / 2] {
-                    for dx in [(n - 1) / 2, n / 2] {
-                        let at = |i: usize| src[i].clamped(x as i32 * n + dx, y as i32 * n + dy);
-                        light += brightness(q, p.u[0], at(1)) * 0.25;
-                        k += at(0)[0] * 0.25;
-                    }
-                }
+                let light = brightness(q, p.u[0], soft(1));
+                let k = soft(0)[0];
                 [light, k, light * light, light * k]
             }
             Op::MatteSpread => {
@@ -141,15 +133,16 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 } else {
                     p.f[0]
                 };
-                let a = (product - y * k) / (spread + noise).max(1e-9);
+                // Where the matte falls as the picture gets brighter, only its average
+                // counts.
+                let a = (product - y * k).max(0.0) / (spread + noise).max(1e-9);
                 [a, k - a * y, 0.0, 1.0]
             }
             Op::MatteApply => {
-                let (k, n) = (at(0)[0], p.u[1] as f32);
-                let fit = src[1].bilinear(site.x / n, site.y / n);
+                let (k, fit) = (at(0)[0], soft(1));
                 let even = fit[0] * brightness(q, p.u[0], at(2)) + fit[1];
                 let rest = 1.0 - p.f[0];
-                let k = match p.u[2] {
+                let k = match p.u[1] {
                     0 => even,
                     1 => (k.min(even) - p.f[0]) / rest,
                     _ => k.max(even) / rest,
@@ -161,7 +154,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
             }
             Op::ToneLevel => {
-                let y = point::tone_level(q, p.u[0] as usize, rgb(at(0)));
+                let y = point::tone_level(q, p.u[0] as usize, rgb(soft(0)));
                 [y, y * y, 0.0, 1.0]
             }
             Op::ToneSolve => {
@@ -193,16 +186,23 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let fitted = ((fitted - 0.06) / 0.88).clamp(0.0, 1.0);
                 [mix(k, fitted, p.f[0]); 4]
             }
+            Op::FilterPack => with_alpha(rgb(soft(0)), soft(1)[0]),
+            Op::FilterSolve => filter_solve([at(0), at(1), at(2), at(3)], p.u[0], p.f[0]),
+            Op::FilterApply => {
+                let x = rgb(at(0));
+                let from = |i| {
+                    let fit = soft(i);
+                    dot(rgb(fit), x) + fit[3]
+                };
+                if p.u[0] != 0 {
+                    [from(1); 4]
+                } else {
+                    with_alpha([1, 2, 3].map(from), 1.0)
+                }
+            }
             Op::Lerp => {
                 let (a, b) = (soft(0), soft(1));
                 std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
-            }
-            Op::Detail => {
-                let (g, s) = (rgb(at(0)), rgb(soft(1)));
-                let y = dot(LUMA, g);
-                let mid = (4.0 * y * (1.0 - y)).clamp(0.0, 1.0);
-                let d = (y - dot(LUMA, s)) * p.f[0] * mid;
-                with_alpha(g.map(|c| c + d), 1.0)
             }
             Op::Retouch => {
                 let (g, fine, even) = (at(0), at(1), at(2));
@@ -211,6 +211,10 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                     mix(g[c], smooth, p.f[0])
                 });
                 with_alpha(o, g[3])
+            }
+            Op::HazeArea => haze_area(src[0], p.u[0] as i32, x as i32, y as i32),
+            Op::HazeLight if p.u[0] != 0 => {
+                with_alpha([p.f[0], p.f[1], p.f[2]].map(|v| v.max(1e-4)), 1.0)
             }
             Op::HazeLight => haze_light(src[0]),
             Op::HazeDark => [haze_dark(rgb(at(0)), rgb(src[1].at(0, 0))); 4],
@@ -590,6 +594,31 @@ fn guide_solve([mean, with, squares, mixed]: [[f32; 4]; 4], noise: f32) -> [f32;
     with_alpha(share, k - dot(share, m))
 }
 
+/// Least squares: the covariance of the colors, inverted, times that with the value
+/// to follow. See [`Op::FilterSolve`].
+fn filter_solve(means: [[f32; 4]; 4], what: u32, noise: f32) -> [f32; 4] {
+    let [mean, with, squares, mixed] = means;
+    let m = rgb(mean);
+    let [rr, gg, bb]: Rgb = std::array::from_fn(|c| squares[c] - m[c] * m[c]);
+    let (rg, rb, gb) = (
+        mixed[0] - m[0] * m[1],
+        mixed[1] - m[0] * m[2],
+        mixed[2] - m[1] * m[2],
+    );
+    let (v, middle) = match what {
+        0 => ([rr, rg, rb], m[0]),
+        1 => ([rg, gg, gb], m[1]),
+        2 => ([rb, gb, bb], m[2]),
+        _ => (std::array::from_fn(|c| with[c] - m[c] * mean[3]), mean[3]),
+    };
+    let [rr, gg, bb] = [rr, gg, bb].map(|v| v.max(0.0) + noise);
+    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
+    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
+    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
+    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    with_alpha(share, middle - dot(share, m))
+}
+
 /// Undo a lens: every point is fetched from where the lens put it.
 fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
     let (w, h) = (src.width as f32, src.height as f32);
@@ -869,14 +898,36 @@ fn flicker_level(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     with_alpha(lin.map(|v| (v + 1e-3).log2()), y / (y + 0.01))
 }
 
-/// The color of the haziest places, which count more the hazier they are, so that
-/// it does not jump from frame to frame.
+/// The average around a place, and how likely it shows haze. That lies evenly over
+/// large areas, unlike lamps and lit things, which can be brighter.
+fn haze_area(src: &Image, reach: i32, x: i32, y: i32) -> [f32; 4] {
+    let (mut sum, mut dark, mut square) = ([0.0f32; 3], 0.0, 0.0);
+    for j in -reach..=reach {
+        for i in -reach..=reach {
+            let v = src.clamped(x + i, y + j);
+            let d = v[0].min(v[1]).min(v[2]);
+            sum = std::array::from_fn(|c| sum[c] + v[c]);
+            dark += d;
+            square += d * d;
+        }
+    }
+    let n = ((2 * reach + 1) * (2 * reach + 1)) as f32;
+    let dark = dark / n;
+    let spread = (square / n - dark * dark).max(0.0).sqrt();
+    // Where some contrast is left, not all of the light is haze yet, and all haze
+    // would be brighter.
+    let more = (1.0 + 1.5 * spread / dark.max(1e-4)).min(2.0);
+    with_alpha(sum.map(|v| v / n * more), dark - 2.0 * spread)
+}
+
+/// The color of the haziest areas, which count more the hazier they are, so that it
+/// does not jump from frame to frame.
 fn haze_light(src: &Image) -> [f32; 4] {
-    let dark = |v: &[f32; 4]| v[0].min(v[1]).min(v[2]);
-    let most = src.pixels.iter().map(dark).fold(1e-4, f32::max);
+    let most = src.pixels.iter().map(|v| v[3]).fold(1e-4, f32::max);
     let (mut sum, mut total) = ([0.0f32; 3], 0.0);
     for v in &src.pixels {
-        let w = ramp(0.7 * most, most, dark(v));
+        // A little of all, for when everything is uneven.
+        let w = ramp(0.7 * most, most, v[3]) + 1e-6;
         sum = std::array::from_fn(|c| sum[c] + v[c] * w);
         total += w;
     }
@@ -886,9 +937,12 @@ fn haze_light(src: &Image) -> [f32; 4] {
     with_alpha(light.map(|v| mix(v, peak, 0.6)), 1.0)
 }
 
+/// How much of the darkest channel haze could be. What is brighter than the haze
+/// cannot be far behind it.
 fn haze_dark(lin: Rgb, haze: Rgb) -> f32 {
     let of = |c: usize| lin[c] / haze[c];
-    of(0).min(of(1)).min(of(2)).clamp(0.0, 1.0)
+    let r = of(0).min(of(1)).min(of(2)).max(0.0);
+    if r <= 1.0 { r } else { 1.0 / (r * r * r * r) }
 }
 
 /// Size of the disc at a depth, below 0 behind the focus.
@@ -939,9 +993,16 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
             let v = src.clamped(x as i32 + i, y as i32 + j);
             // What is behind does not spread over what is less blurred before it.
             let size = (v[3] * sign).min(limit);
-            let cover = (size - corners(i, j, p.u[2]) + 0.5).clamp(0.0, 1.0);
+            let far = corners(i, j, p);
+            let cover = (size - far + 0.5).clamp(0.0, 1.0);
             let size = size.max(0.5);
-            let w = cover * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
+            let place = (far / size).min(1.0);
+            let open = match p.f[5] {
+                mirror if mirror > 0.0 => (far - mirror * size + 0.5).clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            let light = open * (1.0 + p.f[4] * (2.0 * place * place - 1.0));
+            let w = cover * light * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
             sum = std::array::from_fn(|c| sum[c] + v[c] * w);
             total += w;
         }
@@ -958,16 +1019,17 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
 }
 
 /// Distance from the center of a disc, or of a polygon as its corners count it.
-fn corners(x: i32, y: i32, blades: u32) -> f32 {
-    let (x, y) = (x as f32, y as f32);
+fn corners(x: i32, y: i32, p: &Pass) -> f32 {
+    let blades = p.u[2];
+    let (x, y) = (x as f32 / p.f[3], y as f32 * p.f[3]);
     let r = (x * x + y * y).sqrt();
     if blades < 3 {
         return r;
     }
     let half = std::f32::consts::PI / blades as f32;
-    let turn = (y.atan2(x) + std::f32::consts::PI) / (2.0 * half);
+    let turn = (y.atan2(x) - p.f[2] + std::f32::consts::PI) / (2.0 * half);
     let from_middle = (turn - turn.floor() - 0.5) * 2.0 * half;
-    r * from_middle.cos() / half.cos()
+    r * super::plan::blade(from_middle.cos() / half.cos(), p.f[1])
 }
 
 /// B3-spline taps weighted by how alike the pixels are, in luma and chroma.

@@ -58,7 +58,7 @@ pub enum Op {
     MatteTone,
     /// What the averages for [`Op::MatteFit`] are taken of: the brightness of the
     /// picture, the matte, the brightness squared and times the matte. Inputs:
-    /// matte, picture. `u = [node, factor to shrink by]`.
+    /// matte, picture. `u = [node]`.
     MattePack,
     /// How uneven the picture is around each pixel. Input: averages of
     /// [`Op::MattePack`].
@@ -71,15 +71,14 @@ pub enum Op {
     /// noise]`, and with the whole picture `f = [most, floor]` of it: less then
     /// counts as noise where the picture is uneven.
     MatteFit,
-    /// Inputs: matte, its fit, picture. `u = [node, factor of the fit, what]`: the
-    /// fitted matte (0), or cleaning of black (1) and white (2), which only takes
+    /// Inputs: matte, its fit, picture. `u = [node, what]`: the fitted matte (0), or cleaning of black (1) and white (2), which only takes
     /// away or adds. `f = [part of the range that cleaning takes away]`.
     MatteApply,
     /// Per-pixel tools into node space. Inputs: picture, solution of
     /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
-    /// The luminance that shadows and highlights go by, and its square.
-    /// `u = [node]`.
+    /// The luminance that shadows, highlights and detail go by, and its square, in a
+    /// smaller picture. `u = [node]`.
     ToneLevel,
     /// How the brightness of an area follows from that of a pixel, `a·y + b`: all
     /// of it at strong edges, little in texture. Input: averages of
@@ -111,15 +110,26 @@ pub enum Op {
     /// The matte as it follows from the guide. Inputs: guide, solution, matte.
     /// `f = [amount]`.
     GuideApply,
+    /// A smaller picture with a matte in alpha. Inputs: picture, matte.
+    FilterPack,
+    /// How a channel of the picture (`u = [0..2]`) or the matte (3) follows from the
+    /// colors around each pixel: shares of red, green and blue, and a constant.
+    /// Inputs: averages of [`Op::GuideMean`] of the values, products with the matte,
+    /// squares and mixed products. `f = [variance that counts as noise]`.
+    FilterSolve,
+    /// The picture from averages of three solutions, or with `u = [1]` the matte from
+    /// one. Inputs: picture, solutions.
+    FilterApply,
     /// `mix(in0, in1, f0)`.
     Lerp,
-    /// Local contrast against a blurred image. `f = [amount]`.
-    Detail,
     /// Smooth color with fine texture. Inputs: picture, without fine texture,
     /// smooth. `f = [amount, texture]`.
     Retouch,
-    /// The color of haze: that of the places in a tiny linear picture whose darkest
-    /// channel is brightest. The result is one pixel.
+    /// The average color around each place of a tiny linear picture, and how likely it
+    /// is that of haze: the darkest channel, less where it is uneven. `u = [reach]`.
+    HazeArea,
+    /// The color of haze, from [`Op::HazeArea`], or `f` if `u = [1]`. The result is one
+    /// pixel.
     HazeLight,
     /// The darkest channel relative to the haze. Inputs: linear picture, haze.
     HazeDark,
@@ -137,7 +147,8 @@ pub enum Op {
     /// sharp, highlights]`.
     LensPrepare,
     /// Gather the discs of what is in front of the focus, or of the rest. `u =
-    /// [front, reach, blades]`, `f = [area of a disc with radius 1]`.
+    /// [front, reach, blades]`, `f = [light of a disc with radius 1, curvature,
+    /// rotation in radians, width, rim, mirror]`.
     LensBlur,
     /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
     /// [`Op::LensPrepare`].
@@ -762,8 +773,8 @@ enum MatteCleaning {
     White = 2,
 }
 
-/// Differences in brightness that shadows and highlights take for the edge of an
-/// area, squared. Fitted to DaVinci Resolve, like the default reach.
+/// Differences in brightness that shadows, highlights and detail take for the edge
+/// of an area, squared, as in DaVinci Resolve.
 const TONE_EDGE: f32 = 0.01;
 
 /// Differences in brightness and color that skin smoothing takes for a blemish
@@ -773,6 +784,38 @@ const BLEMISH: [f32; 2] = [0.06, 0.03];
 /// Radius up to which lens blur gathers every pixel of a disc. For larger discs
 /// the picture is shrunk first.
 const LARGEST_DISC: f32 = 12.0;
+
+/// How much light a disc of [`Op::LensBlur`] with radius 1 collects.
+fn disc_light(l: &LensBlur) -> f32 {
+    // Its outline, from the middle of a blade to a corner.
+    const STEPS: usize = 64;
+    let half = std::f32::consts::PI / l.blades.max(3) as f32;
+    let outline = |i: usize| {
+        let angle = (i as f32 + 0.5) / STEPS as f32 * half;
+        1.0 / blade(angle.cos() / half.cos(), l.curvature)
+    };
+    let area = match l.blades {
+        0..3 => std::f32::consts::PI,
+        _ => {
+            let square = (0..STEPS).map(|i| outline(i).powi(2)).sum::<f32>() / STEPS as f32;
+            std::f32::consts::PI * square
+        }
+    };
+    // Up to a part of the radius. The rim alone changes nothing.
+    let within = |r: f32| r * r + l.rim * (r.powi(4) - r * r);
+    area * (1.0 - within(l.mirror))
+}
+
+/// Distance from the center of a polygon, relative to the straight distance, once its
+/// sides are curved.
+pub(super) fn blade(straight: f32, curvature: f32) -> f32 {
+    let k = if curvature > 0.0 {
+        1.0 - curvature
+    } else {
+        1.0 - 3.0 * curvature
+    };
+    1.0 + (straight - 1.0) * k
+}
 
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
@@ -964,7 +1007,8 @@ impl<'a> Builder<'a> {
     /// After He, Sun and Tang, "Single Image Haze Removal Using Dark Channel Prior":
     /// without haze, something nearby is nearly always dark in one channel. What
     /// light is left there is haze.
-    fn dehaze(&mut self, block: usize, picture: TexId, amount: f32) -> TexId {
+    fn dehaze(&mut self, block: usize, picture: TexId, d: &Dehaze) -> TexId {
+        let amount = d.amount.clamp(-1.0, 1.0);
         let u = [block as u32];
         let size = self.size();
         let linear = self.pass(Op::GlowExtract, &[picture], size, &u, &[0.0]);
@@ -983,9 +1027,14 @@ impl<'a> Builder<'a> {
             linear = self.pass(Op::Resample, &[linear], small, &[], &f);
         }
         let most = small[0].max(small[1]).div_ceil(48).clamp(1, 32);
-        let tiny = small.map(|s| s.div_ceil(most));
-        let tiny = self.pass(Op::Down, &[linear], tiny, &[most], &[]);
-        let haze = self.pass(Op::HazeLight, &[tiny], [1, 1], &[], &[]);
+        let tiny_size = small.map(|s| s.div_ceil(most));
+        let tiny = self.pass(Op::Down, &[linear], tiny_size, &[most], &[]);
+        let reach = (tiny_size[0].max(tiny_size[1]) as f32 * 0.14)
+            .round()
+            .max(1.0);
+        let area = self.pass(Op::HazeArea, &[tiny], tiny_size, &[reach as u32], &[]);
+        let picked = d.color != [0.0; 3];
+        let haze = self.pass(Op::HazeLight, &[area], [1, 1], &[picked as u32], &d.color);
         let dark = self.pass(Op::HazeDark, &[linear, haze], small, &[], &[]);
         let sigma = small[1] as f32 * 0.03;
         let reach = (sigma * 0.5).round().max(1.0);
@@ -1015,15 +1064,19 @@ impl<'a> Builder<'a> {
         let f = [radius / factor as f32, l.focus, l.sharp, l.highlights];
         let near = depth.unwrap_or(picture);
         let light = self.pass(Op::LensPrepare, &[picture, near], small, &u, &f);
-        let blades = l.blades as f32;
-        let area = match l.blades {
-            0..3 => std::f32::consts::PI,
-            _ => 0.5 * blades * (std::f32::consts::TAU / blades).sin(),
-        };
-        let reach = f[0].ceil() as u32;
+        let wide = 1.0 / l.oval.clamp(0.4, 2.5).sqrt();
+        let reach = (f[0] * wide.max(1.0 / wide)).ceil() as u32;
+        let shape = [
+            disc_light(l),
+            l.curvature,
+            l.rotation.to_radians(),
+            wide,
+            l.rim,
+            l.mirror,
+        ];
         let mut gather = |front| {
             let u = [front, reach, l.blades];
-            self.pass(Op::LensBlur, &[light], small, &u, &[area])
+            self.pass(Op::LensBlur, &[light], small, &u, &shape)
         };
         let rest = gather(0);
         let mut all = vec![picture, rest];
@@ -1156,7 +1209,7 @@ impl<'a> Builder<'a> {
     /// have: a guided filter (He et al., 2010) with the brightness as the guide.
     /// Against noise, more counts as an edge the less even the whole picture is
     /// (after Li et al., 2014). Radii, thresholds and the sizes it is worked out at
-    /// are those of DaVinci Resolve at 540 and 1080 rows.
+    /// are those of DaVinci Resolve.
     fn clean_matte(
         &mut self,
         block: u32,
@@ -1170,25 +1223,20 @@ impl<'a> Builder<'a> {
             return k;
         }
         let size = self.size();
-        let rows = size[1] as f32;
-        let hd = (rows / 1080.0).round().max(1.0) as u32;
-        // How far it reaches at full strength, from which reach on a smaller picture
-        // does, and how much smaller that is.
-        let (most, small_from, step) = match what {
-            MatteCleaning::Noise => (rows / 27.0, 2, 2 * hd),
-            _ if rows < 810.0 => (rows / 54.0, 3, 3),
-            _ => (rows / 54.0, 3, 4 * hd),
+        let longer = size[0].max(size[1]) as f32;
+        // How far it reaches at full strength, and how much smaller the picture may
+        // get for that.
+        let (most, factor) = match what {
+            MatteCleaning::Noise => (0.02 * longer, 2),
+            _ => (0.01 * longer, 4),
         };
         let reach = (strength * most - 1e-3).ceil().max(1.0) as u32;
-        let factor = if reach < small_from {
-            1
-        } else {
-            step.min(reach)
-        };
+        let factor = (size[0] / 320).clamp(1, factor);
+        let factor = if reach < factor { 1 } else { factor };
         let reach = reach / factor;
-        let small = size.map(|s| s.div_ceil(factor));
+        let small = size.map(|s| (s / factor).max(1));
 
-        let packed = self.pass(Op::MattePack, &[k, picture], small, &[block, factor], &[]);
+        let packed = self.pass(Op::MattePack, &[k, picture], small, &[block], &[]);
         let mean = self.box_average(packed, reach);
         let root = strength.sqrt();
         let fit = if what == MatteCleaning::Noise {
@@ -1203,7 +1251,7 @@ impl<'a> Builder<'a> {
             self.pass(Op::MatteFit, &[mean], small, &[0], &[0.005 * strength])
         };
         let fit = self.box_average(fit, reach);
-        let u = [block, factor, what as u32];
+        let u = [block, what as u32];
         self.pass(Op::MatteApply, &[k, fit, picture], size, &u, &[0.6 * root])
     }
 
@@ -1258,27 +1306,23 @@ impl<'a> Builder<'a> {
         self.fit_to(picture, k, strength)
     }
 
-    /// The brightness of areas for shadows and highlights: a guided filter (He,
-    /// Sun and Tang, 2010) of the picture by itself.
+    /// The brightness of areas for shadows, highlights and detail: the fast guided
+    /// filter (He and Sun, 2015) of the picture by itself, in the sizes that DaVinci
+    /// Resolve uses.
     fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
         if !looks_around(c) {
             return None;
         }
-        let sigma = self.pixels(c.primaries.tone_reach);
-        if sigma < 0.5 {
-            return None;
-        }
         let size = self.size();
-        let mut level = self.pass(Op::ToneLevel, &[picture], size, &[block as u32], &[]);
-        let factor = (sigma / 3.0).floor().clamp(1.0, 16.0) as u32;
-        let small = size.map(|s| s.div_ceil(factor));
-        if factor > 1 {
-            level = self.pass(Op::Down, &[level], small, &[factor], &[]);
-        }
-        let sigma = sigma / factor as f32;
-        let mean = self.average(level, sigma);
+        let longer = size[0].max(size[1]) as f32;
+        let reach = (c.primaries.tone_reach.min(MAX_RADIUS) * longer).ceil() as u32;
+        let factor = (size[0] / 320).clamp(1, 4).max(reach / 32);
+        let small = size.map(|s| (s / factor).max(1));
+        let reach = (reach / factor).max(1);
+        let level = self.pass(Op::ToneLevel, &[picture], small, &[block as u32], &[]);
+        let mean = self.box_average(level, reach);
         let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[TONE_EDGE]);
-        Some(self.average(fit, sigma))
+        Some(self.box_average(fit, reach))
     }
 
     /// Gaussian average of all four channels.
@@ -1318,6 +1362,57 @@ impl<'a> Builder<'a> {
         let fit = self.average(fit, sigma[0]);
         let amount = [(strength * 10.0).min(1.0)];
         self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
+    }
+
+    /// Even out noise in all channels, and keep the edges that any of them has.
+    fn pre_filter(&mut self, picture: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return picture;
+        }
+        let fit = self.color_filter(picture, picture, 15.0 * strength, &[0, 1, 2], 0.002);
+        let inputs = [picture, fit[0], fit[1], fit[2]];
+        self.pass(Op::FilterApply, &inputs, self.size(), &[0], &[])
+    }
+
+    /// Even out a matte and take over the edges of the picture.
+    fn post_filter(&mut self, picture: TexId, k: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return k;
+        }
+        let fit = self.color_filter(picture, k, 10.0 * strength, &[3], 0.001);
+        self.pass(Op::FilterApply, &[picture, fit[0]], self.size(), &[1], &[])
+    }
+
+    /// The fast guided filter (He and Sun, 2015) with the colors of the picture as
+    /// the guide, on a picture 640 pixels wide, as DaVinci Resolve does it.
+    fn color_filter(
+        &mut self,
+        picture: TexId,
+        k: TexId,
+        reach: f32,
+        what: &[u32],
+        noise: f32,
+    ) -> Vec<TexId> {
+        let [w, h] = self.size();
+        let small = if w > 640 {
+            [640, (h * 640 / w).max(1)]
+        } else {
+            [w, h]
+        };
+        // Whole pixels; 0.3 times 10 is a bit less than 3 in floating point.
+        let reach = (reach + 1e-4).clamp(1.0, 15.0) as u32;
+        let packed = self.pass(Op::FilterPack, &[picture, k], small, &[], &[]);
+        let means = [0, 1, 2, 3].map(|part| {
+            let row = [0, reach, part];
+            let row = self.pass(Op::GuideMean, &[packed], small, &row, &[1e6]);
+            self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &[1e6])
+        });
+        what.iter()
+            .map(|&channel| {
+                let fit = self.pass(Op::FilterSolve, &means, small, &[channel], &[noise]);
+                self.box_average(fit, reach)
+            })
+            .collect()
     }
 
     fn soften(&mut self, k: TexId, blur: f32) -> TexId {
@@ -1551,7 +1646,9 @@ impl<'a> Builder<'a> {
         let frames = at.saturating_sub(reach)..=(at + reach).min(last);
         let factor = self.size()[1].div_ceil(90);
         let small = self.size().map(|s| s.div_ceil(factor));
-        let sigma = small[1] as f32 * 0.2;
+        // Fine enough for light that flickers in a part of the picture, and coarse
+        // enough to leave out what moves there.
+        let sigma = small[1] as f32 * 0.06;
         let u = [block as u32, factor];
         let own = self.pass(Op::FlickerLevel, &[source], small, &u, &[]);
         let levels = self.pyramid(source);
@@ -1854,7 +1951,7 @@ impl<'a> Builder<'a> {
         }
 
         if c.dehaze.amount != 0.0 {
-            clean = self.dehaze(b as usize, clean, c.dehaze.amount.clamp(-1.0, 1.0));
+            clean = self.dehaze(b as usize, clean, &c.dehaze);
         }
         if c.relight.enabled {
             clean = self.relight(c, clean);
@@ -1862,16 +1959,7 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let mut even = clean;
-            if finesse.pre_filter > 0.0 {
-                for i in 0..3 {
-                    let t = finesse.pre_filter * 0.7f32.powi(i as i32);
-                    if let Some(spacing) = self.spacing(i) {
-                        even =
-                            self.pass(Op::Atrous, &[even], size, &[spacing], &[t * 0.1, t * 0.2]);
-                    }
-                }
-            }
+            let even = self.pre_filter(clean, finesse.pre_filter);
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             k = self.clean_matte(b, k, clean, finesse.denoise, MatteCleaning::Noise);
             if finesse.black_clip != 0.0 || finesse.white_clip != 1.0 {
@@ -1882,27 +1970,18 @@ impl<'a> Builder<'a> {
             if [finesse.shadow, finesse.midtone, finesse.highlight] != [1.0; 3] {
                 k = self.pass(Op::MatteTone, &[k, clean], size, &[b], &[]);
             }
+            k = self.post_filter(clean, k, finesse.post_filter);
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
             k = self.soften(k, finesse.blur);
-            self.fit_to(clean, k, finesse.post_filter)
+            self.fit_to(clean, k, finesse.edge_fit)
         });
 
         let mut g = match self.tone(c, block, clean) {
             Some(areas) => self.pass(Op::Grade, &[clean, areas], size, &[b, 1], &[]),
             None => self.pass(Op::Grade, &[clean], size, &[b], &[]),
         };
-        if c.primaries.midtone_detail != 0.0 {
-            let soft = self.blur(g, [self.pixels(0.02); 3]);
-            g = self.pass(
-                Op::Detail,
-                &[g, soft],
-                size,
-                &[],
-                &[c.primaries.midtone_detail],
-            );
-        }
         if c.skin.amount > 0.0 {
             g = self.smooth_skin(&c.skin, g);
         }
@@ -2167,16 +2246,11 @@ impl<'a> Builder<'a> {
                 self.put(at + node::S_CURVE, &contrast(k, p.pivot.clamp(0.01, 0.99)));
             }
         }
-        if p.shadows != 0.0 || p.highlights != 0.0 {
+        if [p.shadows, p.highlights, p.midtone_detail] != [0.0; 3] {
             flags |= flag::TONE;
-            let (s, h) = (p.shadows, p.highlights);
-            let bent = if h > 0.0 {
-                0.547 - 0.098 * h
-            } else {
-                0.543 + 0.064 * h
-            };
-            let knee = 1.5 * (h * (0.53 + 0.11 * h)).exp();
-            self.put(at + node::SHADOWS, &[s * (1.26 - 0.26 * s), h * bent, knee]);
+            let [s, h] = [p.shadows, p.highlights].map(|v| v.clamp(-1.0, 1.0));
+            let tones = super::point::tone_params(s, h, p.midtone_detail);
+            self.put(at + node::SHADOWS, &tones);
         }
         if p.color_boost != 0.0 {
             flags |= flag::BOOST;
@@ -2586,16 +2660,16 @@ fn uses_time(nr: &NoiseReduction) -> bool {
     nr.temporal_frames > 0 && (nr.temporal_luma > 0.0 || nr.temporal_chroma > 0.0) && nr.blend > 0.0
 }
 
-/// Whether shadows and highlights go by areas instead of pixels.
+/// Whether there are tools that go by areas instead of pixels.
 fn looks_around(c: &Corrector) -> bool {
     let p = &c.primaries;
-    (p.shadows != 0.0 || p.highlights != 0.0) && p.tone_reach > 0.0
+    let used = [p.shadows, p.highlights, p.midtone_detail] != [0.0; 3];
+    used && p.tone_reach > 0.0
 }
 
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
-    c.primaries.midtone_detail != 0.0
-        || looks_around(c)
+    looks_around(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.repair.flicker > 0.0

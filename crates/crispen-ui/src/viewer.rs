@@ -27,6 +27,8 @@ pub(crate) enum Picker {
     White,
     /// Make the clicked color neutral black or white.
     Level(Level),
+    /// Give dehazing the clicked color.
+    Haze,
     /// Collect positions for the qualifier.
     Key(Vec<[f32; 2]>),
     /// Add points around the clicked hue to the open hue curve.
@@ -587,6 +589,7 @@ impl App {
             Picker::White => "Click something that should be neutral.",
             Picker::Level(Level::Black) => "Click the darkest thing that should be black.",
             Picker::Level(Level::White) => "Click the brightest thing that should be white.",
+            Picker::Haze => "Click the haziest, farthest place.",
             Picker::Key(_) if self.viewer.strokes => {
                 "Drag over the colors to select. Shift adds more, Ctrl takes away."
             }
@@ -722,6 +725,7 @@ impl App {
         let screen = |q: &[f32; 2]| [image.x + q[0] * image.w, image.y + q[1] * image.h];
         match std::mem::take(&mut self.viewer.picker) {
             Picker::White if res.clicked => self.act(move |_, s| s.pick_white(t, node, frame, at)),
+            Picker::Haze if res.clicked => self.act(move |_, s| s.pick_haze(t, node, frame, at)),
             Picker::Level(level) if res.clicked => {
                 self.act(move |_, s| s.pick_level(t, node, frame, at, level));
             }
