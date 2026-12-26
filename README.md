@@ -67,7 +67,7 @@ and everything runs on the CPU.
   color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
   curves; color warper for hue and saturation or chroma and luma, with a mesh or free
-  pins; color slice;
+  pins; color slice with balance and depth;
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows with tracking; objects selected with a click and
@@ -252,7 +252,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Log wheels, one at a time, up to ±0.4 | 0.0005 | 0.008 |
 | Contrast, up to 1.5 | 0.001 | 0.015 |
 | Contrast from 1.5 to 1.8 | 0.002 to 0.005 | 0.037 |
-| Color boost | 0.001 | 0.022 |
+| Color boost, apart from Resolve's dither of up to 0.001 | below 0.0001 | 0.0002 |
 | Several of these in one node | 0.002 | 0.038 |
 | HDR wheels: exposure and black offset | 0.0004 | 0.003 |
 | HDR wheels: contrast | 0.0001 | 0.006 for 99 percent of colors |
@@ -267,9 +267,7 @@ shares of the 0 to 1 signal range, for colors inside it.
 | Matte: clean black and white | 0.001 to 0.009 | 0.15 for 99 percent of pixels |
 | Matte: shrink, grow, opening and closing | 0.004 to 0.013 | an edge moves by a pixel |
 | Matte: denoise | 0.007 to 0.017 | 0.11 for 99 percent of pixels |
-| Color slice: density, and hue for all colors | below 0.0001 | below 0.0001 |
-| Color slice: hue of one vector | 0.001 | 0.006 |
-| Color slice: saturation | 0.001 | 0.019 for 99 percent of colors |
+| Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
 Camera and display encodings agree to within 0.01 percent, apart from the choices
@@ -302,8 +300,8 @@ Crispen differs from Resolve on purpose here:
 - Curves are evaluated exactly. Resolve reads them from a table that is stretched
   by 3 percent, which is most of the difference above; a sharp curve through four
   points differs by up to 0.095.
-- Color slice: density that pushes a channel below zero, with a change of
-  saturation in the same tool, differs by up to 0.32.
+- Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
+  them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in
   Resolve any value but 50 makes one side hard. A key on luminance alone can
   differ by 0.08.

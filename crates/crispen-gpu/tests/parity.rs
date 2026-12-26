@@ -268,6 +268,12 @@ fn every_tool_matches_the_reference() {
                 c.slice.blue.saturation,
             ) = (12.0, 0.4, 1.3)
         }),
+        Case::new("slice balance and depth", |c| {
+            let s = &mut c.slice;
+            (s.saturation, s.density, s.red.saturation) = (0.6, 0.3, 1.8);
+            (s.saturation_balance, s.saturation_depth) = (0.4, -0.5);
+            s.density_depth = 0.6;
+        }),
         Case::new("warper", |c| {
             c.warper.points.push(WarpPoint {
                 hue: 11,

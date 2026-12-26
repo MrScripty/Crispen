@@ -240,8 +240,9 @@ fn shadows_highlights(b: u32, x: vec3<f32>, area: vec2<f32>) -> vec3<f32> {
 
 fn color_boost(b: u32, x: vec3<f32>) -> vec3<f32> {
     let y = dot(LUMA, x);
-    let spread = max(max(x.x, x.y), x.z) - min(min(x.x, x.y), x.z);
-    return y + (x - y) * max(1.0 + P[b + N_BOOST] * pow(max(spread, 1e-4), -0.6), 0.0);
+    let off = x - (x.x + x.y + x.z) / 3.0;
+    let far2 = max(1.5 * dot(off, off), 1e-10);
+    return y + (x - y) * max(1.0 + P[b + N_BOOST] * pow(far2, -0.3), 0.0);
 }
 
 fn curve(at: u32, x: f32) -> f32 {
@@ -372,6 +373,21 @@ fn perceptual_tools(b: u32, x: vec3<f32>) -> vec3<f32> {
     return encode(t, apply(b + N_FROM_LMS, lms * lms * lms)) + lift;
 }
 
+// Length, luma and distance from grey, see point.rs.
+fn arrow(x: vec3<f32>) -> vec3<f32> {
+    let luma = max(key_axes(x).x, 0.0);
+    let off = x - (x.x + x.y + x.z) / 3.0;
+    let across = sqrt(dot(off, off));
+    return vec3<f32>(sqrt(luma * luma + across * across), luma, across);
+}
+
+fn depth_share(length: f32, depth: f32) -> f32 {
+    if depth == 0.0 { return 1.0; }
+    let near = min(length, 1.0);
+    let far = (select(1.0 - near, near, depth > 0.0) + 0.05) / depth;
+    return 1.0 - exp(-far * far);
+}
+
 fn color_slice(b: u32, source: vec3<f32>) -> vec3<f32> {
     let side_ways = 0.8660254 * (source.y - source.z);
     let along = source.x - 0.5 * (source.y + source.z);
@@ -379,31 +395,33 @@ fn color_slice(b: u32, source: vec3<f32>) -> vec3<f32> {
     if side_ways != 0.0 || along != 0.0 { turns = atan2(side_ways, along) / TAU; }
     let p = (turns - floor(turns)) * f32(SLICE_TABLE - 1u);
     let i = min(u32(p), SLICE_TABLE - 2u);
-    let at = pu(b + N_SLICE) + i * 4u;
-    let e = mix(p4(at), p4(at + 4u), p - f32(i));
+    let at = pu(b + N_SLICE) + i * 5u;
+    let e = mix(p4(at), p4(at + 5u), p - f32(i));
+    let vibrance = mix(P[at + 4u], P[at + 9u], p - f32(i));
+    let depths = p3(b + N_SLICE_MIX);
+    let size = arrow(source).x;
 
     var hi = max(source.x, max(source.y, source.z));
     var lo = min(source.x, min(source.y, source.z));
     let mid = source.x + source.y + source.z - hi - lo;
-    let depth = e.z * ((hi - mid) + 0.5 * (mid - lo));
-    var x = lo + (source - lo) * e.w;
-    let sn = sin(e.x);
-    let cs = cos(e.x);
-    let side = (1.0 - cs) / 3.0;
-    let lean = sn * 0.57735027;
-    x = (1.0 + 2.0 * cs) / 3.0 * x + (side - lean) * x.yzx + (side + lean) * x.zxy - depth;
+    let share = depth_share(size, depths.x);
+    let depth = share * e.w * ((hi - mid) + 0.5 * (mid - lo));
+    var x = lo + (source - lo) * (1.0 + share * (vibrance - 1.0));
+    let side = (1.0 - e.x) / 3.0;
+    let lean = e.y * 0.57735027;
+    x = (1.0 + 2.0 * e.x) / 3.0 * x + (side - lean) * x.yzx + (side + lean) * x.zxy - depth;
+    if abs(e.z - 1.0) < 1e-5 { return x; }
 
     hi = max(x.x, max(x.y, x.z));
     lo = min(x.x, min(x.y, x.z));
-    let luma = key_axes(x).x;
-    let top = max(hi, 0.0);
-    let pure = clamp((hi - lo) / max(top, 1e-6), 0.0, 1.0);
-    let bright = clamp(luma / max(top, 1e-6), 0.0, 1.0);
-    let k = select(e.y, 1.0 + 1.5 * (e.y - 1.0) * (1.0 - pure), e.y > 1.0);
-    let lost = pure * pure * (1.0 - k * k);
-    let gain = exp(lost * 0.027 / max(bright - 0.743 + 0.751 * pure, 0.05));
-    let grey = (1.0 - k) * 0.5 * (top + luma) + top * lost * (0.226 - 0.14 * bright);
-    return (k * x + grey) * gain;
+    var more = (e.z - 1.0) * depth_share(size, depths.y);
+    if more > 0.0 { more *= 1.5 * (1.0 - clamp((hi - lo) / max(hi, 1e-6), 0.0, 1.0)); }
+    let k = 1.0 + more;
+    let seen = max(x, vec3<f32>(0.0));
+    let a = arrow(seen);
+    let angle = k * atan2(a.z, max(a.y, 1e-9));
+    let turned = a.x * (cos(angle) + sin(angle) / max(a.z, 1e-9) * (seen - a.y));
+    return mix(hi + k * (x - hi), turned, depths.z);
 }
 
 const PIN_BLEND: f32 = 0.2;
