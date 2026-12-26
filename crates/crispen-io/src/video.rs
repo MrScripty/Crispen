@@ -189,6 +189,7 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     let timecode = [&s["tags"], &json["format"]["tags"]]
         .into_iter()
         .find_map(|t| Some(t["timecode"].as_str()?.to_owned()));
+    let notes = crate::camera::read(path);
     let format = text("pix_fmt");
     let bits = [("16", 16), ("14", 14), ("12", 12), ("10", 10)]
         .into_iter()
@@ -245,10 +246,10 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         frames,
         fps,
         times,
-        timecode,
+        timecode: timecode.or(notes.timecode),
         bits,
         codec: text("codec_name").to_owned(),
-        space: ColorSpace { gamut, transfer },
+        space: notes.space.unwrap_or(ColorSpace { gamut, transfer }),
     })
 }
 
