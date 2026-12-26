@@ -855,7 +855,7 @@ fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     let (mut sum, mut total) = ([0.0f32; 3], [0.0f32; 3]);
     for i in -reach..=reach {
         let (sx, sy) = along(p, x, y, i);
-        let v = src.clamped(sx, sy);
+        let v = src.mirrored(sx, sy);
         for c in 0..3 {
             let w = (-(i * i) as f32 * rate[c]).exp();
             sum[c] += v[c] * w;

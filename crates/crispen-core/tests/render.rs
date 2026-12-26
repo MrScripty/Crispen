@@ -1562,6 +1562,26 @@ fn dehazing_brings_back_what_haze_hides() {
 }
 
 #[test]
+fn a_blur_keeps_the_light_beside_the_border() {
+    // Lines along two borders and a dot in a corner.
+    let picture = Image::from_fn(96, 64, |x, y| {
+        let v = if x == 0 || y == 63 || (x > 93 && y < 2) {
+            0.9
+        } else {
+            0.1
+        };
+        [v, v, v, 1.0]
+    });
+    let sum = |i: &Image| i.pixels.iter().map(|p| p[0] as f64).sum::<f64>();
+    for radius in [0.02, 0.05, 0.3] {
+        let out = working(&edited(|c| c.blur.blur = [radius; 3]), &picture);
+        let light = sum(&out) / sum(&picture);
+        assert!((light - 1.0).abs() < 1e-3, "{radius}: {light}");
+        assert!(out.at(0, 30)[0] < 0.85, "{radius}: nothing is blurred");
+    }
+}
+
+#[test]
 fn a_lens_blur_makes_even_discs_and_keeps_the_light() {
     let t = Transfer::Srgb;
     let src = Image::from_fn(200, 200, |x, y| {
