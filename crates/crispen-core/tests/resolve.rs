@@ -3,11 +3,11 @@
 //!
 //! `data/resolve.json` and `data/hdr_wheels.json` hold the colors that went in
 //! and came out, and how close each control has to be; `data/matte.json` holds
-//! pixels of cleaned mattes.
+//! pixels of cleaned mattes, `data/window.json` pixels of windows.
 
 use crispen_core::color::{Aces2Limit, ColorSpace};
 use crispen_core::engine::{cpu, plan::plan};
-use crispen_core::grade::{Corrector, MatteFinesse, Qualifier, QualifierMode};
+use crispen_core::grade::{Corrector, MatteFinesse, Qualifier, QualifierMode, Window};
 use crispen_core::*;
 use serde::Deserialize;
 
@@ -196,6 +196,37 @@ fn keys_match_resolve() {
         for (x, k) in case.out.iter().enumerate() {
             let a = out.at(x as u32, 0)[0];
             assert!((a - k).abs() < 0.0003, "{} at {x}: {a} {k}", case.name);
+        }
+    }
+}
+
+#[test]
+fn windows_match_resolve() {
+    #[derive(Deserialize)]
+    struct Windows {
+        name: String,
+        windows: Vec<Window>,
+        /// Column, row and matte.
+        out: Vec<(u32, u32, f32)>,
+    }
+    let cases: Vec<Windows> = serde_json::from_str(include_str!("data/window.json")).unwrap();
+    let grey = Image::from_fn(960, 540, |_, _| [0.3, 0.3, 0.3, 1.0]);
+    for case in cases {
+        let node = Corrector {
+            windows: case.windows,
+            ..Default::default()
+        };
+        let out = render_view(
+            node,
+            &grey,
+            ColorSpace::DAVINCI,
+            ColorSpace::DAVINCI,
+            None,
+            View::Matte { graph: 0, node: 1 },
+        );
+        for (x, y, k) in case.out {
+            let a = out.at(x, y)[0];
+            assert!((a - k).abs() < 0.0003, "{} at {x} {y}: {a} {k}", case.name);
         }
     }
 }

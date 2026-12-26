@@ -597,7 +597,10 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
                 * edge(v + size.y, soft.z) * edge(size.y - v, soft.w);
         }
         case 1u: {
-            m = 1.0 - edge((length(vec2<f32>(u, v) / size) - 1.0) * min(size.x, size.y), soft.x);
+            // Distance from the center in units of the radius. The center is always
+            // fully selected, however soft the edge.
+            let half = soft.x * 0.5 / min(size.x, size.y);
+            m = 1.0 - ramp(max(1.0 - half, 0.0), 1.0 + half, length(vec2<f32>(u, v) / size));
         }
         case 2u: {
             m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), vec2<f32>(u, v)), soft.x);
@@ -607,18 +610,25 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
     return select(m, 1.0 - m, P[w + W_INVERT] != 0.0) * P[w + W_OPACITY];
 }
 
+// Two selections as one, with a rounded change between close values.
+fn join_masks(a: f32, b: f32) -> f32 {
+    let near = max(0.5 - abs(a - b), 0.0);
+    return clamp((max(a, b) + 0.5 * near * near - 0.125) * (8.0 / 7.0), 0.0, 1.0);
+}
+
 fn windows(b: u32, site: vec2<f32>, height: f32) -> f32 {
     let n = pu(b + N_WINDOW_COUNT);
     if n == 0u { return 1.0; }
     let first = pu(b + N_WINDOWS);
-    var m = select(1.0, 0.0, pu(first + W_MODE) == 0u);
-    for (var i = 0u; i < n; i++) {
+    var m = window_mask(first, site, height);
+    if pu(first + W_MODE) == 1u { m = 1.0 - m; }
+    for (var i = 1u; i < n; i++) {
         let w = first + i * W_LEN;
         let k = window_mask(w, site, height);
         switch pu(w + W_MODE) {
-            case 0u: { m = max(m, k); }
-            case 1u: { m *= 1.0 - k; }
-            default: { m *= k; }
+            case 0u: { m = join_masks(m, k); }
+            case 1u: { m = 1.0 - join_masks(1.0 - m, k); }
+            default: { m = 1.0 - join_masks(1.0 - m, 1.0 - k); }
         }
     }
     return m;
