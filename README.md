@@ -83,7 +83,8 @@ and everything runs on the CPU.
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
   dirt and flicker removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
-  dehaze; lens blur with round or cornered discs, also by depth
+  dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
+  anamorphic and mirror lenses, also by depth
 - **Keying cleanup** despill for green, blue and other screens
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
@@ -207,8 +208,8 @@ Linux; `CRISPEN_BRAW` names another one.
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
 - Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze
-  too. Limit the node or lower the amount there. Neither it nor lens blur has been compared with
-  Resolve's.
+  too. Limit the node or lower the amount there, or pick the haze's color, which
+  helps most with dim haze.
 - Speeds in an edit are constant and repeat or skip
   whole frames; wipes and other transitions become dissolves; compound clips and
   titles are left out. A joined export takes the first sound track of clips at
@@ -220,10 +221,8 @@ Linux; `CRISPEN_BRAW` names another one.
   or HDR10+.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
-- Flicker removal works on areas of about a fifth of the picture's height and
-  reads ten more frames, so a UHD export ran at about 16 frames a second with it. In a test with
-  added flicker on three shots, 76 to 87% of it went. It does not remove narrow
-  dark bars that roll through the picture.
+- Flicker removal reads ten more frames, so a UHD export ran at about 16 frames a
+  second with it. It does not remove narrow dark bars that roll through the picture.
 - There is no HDR viewer on macOS or X11.
 - The HDR viewer has not been checked on a real HDR display yet.
 - Motion blur cannot tell which of two things is nearer, so a still person in
@@ -374,6 +373,37 @@ averages in dB, higher is closer, with the best of the settings tried for each s
 
 UltraNR is the better choice for mild noise in single frames, and it is much faster.
 
+Dehazing was compared on ten shots of rooms with people, to which haze of a known
+color and thickness was added by their depth. This is how far the result is from the
+clear picture, in CIELAB units on average, with the best strength for each shot:
+
+| | Hazy | Crispen | Crispen, color given | Resolve | Resolve, color given |
+|---|---|---|---|---|---|
+| Dim haze | 16.9 | 9.5 | **6.0** | 9.6 | 9.4 |
+| Medium | 24.9 | 11.1 | **7.2** | 20.2 | 20.3 |
+| Bright | 33.6 | 16.0 | **8.8** | 31.6 | 31.5 |
+
+Resolve leaves bright, even areas alone as if they were sky. In faint, dim haze it is
+closer than Crispen as long as Crispen has to find the color: 6.4 against 8.5. The
+haze was added with the curve of a camera. When Crispen reads the same pictures with
+the curve of a display, as it does with Rec.709 video unless told otherwise, it gets
+to 11.5, 13.9 and 18.9 without the color. There were no outdoor shots in the test.
+
+Flicker was added to three shots, different in every frame. With eleven frames to
+average, about 30 percent of it has to stay. Resolve's setting is the best of its
+three, Light Flicker:
+
+| | Crispen | Resolve |
+|---|---|---|
+| Left of flicker in the whole picture | **32%** | 43% |
+| Left of flicker in patches a third of the height wide | **36%** | 46% |
+| Error in fine detail, of 1000 | **3** | 8 |
+
+Lens blur averages linear light, as a lens does, and the discs have smooth edges.
+Resolve averages the encoded signal and offers its Highlights slider to make up for
+the bright lights that this loses. Crispen has no counterpart for its shapes such as
+hearts, or for blurring the colors apart.
+
 Selecting objects and estimating depth use neural networks in both, and there is no
 right answer to measure against. On the same shots:
 
@@ -397,8 +427,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
-| Dehaze | 1.5 ms | 4.6 ms | 18 ms |
-| Lens blur, radius 2% of the height | 2.6 ms | 4.8 ms | 16 ms |
+| Dehaze | 2.1 ms | 5.6 ms | 19 ms |
+| Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
 Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own

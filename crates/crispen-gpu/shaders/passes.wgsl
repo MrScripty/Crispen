@@ -668,14 +668,17 @@ fn lens_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Distance from the center of a disc, or of a polygon as its corners count it.
-fn corners(p: vec2<i32>, blades: u32) -> f32 {
-    let r = length(vec2<f32>(p));
+fn corners(at: vec2<i32>, blades: u32) -> f32 {
+    let p = vec2<f32>(f32(at.x) / A.f0.w, f32(at.y) * A.f0.w);
+    let r = length(p);
     if blades < 3u { return r; }
     let half = 0.5 * TAU / f32(blades);
     var angle = 0.0;
-    if any(p != vec2<i32>(0)) { angle = atan2(f32(p.y), f32(p.x)); }
-    let turn = (angle + 0.5 * TAU) / (2.0 * half);
-    return r * cos((fract(turn) - 0.5) * 2.0 * half) / cos(half);
+    if any(at != vec2<i32>(0)) { angle = atan2(p.y, p.x); }
+    let turn = (angle - A.f0.z + 0.5 * TAU) / (2.0 * half);
+    let straight = cos((fract(turn) - 0.5) * 2.0 * half) / cos(half);
+    let curve = A.f0.y;
+    return r * (1.0 + (straight - 1.0) * select(1.0 - 3.0 * curve, 1.0 - curve, curve > 0.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -693,9 +696,13 @@ fn lens_blur(@builtin(global_invocation_id) id: vec3<u32>) {
             let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j));
             // What is behind does not spread over what is less blurred before it.
             let own = min(v.a * side, limit);
-            let cover = clamp(own - corners(vec2<i32>(i, j), A.u0.z) + 0.5, 0.0, 1.0);
+            let far = corners(vec2<i32>(i, j), A.u0.z);
+            let cover = clamp(own - far + 0.5, 0.0, 1.0);
             let size = max(own, 0.5);
-            let w = cover * ramp(0.25, 1.25, size) / (A.f0.x * size * size);
+            let place = min(far / size, 1.0);
+            var light = 1.0 + A.f1.x * (2.0 * place * place - 1.0);
+            if A.f1.y > 0.0 { light *= clamp(far - A.f1.y * size + 0.5, 0.0, 1.0); }
+            let w = cover * light * ramp(0.25, 1.25, size) / (A.f0.x * size * size);
             sum += v.rgb * w;
             total += w;
         }

@@ -100,6 +100,9 @@ A tool has to look the same in a small preview as at full size. Lengths are ther
 fractions of the picture's height, and filters for noise, which has the size of the
 source's pixels, skip the steps that a smaller picture has already averaged away.
 
+Dehazing takes the color of the haze from the brightest large area that is even, since
+lamps and lit things can be brighter than haze but are small or uneven.
+
 Flicker removal compares the light of each area with up to five frames on each side,
 lined up along the motion, and brings it to their average. Taking as many frames
 before as after leaves steady changes such as fades alone. Neighbouring frames are

@@ -55,9 +55,11 @@ crispen-rpc call get_exports
   change its strength with `skin.amount` in the first. Keep it subtle.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
-- `dehaze.amount` clears haze, or adds to it below 0. `lens_blur` blurs like a lens; after
-  `find_depth`, set `by_depth` and `focus` (0 far, 1 near) to blur only what is
-  nearer or farther.
+- `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a
+  tint, `pick_haze` at the haziest, farthest place gives it the right color.
+- `lens_blur` blurs like a lens; after `find_depth`, set `by_depth` and `focus` (0 far,
+  1 near) to blur only what is nearer or farther. `blades`, `curvature`, `oval`, `rim`
+  and `mirror` shape its discs.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
   `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.
   `get_scene` lists its objects, `pick_object` tells what is at a place, and

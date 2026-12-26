@@ -1658,6 +1658,42 @@ fn a_lens_blur_makes_even_discs_and_keeps_the_light() {
 }
 
 #[test]
+fn a_lens_blur_has_the_shape_of_the_lens() {
+    let t = Transfer::Srgb;
+    let src = Image::from_fn(200, 200, |x, y| {
+        let c = if x == 100 && y == 100 { 1.0 } else { 0.1 };
+        [c, c, c, 1.0]
+    });
+    let out = |set: &dyn Fn(&mut LensBlur)| {
+        let g = edited(|c| {
+            c.lens_blur.radius = 0.05;
+            set(&mut c.lens_blur);
+        });
+        let out = srgb(&g, &src);
+        let light = |i: &Image| i.pixels.iter().map(|p| t.decode(p[1])).sum::<f32>();
+        assert!((light(&out) / light(&src) - 1.0).abs() < 0.002);
+        move |x: i32, y: i32| {
+            t.decode(out.at((100 + x) as u32, (100 + y) as u32)[1]) - t.decode(0.1)
+        }
+    };
+    let round = out(&|_| {})(0, 0);
+    // A lens with an oval of 2 to 1.
+    let oval = out(&|l| l.oval = 2.0);
+    assert!(oval(0, 12) > 0.9 * round && oval(9, 0).abs() < 1e-3);
+    // The corner of a triangle points right, or down once it is turned.
+    let turned = out(&|l| (l.blades, l.rotation) = (3, 90.0));
+    assert!(turned(0, 8) > round && turned(8, 0).abs() < 1e-3);
+    let curved = out(&|l| (l.blades, l.curvature) = (3, 1.0));
+    assert!((curved(-8, 0) / round - 1.0).abs() < 0.02);
+    let ring = out(&|l| l.mirror = 0.5);
+    assert!(ring(0, 0).abs() < 1e-3 && ring(7, 0) > 1.2 * round);
+    let bubble = out(&|l| l.rim = 0.8);
+    let soft = out(&|l| l.rim = -0.8);
+    assert!(bubble(9, 0) > 3.0 * bubble(0, 0));
+    assert!(soft(0, 0) > 3.0 * soft(9, 0));
+}
+
+#[test]
 fn despill_neutralizes_the_screen_and_spares_other_colors() {
     let colors: [[f32; 3]; 5] = [
         [0.2, 0.8, 0.25],

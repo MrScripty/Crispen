@@ -1308,6 +1308,19 @@ params! {
         highlights: f32 = 0.0,
         /// Blades of the aperture, which give the discs corners. Below 3 it is round.
         blades: u32 = 0,
+        /// -1..1; above 0 the blades are curved outward, and at 1 the discs are round.
+        /// Below 0 they are curved inward, which makes a star.
+        curvature: f32 = 0.0,
+        /// Turns the corners clockwise, in degrees.
+        rotation: f32 = 0.0,
+        /// Height of the discs relative to their width, such as 2 for an anamorphic
+        /// lens.
+        oval: f32 = 1.0,
+        /// -1..1; above 0 the rim of a disc is brighter than its middle, below 0 it
+        /// fades out.
+        rim: f32 = 0.0,
+        /// 0..0.9, the part of the radius that the mirror of a mirror lens hides.
+        mirror: f32 = 0.0,
         by_depth: bool = false,
         /// Depth that is sharp: 0 is the farthest and 1 the nearest.
         focus: f32 = 0.8,

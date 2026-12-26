@@ -993,9 +993,16 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
             let v = src.clamped(x as i32 + i, y as i32 + j);
             // What is behind does not spread over what is less blurred before it.
             let size = (v[3] * sign).min(limit);
-            let cover = (size - corners(i, j, p.u[2]) + 0.5).clamp(0.0, 1.0);
+            let far = corners(i, j, p);
+            let cover = (size - far + 0.5).clamp(0.0, 1.0);
             let size = size.max(0.5);
-            let w = cover * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
+            let place = (far / size).min(1.0);
+            let open = match p.f[5] {
+                mirror if mirror > 0.0 => (far - mirror * size + 0.5).clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            let light = open * (1.0 + p.f[4] * (2.0 * place * place - 1.0));
+            let w = cover * light * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
             sum = std::array::from_fn(|c| sum[c] + v[c] * w);
             total += w;
         }
@@ -1012,16 +1019,17 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
 }
 
 /// Distance from the center of a disc, or of a polygon as its corners count it.
-fn corners(x: i32, y: i32, blades: u32) -> f32 {
-    let (x, y) = (x as f32, y as f32);
+fn corners(x: i32, y: i32, p: &Pass) -> f32 {
+    let blades = p.u[2];
+    let (x, y) = (x as f32 / p.f[3], y as f32 * p.f[3]);
     let r = (x * x + y * y).sqrt();
     if blades < 3 {
         return r;
     }
     let half = std::f32::consts::PI / blades as f32;
-    let turn = (y.atan2(x) + std::f32::consts::PI) / (2.0 * half);
+    let turn = (y.atan2(x) - p.f[2] + std::f32::consts::PI) / (2.0 * half);
     let from_middle = (turn - turn.floor() - 0.5) * 2.0 * half;
-    r * from_middle.cos() / half.cos()
+    r * super::plan::blade(from_middle.cos() / half.cos(), p.f[1])
 }
 
 /// B3-spline taps weighted by how alike the pixels are, in luma and chroma.

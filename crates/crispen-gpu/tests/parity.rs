@@ -397,6 +397,11 @@ fn every_tool_matches_the_reference() {
         Case::new("lens blur", |c| {
             (c.lens_blur.radius, c.lens_blur.blades) = (0.03, 5)
         }),
+        Case::new("lens blur with a shape", |c| {
+            let l = &mut c.lens_blur;
+            (l.radius, l.blades, l.curvature, l.rotation) = (0.03, 6, 0.4, 20.0);
+            (l.oval, l.rim, l.mirror) = (1.8, 0.6, 0.3);
+        }),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
         Case::new("glow", |c| (c.glow.amount, c.glow.threshold) = (0.6, 0.0)),

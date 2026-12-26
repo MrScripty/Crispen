@@ -147,7 +147,8 @@ pub enum Op {
     /// sharp, highlights]`.
     LensPrepare,
     /// Gather the discs of what is in front of the focus, or of the rest. `u =
-    /// [front, reach, blades]`, `f = [area of a disc with radius 1]`.
+    /// [front, reach, blades]`, `f = [light of a disc with radius 1, curvature,
+    /// rotation in radians, width, rim, mirror]`.
     LensBlur,
     /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
     /// [`Op::LensPrepare`].
@@ -784,6 +785,38 @@ const BLEMISH: [f32; 2] = [0.06, 0.03];
 /// the picture is shrunk first.
 const LARGEST_DISC: f32 = 12.0;
 
+/// How much light a disc of [`Op::LensBlur`] with radius 1 collects.
+fn disc_light(l: &LensBlur) -> f32 {
+    // Its outline, from the middle of a blade to a corner.
+    const STEPS: usize = 64;
+    let half = std::f32::consts::PI / l.blades.max(3) as f32;
+    let outline = |i: usize| {
+        let angle = (i as f32 + 0.5) / STEPS as f32 * half;
+        1.0 / blade(angle.cos() / half.cos(), l.curvature)
+    };
+    let area = match l.blades {
+        0..3 => std::f32::consts::PI,
+        _ => {
+            let square = (0..STEPS).map(|i| outline(i).powi(2)).sum::<f32>() / STEPS as f32;
+            std::f32::consts::PI * square
+        }
+    };
+    // Up to a part of the radius. The rim alone changes nothing.
+    let within = |r: f32| r * r + l.rim * (r.powi(4) - r * r);
+    area * (1.0 - within(l.mirror))
+}
+
+/// Distance from the center of a polygon, relative to the straight distance, once its
+/// sides are curved.
+pub(super) fn blade(straight: f32, curvature: f32) -> f32 {
+    let k = if curvature > 0.0 {
+        1.0 - curvature
+    } else {
+        1.0 - 3.0 * curvature
+    };
+    1.0 + (straight - 1.0) * k
+}
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -1031,15 +1064,19 @@ impl<'a> Builder<'a> {
         let f = [radius / factor as f32, l.focus, l.sharp, l.highlights];
         let near = depth.unwrap_or(picture);
         let light = self.pass(Op::LensPrepare, &[picture, near], small, &u, &f);
-        let blades = l.blades as f32;
-        let area = match l.blades {
-            0..3 => std::f32::consts::PI,
-            _ => 0.5 * blades * (std::f32::consts::TAU / blades).sin(),
-        };
-        let reach = f[0].ceil() as u32;
+        let wide = 1.0 / l.oval.clamp(0.4, 2.5).sqrt();
+        let reach = (f[0] * wide.max(1.0 / wide)).ceil() as u32;
+        let shape = [
+            disc_light(l),
+            l.curvature,
+            l.rotation.to_radians(),
+            wide,
+            l.rim,
+            l.mirror,
+        ];
         let mut gather = |front| {
             let u = [front, reach, l.blades];
-            self.pass(Op::LensBlur, &[light], small, &u, &[area])
+            self.pass(Op::LensBlur, &[light], small, &u, &shape)
         };
         let rest = gather(0);
         let mut all = vec![picture, rest];
@@ -1609,7 +1646,9 @@ impl<'a> Builder<'a> {
         let frames = at.saturating_sub(reach)..=(at + reach).min(last);
         let factor = self.size()[1].div_ceil(90);
         let small = self.size().map(|s| s.div_ceil(factor));
-        let sigma = small[1] as f32 * 0.2;
+        // Fine enough for light that flickers in a part of the picture, and coarse
+        // enough to leave out what moves there.
+        let sigma = small[1] as f32 * 0.06;
         let u = [block as u32, factor];
         let own = self.pass(Op::FlickerLevel, &[source], small, &u, &[]);
         let levels = self.pyramid(source);
