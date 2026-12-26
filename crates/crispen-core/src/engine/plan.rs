@@ -58,7 +58,7 @@ pub enum Op {
     MatteTone,
     /// What the averages for [`Op::MatteFit`] are taken of: the brightness of the
     /// picture, the matte, the brightness squared and times the matte. Inputs:
-    /// matte, picture. `u = [node, factor to shrink by]`.
+    /// matte, picture. `u = [node]`.
     MattePack,
     /// How uneven the picture is around each pixel. Input: averages of
     /// [`Op::MattePack`].
@@ -71,8 +71,7 @@ pub enum Op {
     /// noise]`, and with the whole picture `f = [most, floor]` of it: less then
     /// counts as noise where the picture is uneven.
     MatteFit,
-    /// Inputs: matte, its fit, picture. `u = [node, factor of the fit, what]`: the
-    /// fitted matte (0), or cleaning of black (1) and white (2), which only takes
+    /// Inputs: matte, its fit, picture. `u = [node, what]`: the fitted matte (0), or cleaning of black (1) and white (2), which only takes
     /// away or adds. `f = [part of the range that cleaning takes away]`.
     MatteApply,
     /// Per-pixel tools into node space. Inputs: picture, solution of
@@ -111,6 +110,16 @@ pub enum Op {
     /// The matte as it follows from the guide. Inputs: guide, solution, matte.
     /// `f = [amount]`.
     GuideApply,
+    /// A smaller picture with a matte in alpha. Inputs: picture, matte.
+    FilterPack,
+    /// How a channel of the picture (`u = [0..2]`) or the matte (3) follows from the
+    /// colors around each pixel: shares of red, green and blue, and a constant.
+    /// Inputs: averages of [`Op::GuideMean`] of the values, products with the matte,
+    /// squares and mixed products. `f = [variance that counts as noise]`.
+    FilterSolve,
+    /// The picture from averages of three solutions, or with `u = [1]` the matte from
+    /// one. Inputs: picture, solutions.
+    FilterApply,
     /// `mix(in0, in1, f0)`.
     Lerp,
     /// Local contrast against a blurred image. `f = [amount]`.
@@ -1156,7 +1165,7 @@ impl<'a> Builder<'a> {
     /// have: a guided filter (He et al., 2010) with the brightness as the guide.
     /// Against noise, more counts as an edge the less even the whole picture is
     /// (after Li et al., 2014). Radii, thresholds and the sizes it is worked out at
-    /// are those of DaVinci Resolve at 540 and 1080 rows.
+    /// are those of DaVinci Resolve.
     fn clean_matte(
         &mut self,
         block: u32,
@@ -1170,25 +1179,20 @@ impl<'a> Builder<'a> {
             return k;
         }
         let size = self.size();
-        let rows = size[1] as f32;
-        let hd = (rows / 1080.0).round().max(1.0) as u32;
-        // How far it reaches at full strength, from which reach on a smaller picture
-        // does, and how much smaller that is.
-        let (most, small_from, step) = match what {
-            MatteCleaning::Noise => (rows / 27.0, 2, 2 * hd),
-            _ if rows < 810.0 => (rows / 54.0, 3, 3),
-            _ => (rows / 54.0, 3, 4 * hd),
+        let longer = size[0].max(size[1]) as f32;
+        // How far it reaches at full strength, and how much smaller the picture may
+        // get for that.
+        let (most, factor) = match what {
+            MatteCleaning::Noise => (0.02 * longer, 2),
+            _ => (0.01 * longer, 4),
         };
         let reach = (strength * most - 1e-3).ceil().max(1.0) as u32;
-        let factor = if reach < small_from {
-            1
-        } else {
-            step.min(reach)
-        };
+        let factor = (size[0] / 320).clamp(1, factor);
+        let factor = if reach < factor { 1 } else { factor };
         let reach = reach / factor;
-        let small = size.map(|s| s.div_ceil(factor));
+        let small = size.map(|s| (s / factor).max(1));
 
-        let packed = self.pass(Op::MattePack, &[k, picture], small, &[block, factor], &[]);
+        let packed = self.pass(Op::MattePack, &[k, picture], small, &[block], &[]);
         let mean = self.box_average(packed, reach);
         let root = strength.sqrt();
         let fit = if what == MatteCleaning::Noise {
@@ -1203,7 +1207,7 @@ impl<'a> Builder<'a> {
             self.pass(Op::MatteFit, &[mean], small, &[0], &[0.005 * strength])
         };
         let fit = self.box_average(fit, reach);
-        let u = [block, factor, what as u32];
+        let u = [block, what as u32];
         self.pass(Op::MatteApply, &[k, fit, picture], size, &u, &[0.6 * root])
     }
 
@@ -1318,6 +1322,57 @@ impl<'a> Builder<'a> {
         let fit = self.average(fit, sigma[0]);
         let amount = [(strength * 10.0).min(1.0)];
         self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
+    }
+
+    /// Even out noise in all channels, and keep the edges that any of them has.
+    fn pre_filter(&mut self, picture: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return picture;
+        }
+        let fit = self.color_filter(picture, picture, 15.0 * strength, &[0, 1, 2], 0.002);
+        let inputs = [picture, fit[0], fit[1], fit[2]];
+        self.pass(Op::FilterApply, &inputs, self.size(), &[0], &[])
+    }
+
+    /// Even out a matte and take over the edges of the picture.
+    fn post_filter(&mut self, picture: TexId, k: TexId, strength: f32) -> TexId {
+        if strength <= 0.0 {
+            return k;
+        }
+        let fit = self.color_filter(picture, k, 10.0 * strength, &[3], 0.001);
+        self.pass(Op::FilterApply, &[picture, fit[0]], self.size(), &[1], &[])
+    }
+
+    /// The fast guided filter (He and Sun, 2015) with the colors of the picture as
+    /// the guide, on a picture 640 pixels wide, as DaVinci Resolve does it.
+    fn color_filter(
+        &mut self,
+        picture: TexId,
+        k: TexId,
+        reach: f32,
+        what: &[u32],
+        noise: f32,
+    ) -> Vec<TexId> {
+        let [w, h] = self.size();
+        let small = if w > 640 {
+            [640, (h * 640 / w).max(1)]
+        } else {
+            [w, h]
+        };
+        // Whole pixels; 0.3 times 10 is a bit less than 3 in floating point.
+        let reach = (reach + 1e-4).clamp(1.0, 15.0) as u32;
+        let packed = self.pass(Op::FilterPack, &[picture, k], small, &[], &[]);
+        let means = [0, 1, 2, 3].map(|part| {
+            let row = [0, reach, part];
+            let row = self.pass(Op::GuideMean, &[packed], small, &row, &[1e6]);
+            self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &[1e6])
+        });
+        what.iter()
+            .map(|&channel| {
+                let fit = self.pass(Op::FilterSolve, &means, small, &[channel], &[noise]);
+                self.box_average(fit, reach)
+            })
+            .collect()
     }
 
     fn soften(&mut self, k: TexId, blur: f32) -> TexId {
@@ -1862,16 +1917,7 @@ impl<'a> Builder<'a> {
 
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let mut even = clean;
-            if finesse.pre_filter > 0.0 {
-                for i in 0..3 {
-                    let t = finesse.pre_filter * 0.7f32.powi(i as i32);
-                    if let Some(spacing) = self.spacing(i) {
-                        even =
-                            self.pass(Op::Atrous, &[even], size, &[spacing], &[t * 0.1, t * 0.2]);
-                    }
-                }
-            }
+            let even = self.pre_filter(clean, finesse.pre_filter);
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
             k = self.clean_matte(b, k, clean, finesse.denoise, MatteCleaning::Noise);
             if finesse.black_clip != 0.0 || finesse.white_clip != 1.0 {
@@ -1882,11 +1928,12 @@ impl<'a> Builder<'a> {
             if [finesse.shadow, finesse.midtone, finesse.highlight] != [1.0; 3] {
                 k = self.pass(Op::MatteTone, &[k, clean], size, &[b], &[]);
             }
+            k = self.post_filter(clean, k, finesse.post_filter);
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
             k = self.soften(k, finesse.blur);
-            self.fit_to(clean, k, finesse.post_filter)
+            self.fit_to(clean, k, finesse.edge_fit)
         });
 
         let mut g = match self.tone(c, block, clean) {

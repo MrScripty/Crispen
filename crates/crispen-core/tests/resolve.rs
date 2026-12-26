@@ -488,6 +488,57 @@ fn matte_finesse_matches_resolve() {
     }
 }
 
+/// The pre- and post-filter of a matte, also with the other tools for it.
+#[test]
+fn key_filters_match_resolve() {
+    #[derive(Deserialize)]
+    struct Filters {
+        at: Vec<[u32; 2]>,
+        cases: Vec<Filter>,
+    }
+    #[derive(Deserialize)]
+    struct Filter {
+        name: String,
+        finesse: MatteFinesse,
+        out: Vec<f32>,
+    }
+    let r: Filters = serde_json::from_str(include_str!("data/key_filters.json")).unwrap();
+    // Even areas with strong edges, and noise.
+    let (w, h) = (960, 540);
+    let chart = Image::from_fn(w, h, |x, y| {
+        let (a, b) = (x * 8 / w, y * 6 / h);
+        let noise = ((x * 7919 + y * 104_729) % 97) as f32 / 96.0 - 0.5;
+        let tint = ((x * 31 + y * 17) % 89) as f32 / 88.0 - 0.5;
+        let v = |i, k, d| 0.1 + 0.7 * ((a * i + b * k) % d) as f32 / (d - 1) as f32;
+        let [r, g, b] = [
+            v(3, 5, 8),
+            v(1, 2, 5) + 0.03 * tint,
+            v(2, 1, 6) - 0.03 * tint,
+        ];
+        [r + 0.1 * noise, g + 0.1 * noise, b + 0.1 * noise, 1.0]
+    });
+    for case in &r.cases {
+        let mut node = Corrector::default();
+        node.qualifier.enabled = true;
+        node.qualifier.mode = QualifierMode::Rgb;
+        (node.qualifier.red.low, node.qualifier.red.low_soft) = (0.5, 1.0);
+        node.qualifier.finesse = case.finesse.clone();
+        let space = ColorSpace::DAVINCI;
+        let view = View::Matte { graph: 0, node: 1 };
+        let out = render_view(node, &chart, space, space, None, view);
+        let off = r.at.iter().zip(&case.out);
+        let off = off.map(|(&[x, y], b)| (out.at(x, y)[0].min(1.0) - b.clamp(0.0, 1.0)).abs());
+        let worst = off.fold(0.0, f32::max);
+        // Clipping makes the small difference of a blur larger.
+        let within = if case.finesse.blur > 0.0 {
+            0.0035
+        } else {
+            0.0003
+        };
+        assert!(worst < within, "{}: {worst}", case.name);
+    }
+}
+
 #[test]
 fn color_spaces_match_resolve() {
     let r = reference();

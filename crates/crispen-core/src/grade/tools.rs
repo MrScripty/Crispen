@@ -820,7 +820,8 @@ params! {
     /// fractions of image height.
     MatteFinesse {
         /// 0..1 evens out the picture that the key is made from, for noise and
-        /// the blocks of strong compression. What the node shows stays sharp.
+        /// the blocks of strong compression, and keeps its edges. What the node shows
+        /// stays sharp.
         pre_filter: f32 = 0.0,
         /// 0..1 evens out noise and keeps the edges that the picture has too.
         denoise: f32 = 0.0,
@@ -842,9 +843,12 @@ params! {
         /// 0..1 fills up high values, and with larger values small holes.
         clean_white: f32 = 0.0,
         blur: f32 = 0.0,
-        /// 0..1 fits the finished matte to the edges in the picture, such as hair.
-        /// Larger values look for edges farther away.
+        /// 0..1 evens out the finished matte and takes over edges of the picture.
         post_filter: f32 = 0.0,
+        /// 0..1 brings back sharp edges where the matte is softer than the picture,
+        /// such as hair. Larger values look for edges farther away. This is what
+        /// `post_filter` of an object or depth key does.
+        edge_fit: f32 = 0.0,
         /// −1..1 moves the blurred edge inward or outward by clipping black or white.
         in_out: f32 = 0.0,
     }
@@ -879,6 +883,7 @@ impl MatteFinesse {
             || self.denoise > 0.0
             || self.pre_filter > 0.0
             || self.post_filter > 0.0
+            || self.edge_fit > 0.0
             || self.clean_black.max(self.clean_white) > 0.0
             || self.shrink_grow != 0.0
             || self.open_close != 0.0

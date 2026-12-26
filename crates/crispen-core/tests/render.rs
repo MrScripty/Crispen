@@ -366,7 +366,7 @@ fn matte_finesse_works_on_shapes() {
     let added = [(1, 0), (0, 1), (1, 1)].map(|(x, y)| width(&grown, x, y) - width(&plain, x, y));
     assert_eq!(added, [10, 10, 7]);
     // Noise goes, edges stay.
-    let calm = matte(&|f| f.denoise = 0.3);
+    let calm = matte(&|f| f.denoise = 1.0);
     let spread = |m: &Image| {
         let row = (20..80).map(|x| m.at(x, 88)[0]);
         row.clone().fold(0.0, f32::max) - row.fold(1.0, f32::min)
@@ -404,7 +404,7 @@ fn growing_has_the_shape_of_resolve() {
 #[test]
 fn strong_cleaning_removes_specks_and_holes() {
     // A speck far from a block, and a hole in it.
-    let src = Image::from_fn(60, 1080, |x, y| {
+    let src = Image::from_fn(1280, 720, |x, y| {
         let on = ((20..50).contains(&x) && (5..35).contains(&y)) != ((x, y) == (30, 20));
         let v = if on || (x, y) == (8, 200) { 1.0 } else { 0.0 };
         [v, v, v, 1.0]
@@ -459,13 +459,13 @@ fn matte_filters_use_the_picture() {
         v.clone().fold(0.0, f32::max) - v.fold(1.0, f32::min)
     };
     let soft = matte(&|f| f.blur = 0.015);
-    let fitted = matte(&|f| (f.blur, f.post_filter) = (0.015, 1.0));
+    let fitted = matte(&|f| (f.blur, f.edge_fit) = (0.015, 1.0));
     assert!(apart(&soft) < 0.45, "{}", apart(&soft));
     assert!(apart(&fitted) > 0.45, "{}", apart(&fitted));
     // An edge that was blurred gets steeper again.
     let edge = |m: &Image| m.at(42, 40)[0] - m.at(38, 40)[0];
     let wide = matte(&|f| f.blur = 0.02);
-    let back = matte(&|f| (f.blur, f.post_filter) = (0.02, 1.0));
+    let back = matte(&|f| (f.blur, f.edge_fit) = (0.02, 1.0));
     assert!(
         edge(&wide) < 0.7 && edge(&back) > edge(&wide) + 0.08,
         "{} {}",
@@ -474,9 +474,10 @@ fn matte_filters_use_the_picture() {
     );
 
     let plain = matte(&|_| {});
-    let calm = matte(&|f| f.pre_filter = 1.0);
+    // Away from edges; around them, noise stays.
+    let calm = matte(&|f| f.pre_filter = 0.2);
     assert!(
-        uneven(&calm) < uneven(&plain) * 0.5,
+        uneven(&calm) < uneven(&plain) * 0.7,
         "{} {}",
         uneven(&calm),
         uneven(&plain)
