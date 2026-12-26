@@ -178,6 +178,25 @@ impl Session {
         self.edit_node(t, node, None, |c| c.primaries = p)
     }
 
+    /// Take the picked area for haze that hides everything behind it, and give the
+    /// node's dehazing its color.
+    pub fn pick_haze(&mut self, t: Target, node: NodeId, frame: u32, at: [f32; 2]) -> Result<()> {
+        let input = self.sample(t, node, frame, at)?.input;
+        let transfer = self.node_space(t, node)?.transfer.params();
+        let color = crispen_core::color::transfer::decode_rgb(&transfer, input);
+        if color.iter().any(|v| *v < 0.001) {
+            return Err(Error::Invalid(
+                "the picked area is too dark, or too strong a color, to be haze".into(),
+            ));
+        }
+        self.edit_node(t, node, None, |c| {
+            c.dehaze.color = color.map(|v| v.min(16.0));
+            if c.dehaze.amount == 0.0 {
+                c.dehaze.amount = 0.8;
+            }
+        })
+    }
+
     fn analyze(
         &mut self,
         t: Target,

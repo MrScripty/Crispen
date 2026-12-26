@@ -390,6 +390,9 @@ fn every_tool_matches_the_reference() {
         Case::new("detail", |c| c.primaries.midtone_detail = 0.6),
         Case::new("skin", |c| (c.skin.amount, c.skin.texture) = (0.8, 0.6)),
         Case::new("dehaze", |c| c.dehaze.amount = 0.8),
+        Case::new("dehaze with a color", |c| {
+            (c.dehaze.amount, c.dehaze.color) = (0.9, [0.3, 0.4, 0.5]);
+        }),
         Case::new("more haze", |c| c.dehaze.amount = -0.5),
         Case::new("lens blur", |c| {
             (c.lens_blur.radius, c.lens_blur.blades) = (0.03, 5)

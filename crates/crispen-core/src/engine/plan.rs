@@ -125,8 +125,11 @@ pub enum Op {
     /// Smooth color with fine texture. Inputs: picture, without fine texture,
     /// smooth. `f = [amount, texture]`.
     Retouch,
-    /// The color of haze: that of the places in a tiny linear picture whose darkest
-    /// channel is brightest. The result is one pixel.
+    /// The average color around each place of a tiny linear picture, and how likely it
+    /// is that of haze: the darkest channel, less where it is uneven. `u = [reach]`.
+    HazeArea,
+    /// The color of haze, from [`Op::HazeArea`], or `f` if `u = [1]`. The result is one
+    /// pixel.
     HazeLight,
     /// The darkest channel relative to the haze. Inputs: linear picture, haze.
     HazeDark,
@@ -971,7 +974,8 @@ impl<'a> Builder<'a> {
     /// After He, Sun and Tang, "Single Image Haze Removal Using Dark Channel Prior":
     /// without haze, something nearby is nearly always dark in one channel. What
     /// light is left there is haze.
-    fn dehaze(&mut self, block: usize, picture: TexId, amount: f32) -> TexId {
+    fn dehaze(&mut self, block: usize, picture: TexId, d: &Dehaze) -> TexId {
+        let amount = d.amount.clamp(-1.0, 1.0);
         let u = [block as u32];
         let size = self.size();
         let linear = self.pass(Op::GlowExtract, &[picture], size, &u, &[0.0]);
@@ -990,9 +994,14 @@ impl<'a> Builder<'a> {
             linear = self.pass(Op::Resample, &[linear], small, &[], &f);
         }
         let most = small[0].max(small[1]).div_ceil(48).clamp(1, 32);
-        let tiny = small.map(|s| s.div_ceil(most));
-        let tiny = self.pass(Op::Down, &[linear], tiny, &[most], &[]);
-        let haze = self.pass(Op::HazeLight, &[tiny], [1, 1], &[], &[]);
+        let tiny_size = small.map(|s| s.div_ceil(most));
+        let tiny = self.pass(Op::Down, &[linear], tiny_size, &[most], &[]);
+        let reach = (tiny_size[0].max(tiny_size[1]) as f32 * 0.14)
+            .round()
+            .max(1.0);
+        let area = self.pass(Op::HazeArea, &[tiny], tiny_size, &[reach as u32], &[]);
+        let picked = d.color != [0.0; 3];
+        let haze = self.pass(Op::HazeLight, &[area], [1, 1], &[picked as u32], &d.color);
         let dark = self.pass(Op::HazeDark, &[linear, haze], small, &[], &[]);
         let sigma = small[1] as f32 * 0.03;
         let reach = (sigma * 0.5).round().max(1.0);
@@ -1903,7 +1912,7 @@ impl<'a> Builder<'a> {
         }
 
         if c.dehaze.amount != 0.0 {
-            clean = self.dehaze(b as usize, clean, c.dehaze.amount.clamp(-1.0, 1.0));
+            clean = self.dehaze(b as usize, clean, &c.dehaze);
         }
         if c.relight.enabled {
             clean = self.relight(c, clean);

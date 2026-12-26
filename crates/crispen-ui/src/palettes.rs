@@ -1244,6 +1244,15 @@ impl App {
             &mut c.dehaze.amount,
             &number(-1.0, 1.0, 0.0),
         );
+        let row = left.take_top(26.0);
+        let picking = self.viewer.picker == Picker::Haze;
+        if ui.toggle(row.column(0, 2, 6.0), "Pick haze", picking) {
+            self.viewer.picker = if picking { Picker::None } else { Picker::Haze };
+        }
+        let found = c.dehaze.color == [0.0; 3];
+        if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
+            c.dehaze.color = [0.0; 3];
+        }
         if heading(ui, right.take_top(22.0), "Film grain", "grain") {
             c.grain = Grain::default();
         }

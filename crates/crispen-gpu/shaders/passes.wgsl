@@ -525,23 +525,55 @@ fn flicker_fix(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn darkest(v: vec3<f32>) -> f32 { return min(min(v.r, v.g), v.b); }
 
+// The average around a place, and how likely it shows haze. That lies evenly over
+// large areas, unlike lamps and lit things, which can be brighter.
+@compute @workgroup_size(8, 8)
+fn haze_area(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.x);
+    var sum = vec3<f32>(0.0);
+    var dark = 0.0;
+    var square = 0.0;
+    for (var j = -reach; j <= reach; j++) {
+        for (var i = -reach; i <= reach; i++) {
+            let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j)).rgb;
+            let d = darkest(v);
+            sum += v;
+            dark += d;
+            square += d * d;
+        }
+    }
+    let n = f32((2 * reach + 1) * (2 * reach + 1));
+    dark /= n;
+    let spread = sqrt(max(square / n - dark * dark, 0.0));
+    // Where some contrast is left, not all of the light is haze yet, and all haze
+    // would be brighter.
+    let more = min(1.0 + 1.5 * spread / max(dark, 1e-4), 2.0);
+    put(id, vec4<f32>(sum / n * more, dark - 2.0 * spread));
+}
+
 @compute @workgroup_size(8, 8)
 fn haze_light(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
+    if A.u0.x != 0u {
+        put(id, vec4<f32>(max(A.f0.xyz, vec3<f32>(1e-4)), 1.0));
+        return;
+    }
     let size = vec2<i32>(textureDimensions(t0));
     var most = 1e-4;
     for (var y = 0; y < size.y; y++) {
         for (var x = 0; x < size.x; x++) {
-            most = max(most, darkest(textureLoad(t0, vec2<i32>(x, y), 0).rgb));
+            most = max(most, textureLoad(t0, vec2<i32>(x, y), 0).a);
         }
     }
     var sum = vec3<f32>(0.0);
     var total = 0.0;
     for (var y = 0; y < size.y; y++) {
         for (var x = 0; x < size.x; x++) {
-            let v = textureLoad(t0, vec2<i32>(x, y), 0).rgb;
-            let w = ramp(0.7 * most, most, darkest(v));
-            sum += v * w;
+            let v = textureLoad(t0, vec2<i32>(x, y), 0);
+            // A little of all, for when everything is uneven.
+            let w = ramp(0.7 * most, most, v.a) + 1e-6;
+            sum += v.rgb * w;
             total += w;
         }
     }
@@ -551,8 +583,11 @@ fn haze_light(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(mix(light, vec3<f32>(peak), 0.6), 1.0));
 }
 
+// How much of the darkest channel haze could be. What is brighter than the haze
+// cannot be far behind it.
 fn against_haze(lin: vec3<f32>, haze: vec3<f32>) -> f32 {
-    return clamp(darkest(lin / haze), 0.0, 1.0);
+    let r = max(darkest(lin / haze), 0.0);
+    return select(1.0 / (r * r * r * r), r, r <= 1.0);
 }
 
 @compute @workgroup_size(8, 8)

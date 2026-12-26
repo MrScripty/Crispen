@@ -1291,6 +1291,9 @@ params! {
     Dehaze {
         /// -1..1; below 0 adds to the haze that is there.
         amount: f32 = 0.0,
+        /// The color of the haze where it hides everything, in linear light. Black
+        /// finds it in the picture.
+        color: [f32; 3] = [0.0; 3],
     }
 }
 

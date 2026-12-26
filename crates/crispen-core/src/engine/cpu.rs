@@ -212,6 +212,10 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 });
                 with_alpha(o, g[3])
             }
+            Op::HazeArea => haze_area(src[0], p.u[0] as i32, x as i32, y as i32),
+            Op::HazeLight if p.u[0] != 0 => {
+                with_alpha([p.f[0], p.f[1], p.f[2]].map(|v| v.max(1e-4)), 1.0)
+            }
             Op::HazeLight => haze_light(src[0]),
             Op::HazeDark => [haze_dark(rgb(at(0)), rgb(src[1].at(0, 0))); 4],
             Op::HazePack => {
@@ -894,14 +898,36 @@ fn flicker_level(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     with_alpha(lin.map(|v| (v + 1e-3).log2()), y / (y + 0.01))
 }
 
-/// The color of the haziest places, which count more the hazier they are, so that
-/// it does not jump from frame to frame.
+/// The average around a place, and how likely it shows haze. That lies evenly over
+/// large areas, unlike lamps and lit things, which can be brighter.
+fn haze_area(src: &Image, reach: i32, x: i32, y: i32) -> [f32; 4] {
+    let (mut sum, mut dark, mut square) = ([0.0f32; 3], 0.0, 0.0);
+    for j in -reach..=reach {
+        for i in -reach..=reach {
+            let v = src.clamped(x + i, y + j);
+            let d = v[0].min(v[1]).min(v[2]);
+            sum = std::array::from_fn(|c| sum[c] + v[c]);
+            dark += d;
+            square += d * d;
+        }
+    }
+    let n = ((2 * reach + 1) * (2 * reach + 1)) as f32;
+    let dark = dark / n;
+    let spread = (square / n - dark * dark).max(0.0).sqrt();
+    // Where some contrast is left, not all of the light is haze yet, and all haze
+    // would be brighter.
+    let more = (1.0 + 1.5 * spread / dark.max(1e-4)).min(2.0);
+    with_alpha(sum.map(|v| v / n * more), dark - 2.0 * spread)
+}
+
+/// The color of the haziest areas, which count more the hazier they are, so that it
+/// does not jump from frame to frame.
 fn haze_light(src: &Image) -> [f32; 4] {
-    let dark = |v: &[f32; 4]| v[0].min(v[1]).min(v[2]);
-    let most = src.pixels.iter().map(dark).fold(1e-4, f32::max);
+    let most = src.pixels.iter().map(|v| v[3]).fold(1e-4, f32::max);
     let (mut sum, mut total) = ([0.0f32; 3], 0.0);
     for v in &src.pixels {
-        let w = ramp(0.7 * most, most, dark(v));
+        // A little of all, for when everything is uneven.
+        let w = ramp(0.7 * most, most, v[3]) + 1e-6;
         sum = std::array::from_fn(|c| sum[c] + v[c] * w);
         total += w;
     }
@@ -911,9 +937,12 @@ fn haze_light(src: &Image) -> [f32; 4] {
     with_alpha(light.map(|v| mix(v, peak, 0.6)), 1.0)
 }
 
+/// How much of the darkest channel haze could be. What is brighter than the haze
+/// cannot be far behind it.
 fn haze_dark(lin: Rgb, haze: Rgb) -> f32 {
     let of = |c: usize| lin[c] / haze[c];
-    of(0).min(of(1)).min(of(2)).clamp(0.0, 1.0)
+    let r = of(0).min(of(1)).min(of(2)).max(0.0);
+    if r <= 1.0 { r } else { 1.0 / (r * r * r * r) }
 }
 
 /// Size of the disc at a depth, below 0 behind the focus.

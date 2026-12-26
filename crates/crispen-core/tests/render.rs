@@ -1576,6 +1576,42 @@ fn dehazing_brings_back_what_haze_hides() {
 }
 
 #[test]
+fn dehazing_does_not_take_a_lamp_for_haze() {
+    // Dim haze that thickens to the right, and a lamp far brighter than it.
+    let t = Transfer::Srgb;
+    let haze = [0.18, 0.2, 0.24];
+    let lamp = |x: u32, y: u32| (40..64).contains(&x) && (20..44).contains(&y);
+    let picture = |hazy: bool| {
+        Image::from_fn(240, 160, |x, y| {
+            let near = ((x / 6 + y / 6 * 5) % 7) as f32 / 7.0;
+            let lin = match lamp(x, y) {
+                true => [0.9; 3],
+                false => [0.01 + 0.3 * near, 0.01 + 0.1 * near, 0.02],
+            };
+            let k = if hazy { 1.0 - x as f32 / 240.0 } else { 1.0 };
+            let [r, g, b] = std::array::from_fn(|c| t.encode(lin[c] * k + haze[c] * (1.0 - k)));
+            [r, g, b, 1.0]
+        })
+    };
+    let (clean, hazy) = (picture(false), picture(true));
+    // Up to where the haze still lets a fifth through.
+    let error = |i: &Image| {
+        let at = (0..160).flat_map(|y| (0..192).map(move |x| (x, y)));
+        at.map(|(x, y)| (i.at(x, y)[1] - clean.at(x, y)[1]).abs())
+            .sum::<f32>()
+            / (160.0 * 192.0)
+    };
+    let found = srgb(&edited(|c| c.dehaze.amount = 0.9), &hazy);
+    let told = srgb(
+        &edited(|c| (c.dehaze.amount, c.dehaze.color) = (0.9, haze)),
+        &hazy,
+    );
+    let errors = [&hazy, &found, &told].map(error);
+    assert!(errors[1] < 0.6 * errors[0], "{errors:?}");
+    assert!(errors[2] < 0.5 * errors[0], "{errors:?}");
+}
+
+#[test]
 fn a_blur_keeps_the_light_beside_the_border() {
     // Lines along two borders and a dot in a corner.
     let picture = Image::from_fn(96, 64, |x, y| {

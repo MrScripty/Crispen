@@ -127,6 +127,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("skin.size", 0.0, 0.05),
     ("skin.texture", 0.0, 1.0),
     ("dehaze.amount", -1.0, 1.0),
+    ("dehaze.color", 0.0, 16.0),
     ("lens_blur.radius", 0.0, 0.1),
     ("lens_blur.highlights", 0.0, 1.0),
     ("lens_blur.blades", 0.0, 9.0),
