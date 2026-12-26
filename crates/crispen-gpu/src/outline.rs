@@ -155,9 +155,10 @@ impl OutlineNetwork {
         let out = self.machine.run(&inputs, RESULT..TOTAL)?;
         let (scores, places) = out.split_at(4);
         let (places, own) = places.split_at(OUTLINE_SIDE * OUTLINE_SIDE);
-        let own = own.as_flattened().chunks_exact(CHANNELS as usize);
+        let own = own.as_flattened().as_chunks::<{ CHANNELS as usize }>().0;
         // Not the one about the scores, nor that of the first of four outlines.
         let notes = own
+            .iter()
             .take(OWN)
             .enumerate()
             .filter(|(i, _)| ![1, 2].contains(i));

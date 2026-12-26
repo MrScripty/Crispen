@@ -64,9 +64,15 @@ pub struct Tracker<'a> {
 
 /// Numbers per note.
 const NOTE: usize = 256;
+const CELLS: usize = GRID * GRID;
 
 fn note(notes: &[f32], outline: usize) -> Option<&[f32]> {
-    notes.chunks_exact(NOTE).nth(1 + outline)
+    let notes = notes.as_chunks::<NOTE>().0;
+    notes.get(1 + outline).map(|n| n.as_slice())
+}
+
+fn outlines(drawn: &Drawn) -> &[[f32; CELLS]] {
+    drawn.outlines.as_chunks().0
 }
 
 fn failed(e: String) -> SegmentError {
@@ -87,7 +93,7 @@ impl<'a> Tracker<'a> {
         let mut best: Option<(f32, Vec<f32>)> = None;
         for (points, area) in [(points.clone(), None), (points, area)] {
             let drawn = (model.draw)(view, &Prompt { points, area })?;
-            for (i, o) in drawn.outlines.chunks_exact(GRID * GRID).enumerate() {
+            for (i, o) in outlines(&drawn).iter().enumerate() {
                 let o: Vec<f32> = o.iter().map(strength).collect();
                 let like = overlap(&o, outline);
                 if let Some(note) = note(&drawn.notes, i)
@@ -129,7 +135,7 @@ impl<'a> Tracker<'a> {
         let drawn = (self.model.draw)(&seen.map_err(failed)?, &Prompt::default())?;
         let scores = drawn.scores.iter().enumerate();
         let best = scores.max_by(|a, b| a.1.total_cmp(b.1)).map(|b| b.0);
-        let outline = best.and_then(|b| drawn.outlines.chunks_exact(GRID * GRID).nth(b));
+        let outline = best.and_then(|b| outlines(&drawn).get(b));
         let (Some(best), Some(outline)) = (best, outline) else {
             return Err(failed("unexpected output".into()));
         };
