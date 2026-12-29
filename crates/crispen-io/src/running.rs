@@ -112,11 +112,12 @@ impl Pool {
 
     /// End decoders that nobody used for a while. False once none is left.
     fn tidy(&self, now: u64) -> bool {
-        let old = |s: &Arc<dyn Stop>| now.saturating_sub(s.used()) >= IDLE;
-        !self
-            .running()
-            .iter()
-            .fold(true, |none, s| (old(s) && s.stop()) && none)
+        let mut left = false;
+        for s in self.running() {
+            let old = now.saturating_sub(s.used()) >= IDLE;
+            left |= !(old && s.stop());
+        }
+        left
     }
 }
 
