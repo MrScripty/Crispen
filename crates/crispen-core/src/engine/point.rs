@@ -409,21 +409,74 @@ fn contrast(q: Params, b: usize, flags: u32, x: f32) -> f32 {
     }
 }
 
-/// `area` gives the brightness around a pixel as `a·y + b`. Raising multiplies,
-/// lowering takes away what the area loses, as DaVinci Resolve does.
-fn shadows_highlights(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
-    let around = area[0] * dot(LUMA, x) + area[1];
-    let y = around.abs().clamp(0.002, 1.0);
-    let low = -y.log2() * (0.405 - y * (0.17 + 0.04 * y));
-    let high = 1.0 - (1.0 - y).powf(q.f(b + node::HIGHLIGHT_KNEE));
-    let stops = [
-        low * q.f(b + node::SHADOWS),
-        high * q.f(b + node::HIGHLIGHTS),
+/// What shadows add to an area of brightness `y`: a power, less in the light.
+fn shadows(y: f32, power: f32, end: f32) -> f32 {
+    if y >= TONE_WHITE + TONE_FADE {
+        0.0
+    } else if y <= TONE_WHITE - TONE_FADE {
+        (1.0 - y / 2.0) * (y.powf(power) - y)
+    } else {
+        // Round off the bend at white.
+        let t = (y - TONE_WHITE + TONE_FADE) / (2.0 * TONE_FADE);
+        end * (1.0 - t) * (1.0 - t * (0.592 - 0.127 * t))
+    }
+}
+
+/// What highlights add: the same upside down, from black to twice the white.
+fn highlights(y: f32, power: f32, end: f32) -> f32 {
+    if y <= HIGHLIGHT_LAST {
+        y / 2.0 * (2.0 - 2.0 * (1.0 - y / 2.0).powf(power) - y)
+    } else {
+        end * (2.0 - y).max(0.0) / (2.0 - HIGHLIGHT_LAST)
+    }
+}
+
+/// Factors of shadows and highlights in black and at [`NEAR_BLACK`], where the power
+/// gets steep.
+fn blacks([low, high]: [f32; 2], ends: [f32; 2]) -> [f32; 2] {
+    [0.25, NEAR_BLACK].map(|y| 1.0 + (shadows(y, low, ends[0]) + highlights(y, high, ends[1])) / y)
+}
+
+/// Parameters of [`tones`] for −1 to 1 of shadows, highlights and detail.
+pub fn tone_params(shadow: f32, highlight: f32, detail: f32) -> [f32; 7] {
+    let powers = [(-0.75 * shadow).exp2(), (1.5 * highlight).exp2()];
+    let ends = [
+        shadows(TONE_WHITE - TONE_FADE, powers[0], 0.0),
+        highlights(HIGHLIGHT_LAST, powers[1], 0.0),
     ];
-    let up = (stops[0].max(0.0) + stops[1].max(0.0)).exp2();
-    let down = (stops[0].min(0.0) + stops[1].min(0.0)).exp2();
-    let lost = around * up * (1.0 - down);
-    x.map(|v| v * up - lost)
+    let [black, near] = blacks(powers, ends);
+    [powers[0], powers[1], ends[0], ends[1], black, near, detail]
+}
+
+const TONE_WHITE: f32 = 1.0;
+const TONE_FADE: f32 = 1.0 / 16.0;
+const HIGHLIGHT_LAST: f32 = 1.875;
+const NEAR_BLACK: f32 = 0.004;
+
+/// Shadows, highlights and midtone detail, as in DaVinci Resolve. `area` gives the
+/// brightness around a pixel as `a·y + b`. Where it rises, colors are multiplied,
+/// where it falls, all channels lose the same: texture never gets flatter. Detail
+/// then adds to what sets the pixel apart from its area.
+fn tones(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
+    let f = |i| q.f(b + i);
+    let own = dot(LUMA, x);
+    let y = area[0] * own + area[1];
+    let ratio = if y < NEAR_BLACK {
+        mix(
+            f(node::BLACKS),
+            f(node::BLACKS + 1),
+            (y / NEAR_BLACK).max(0.0),
+        )
+    } else {
+        let low = shadows(y, f(node::SHADOWS), f(node::TONE_ENDS));
+        let high = highlights(y, f(node::HIGHLIGHTS), f(node::TONE_ENDS + 1));
+        1.0 + (low + high) / y
+    };
+    let (up, lost) = (ratio.max(1.0), y * (1.0 - ratio.min(1.0)));
+    let o = x.map(|v| v * up - lost);
+    let now = dot(LUMA, o);
+    let more = f(node::DETAIL) * (now * (2.0 - now)).max(0.0) * (own - y);
+    o.map(|v| v + more)
 }
 
 /// Saturation that grows the less of it there is.
@@ -717,7 +770,7 @@ fn before_tone(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
     o
 }
 
-/// The luminance that shadows and highlights go by.
+/// The luminance that shadows, highlights and detail go by.
 pub fn tone_level(q: Params, b: usize, x: Rgb) -> f32 {
     let flags = q.u(b + node::FLAGS);
     dot(LUMA, before_tone(q, b, flags, to_node_space(q, b, x)))
@@ -731,7 +784,7 @@ pub fn grade(q: Params, b: usize, x: Rgb, area: [f32; 2]) -> Rgb {
     let flags = q.u(b + node::FLAGS);
     let mut o = before_tone(q, b, flags, x);
     if flags & flag::TONE != 0 {
-        o = shadows_highlights(q, b, o, area);
+        o = tones(q, b, o, area);
     }
     if flags & flag::BOOST != 0 {
         o = color_boost(q, b, o);

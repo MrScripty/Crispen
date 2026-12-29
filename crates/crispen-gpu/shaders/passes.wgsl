@@ -170,7 +170,7 @@ fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
 fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let b = A.u0.x;
-    let x = to_node_space(b, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let x = to_node_space(b, soft(t0, id).rgb);
     let y = dot(LUMA, before_tone(b, pu(b + N_FLAGS), x));
     put(id, vec4<f32>(y, y * y, 0.0, 1.0));
 }
@@ -650,15 +650,6 @@ fn lens_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
     let o = mix(lin, soft(t1, id).rgb, ramp(0.25, 1.25, -size));
     put(id, vec4<f32>(encode(t, o * (1.0 - front.a) + front.rgb), 1.0));
-}
-
-@compute @workgroup_size(8, 8)
-fn detail(@builtin(global_invocation_id) id: vec3<u32>) {
-    if outside(id) { return; }
-    let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
-    let y = dot(LUMA, g);
-    let mid = clamp(4.0 * y * (1.0 - y), 0.0, 1.0);
-    put(id, vec4<f32>(g + (y - dot(LUMA, soft(t1, id).rgb)) * A.f0.x * mid, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

@@ -22,7 +22,8 @@ Every frame takes the same path, in 32-bit float:
    timeline space. Log-encoded tools see the log signal; tools defined
    on light (temperature, exposure, blur, glow) decode it themselves.
    Inside a node, the per-pixel tools run in a fixed order: white balance,
-   shadows and highlights, color boost, HDR wheels, lift/gamma/gain/offset,
+   shadows, highlights and midtone detail, color boost, HDR wheels,
+   lift/gamma/gain/offset,
    contrast, curves, log wheels, saturation and hue, RGB mixer, color slice, then
    the other hue-based tools and soft clip. DaVinci Resolve has the same order,
    only its white balance follows color boost.

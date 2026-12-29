@@ -161,7 +161,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
             }
             Op::ToneLevel => {
-                let y = point::tone_level(q, p.u[0] as usize, rgb(at(0)));
+                let y = point::tone_level(q, p.u[0] as usize, rgb(soft(0)));
                 [y, y * y, 0.0, 1.0]
             }
             Op::ToneSolve => {
@@ -196,13 +196,6 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Lerp => {
                 let (a, b) = (soft(0), soft(1));
                 std::array::from_fn(|c| mix(a[c], b[c], p.f[0]))
-            }
-            Op::Detail => {
-                let (g, s) = (rgb(at(0)), rgb(soft(1)));
-                let y = dot(LUMA, g);
-                let mid = (4.0 * y * (1.0 - y)).clamp(0.0, 1.0);
-                let d = (y - dot(LUMA, s)) * p.f[0] * mid;
-                with_alpha(g.map(|c| c + d), 1.0)
             }
             Op::Retouch => {
                 let (g, fine, even) = (at(0), at(1), at(2));
