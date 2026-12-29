@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use crispen::core::color::{
     Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
@@ -38,6 +39,16 @@ pub enum Next {
 
 /// Work done after the panels are drawn, with the session at hand.
 type Action = Box<dyn FnOnce(&mut App, &mut Session) -> crispen::Result<()>>;
+
+const NO_DIALOG: &str = "This desktop has no file dialog. Install xdg-desktop-portal or \
+     zenity, drop files on the window, or start Crispen with them.";
+
+/// The folder of the project, or else that of its media.
+fn beside(s: &Session) -> Option<PathBuf> {
+    let clip = || s.project().clips.first().map(|c| c.path.as_path());
+    let file = std::path::absolute(s.path().or_else(clip)?).ok()?;
+    file.parent().map(Path::to_path_buf)
+}
 
 /// What a chosen file is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +145,8 @@ pub struct App {
     message: Option<(String, f64)>,
     leaving: Option<Leaving>,
     dialog: Option<(Ask, Receiver<Vec<PathBuf>>)>,
+    /// Where the next dialog starts.
+    folder: Option<PathBuf>,
     server: Option<Server>,
     pub rpc_port: u16,
     /// Display and view pairs, read once.
@@ -253,6 +266,7 @@ impl App {
             message: None,
             leaving: None,
             dialog: None,
+            folder: None,
             server: None,
             rpc_port: 7340,
             #[cfg(feature = "ocio")]
@@ -389,11 +403,16 @@ impl App {
             return;
         }
         let (send, receive) = channel();
+        let folder = self.folder.clone();
         // The dialog belongs to the desktop and must not stall drawing.
         let spawned = std::thread::Builder::new()
             .name("file dialog".into())
             .spawn(move || {
-                let d = rfd::FileDialog::new();
+                let opened = Instant::now();
+                let mut d = rfd::FileDialog::new();
+                if let Some(folder) = folder {
+                    d = d.set_directory(folder);
+                }
                 let one = |p: Option<PathBuf>| p.into_iter().collect();
                 let files = match what {
                     Ask::Import => d.set_title("Import media").pick_files().unwrap_or_default(),
@@ -434,6 +453,10 @@ impl App {
                     Ask::Matte => one(d.set_title("Choose a matte").pick_file()),
                     _ => one(d.set_title("Save as").set_file_name(name).save_file()),
                 };
+                // Nobody cancels that quickly: the desktop has no dialog to offer.
+                if files.is_empty() && opened.elapsed() < Duration::from_millis(200) {
+                    return;
+                }
                 let _ = send.send(files);
             });
         match spawned {
@@ -1814,18 +1837,26 @@ impl Shell {
         let mut guard = crispen_rpc::lock(&shared);
         let s = &mut *guard;
         let mut busy = false;
+        if app.folder.is_none() {
+            app.folder = beside(s);
+        }
         if let Some((what, files)) = app.dialog.take() {
             match files.try_recv() {
                 Ok(files) => {
-                    if files.is_empty() && what == Ask::SaveProject {
-                        app.leaving = None;
+                    match files.first().and_then(|f| f.parent()) {
+                        Some(folder) => app.folder = Some(folder.to_path_buf()),
+                        None if what == Ask::SaveProject => app.leaving = None,
+                        None => {}
                     }
                     if let Err(e) = app.use_files(s, what, &files) {
                         app.say(e);
                     }
                 }
                 Err(TryRecvError::Empty) => app.dialog = Some((what, files)),
-                Err(TryRecvError::Disconnected) => app.say("The file dialog could not be opened"),
+                Err(TryRecvError::Disconnected) => {
+                    app.leaving = None;
+                    app.say(NO_DIALOG);
+                }
             }
         }
         app.settle(s);
