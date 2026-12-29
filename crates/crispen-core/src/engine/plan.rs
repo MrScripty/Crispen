@@ -125,8 +125,11 @@ pub enum Op {
     /// Smooth color with fine texture. Inputs: picture, without fine texture,
     /// smooth. `f = [amount, texture]`.
     Retouch,
-    /// The color of haze: that of the places in a tiny linear picture whose darkest
-    /// channel is brightest. The result is one pixel.
+    /// The average color around each place of a tiny linear picture, and how likely it
+    /// is that of haze: the darkest channel, less where it is uneven. `u = [reach]`.
+    HazeArea,
+    /// The color of haze, from [`Op::HazeArea`], or `f` if `u = [1]`. The result is one
+    /// pixel.
     HazeLight,
     /// The darkest channel relative to the haze. Inputs: linear picture, haze.
     HazeDark,
@@ -144,7 +147,8 @@ pub enum Op {
     /// sharp, highlights]`.
     LensPrepare,
     /// Gather the discs of what is in front of the focus, or of the rest. `u =
-    /// [front, reach, blades]`, `f = [area of a disc with radius 1]`.
+    /// [front, reach, blades]`, `f = [light of a disc with radius 1, curvature,
+    /// rotation in radians, width, rim, mirror]`.
     LensBlur,
     /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
     /// [`Op::LensPrepare`].
@@ -781,6 +785,38 @@ const BLEMISH: [f32; 2] = [0.06, 0.03];
 /// the picture is shrunk first.
 const LARGEST_DISC: f32 = 12.0;
 
+/// How much light a disc of [`Op::LensBlur`] with radius 1 collects.
+fn disc_light(l: &LensBlur) -> f32 {
+    // Its outline, from the middle of a blade to a corner.
+    const STEPS: usize = 64;
+    let half = std::f32::consts::PI / l.blades.max(3) as f32;
+    let outline = |i: usize| {
+        let angle = (i as f32 + 0.5) / STEPS as f32 * half;
+        1.0 / blade(angle.cos() / half.cos(), l.curvature)
+    };
+    let area = match l.blades {
+        0..3 => std::f32::consts::PI,
+        _ => {
+            let square = (0..STEPS).map(|i| outline(i).powi(2)).sum::<f32>() / STEPS as f32;
+            std::f32::consts::PI * square
+        }
+    };
+    // Up to a part of the radius. The rim alone changes nothing.
+    let within = |r: f32| r * r + l.rim * (r.powi(4) - r * r);
+    area * (1.0 - within(l.mirror))
+}
+
+/// Distance from the center of a polygon, relative to the straight distance, once its
+/// sides are curved.
+pub(super) fn blade(straight: f32, curvature: f32) -> f32 {
+    let k = if curvature > 0.0 {
+        1.0 - curvature
+    } else {
+        1.0 - 3.0 * curvature
+    };
+    1.0 + (straight - 1.0) * k
+}
+
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
 const MAX_SIGMA: f32 = 5.0;
 
@@ -971,7 +1007,8 @@ impl<'a> Builder<'a> {
     /// After He, Sun and Tang, "Single Image Haze Removal Using Dark Channel Prior":
     /// without haze, something nearby is nearly always dark in one channel. What
     /// light is left there is haze.
-    fn dehaze(&mut self, block: usize, picture: TexId, amount: f32) -> TexId {
+    fn dehaze(&mut self, block: usize, picture: TexId, d: &Dehaze) -> TexId {
+        let amount = d.amount.clamp(-1.0, 1.0);
         let u = [block as u32];
         let size = self.size();
         let linear = self.pass(Op::GlowExtract, &[picture], size, &u, &[0.0]);
@@ -990,9 +1027,14 @@ impl<'a> Builder<'a> {
             linear = self.pass(Op::Resample, &[linear], small, &[], &f);
         }
         let most = small[0].max(small[1]).div_ceil(48).clamp(1, 32);
-        let tiny = small.map(|s| s.div_ceil(most));
-        let tiny = self.pass(Op::Down, &[linear], tiny, &[most], &[]);
-        let haze = self.pass(Op::HazeLight, &[tiny], [1, 1], &[], &[]);
+        let tiny_size = small.map(|s| s.div_ceil(most));
+        let tiny = self.pass(Op::Down, &[linear], tiny_size, &[most], &[]);
+        let reach = (tiny_size[0].max(tiny_size[1]) as f32 * 0.14)
+            .round()
+            .max(1.0);
+        let area = self.pass(Op::HazeArea, &[tiny], tiny_size, &[reach as u32], &[]);
+        let picked = d.color != [0.0; 3];
+        let haze = self.pass(Op::HazeLight, &[area], [1, 1], &[picked as u32], &d.color);
         let dark = self.pass(Op::HazeDark, &[linear, haze], small, &[], &[]);
         let sigma = small[1] as f32 * 0.03;
         let reach = (sigma * 0.5).round().max(1.0);
@@ -1022,15 +1064,19 @@ impl<'a> Builder<'a> {
         let f = [radius / factor as f32, l.focus, l.sharp, l.highlights];
         let near = depth.unwrap_or(picture);
         let light = self.pass(Op::LensPrepare, &[picture, near], small, &u, &f);
-        let blades = l.blades as f32;
-        let area = match l.blades {
-            0..3 => std::f32::consts::PI,
-            _ => 0.5 * blades * (std::f32::consts::TAU / blades).sin(),
-        };
-        let reach = f[0].ceil() as u32;
+        let wide = 1.0 / l.oval.clamp(0.4, 2.5).sqrt();
+        let reach = (f[0] * wide.max(1.0 / wide)).ceil() as u32;
+        let shape = [
+            disc_light(l),
+            l.curvature,
+            l.rotation.to_radians(),
+            wide,
+            l.rim,
+            l.mirror,
+        ];
         let mut gather = |front| {
             let u = [front, reach, l.blades];
-            self.pass(Op::LensBlur, &[light], small, &u, &[area])
+            self.pass(Op::LensBlur, &[light], small, &u, &shape)
         };
         let rest = gather(0);
         let mut all = vec![picture, rest];
@@ -1600,7 +1646,9 @@ impl<'a> Builder<'a> {
         let frames = at.saturating_sub(reach)..=(at + reach).min(last);
         let factor = self.size()[1].div_ceil(90);
         let small = self.size().map(|s| s.div_ceil(factor));
-        let sigma = small[1] as f32 * 0.2;
+        // Fine enough for light that flickers in a part of the picture, and coarse
+        // enough to leave out what moves there.
+        let sigma = small[1] as f32 * 0.06;
         let u = [block as u32, factor];
         let own = self.pass(Op::FlickerLevel, &[source], small, &u, &[]);
         let levels = self.pyramid(source);
@@ -1903,7 +1951,7 @@ impl<'a> Builder<'a> {
         }
 
         if c.dehaze.amount != 0.0 {
-            clean = self.dehaze(b as usize, clean, c.dehaze.amount.clamp(-1.0, 1.0));
+            clean = self.dehaze(b as usize, clean, &c.dehaze);
         }
         if c.relight.enabled {
             clean = self.relight(c, clean);

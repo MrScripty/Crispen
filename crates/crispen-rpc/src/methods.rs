@@ -526,6 +526,8 @@ methods! {
     edit pick_black_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::Black)?; node_result(s, p.clip, p.scope, p.node) };
     /// Make the picked position neutral diffuse white with the node's gain. Pick the brightest thing that should be plain white, not a lamp.
     edit pick_white_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::White)?; node_result(s, p.clip, p.scope, p.node) };
+    /// Clear the haze in a node, whose color is that at the picked position: the haziest, farthest place without a lamp or a lit thing in it, often just above the horizon. Sets `dehaze.color`, and `dehaze.amount` if that is 0. `dehaze` finds the color itself while it is black, so use this where that goes wrong.
+    edit pick_haze(SampleColor) = |s, p| { s.pick_haze(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
     /// Adjust a node so its picture resembles the graded frame of a reference clip.
     edit match_clip(MatchClip) = |s, p| {
         s.match_shot(target(p.clip, p.scope), p.node, p.frame, p.reference, p.reference_frame)?;

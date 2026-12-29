@@ -1576,6 +1576,42 @@ fn dehazing_brings_back_what_haze_hides() {
 }
 
 #[test]
+fn dehazing_does_not_take_a_lamp_for_haze() {
+    // Dim haze that thickens to the right, and a lamp far brighter than it.
+    let t = Transfer::Srgb;
+    let haze = [0.18, 0.2, 0.24];
+    let lamp = |x: u32, y: u32| (40..64).contains(&x) && (20..44).contains(&y);
+    let picture = |hazy: bool| {
+        Image::from_fn(240, 160, |x, y| {
+            let near = ((x / 6 + y / 6 * 5) % 7) as f32 / 7.0;
+            let lin = match lamp(x, y) {
+                true => [0.9; 3],
+                false => [0.01 + 0.3 * near, 0.01 + 0.1 * near, 0.02],
+            };
+            let k = if hazy { 1.0 - x as f32 / 240.0 } else { 1.0 };
+            let [r, g, b] = std::array::from_fn(|c| t.encode(lin[c] * k + haze[c] * (1.0 - k)));
+            [r, g, b, 1.0]
+        })
+    };
+    let (clean, hazy) = (picture(false), picture(true));
+    // Up to where the haze still lets a fifth through.
+    let error = |i: &Image| {
+        let at = (0..160).flat_map(|y| (0..192).map(move |x| (x, y)));
+        at.map(|(x, y)| (i.at(x, y)[1] - clean.at(x, y)[1]).abs())
+            .sum::<f32>()
+            / (160.0 * 192.0)
+    };
+    let found = srgb(&edited(|c| c.dehaze.amount = 0.9), &hazy);
+    let told = srgb(
+        &edited(|c| (c.dehaze.amount, c.dehaze.color) = (0.9, haze)),
+        &hazy,
+    );
+    let errors = [&hazy, &found, &told].map(error);
+    assert!(errors[1] < 0.6 * errors[0], "{errors:?}");
+    assert!(errors[2] < 0.5 * errors[0], "{errors:?}");
+}
+
+#[test]
 fn a_blur_keeps_the_light_beside_the_border() {
     // Lines along two borders and a dot in a corner.
     let picture = Image::from_fn(96, 64, |x, y| {
@@ -1619,6 +1655,42 @@ fn a_lens_blur_makes_even_discs_and_keeps_the_light() {
     // The corner of a triangle points right; the opposite side is nearer.
     let three = out(3);
     assert!(lin(&three, 107, 100) > middle && lin(&three, 94, 100).abs() < 1e-3);
+}
+
+#[test]
+fn a_lens_blur_has_the_shape_of_the_lens() {
+    let t = Transfer::Srgb;
+    let src = Image::from_fn(200, 200, |x, y| {
+        let c = if x == 100 && y == 100 { 1.0 } else { 0.1 };
+        [c, c, c, 1.0]
+    });
+    let out = |set: &dyn Fn(&mut LensBlur)| {
+        let g = edited(|c| {
+            c.lens_blur.radius = 0.05;
+            set(&mut c.lens_blur);
+        });
+        let out = srgb(&g, &src);
+        let light = |i: &Image| i.pixels.iter().map(|p| t.decode(p[1])).sum::<f32>();
+        assert!((light(&out) / light(&src) - 1.0).abs() < 0.002);
+        move |x: i32, y: i32| {
+            t.decode(out.at((100 + x) as u32, (100 + y) as u32)[1]) - t.decode(0.1)
+        }
+    };
+    let round = out(&|_| {})(0, 0);
+    // A lens with an oval of 2 to 1.
+    let oval = out(&|l| l.oval = 2.0);
+    assert!(oval(0, 12) > 0.9 * round && oval(9, 0).abs() < 1e-3);
+    // The corner of a triangle points right, or down once it is turned.
+    let turned = out(&|l| (l.blades, l.rotation) = (3, 90.0));
+    assert!(turned(0, 8) > round && turned(8, 0).abs() < 1e-3);
+    let curved = out(&|l| (l.blades, l.curvature) = (3, 1.0));
+    assert!((curved(-8, 0) / round - 1.0).abs() < 0.02);
+    let ring = out(&|l| l.mirror = 0.5);
+    assert!(ring(0, 0).abs() < 1e-3 && ring(7, 0) > 1.2 * round);
+    let bubble = out(&|l| l.rim = 0.8);
+    let soft = out(&|l| l.rim = -0.8);
+    assert!(bubble(9, 0) > 3.0 * bubble(0, 0));
+    assert!(soft(0, 0) > 3.0 * soft(9, 0));
 }
 
 #[test]
