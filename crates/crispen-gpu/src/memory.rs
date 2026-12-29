@@ -48,11 +48,11 @@ const MEMORY: u32 = VALUES + KEYS * GROUPS;
 const PLACED: u32 = MEMORY + KEYS * KEPT / 4;
 /// How many pictures and tokens of pointers there are.
 const COUNT: u32 = PLACED + KEYS * KEPT / 4;
-/// How well places fit those of one grid.
-const FITS: u32 = COUNT + 1;
+/// How well places fit those of one grid. Matrix units need it at an even place.
+const FITS: u32 = COUNT + 4;
 /// What was found in each part of the grids, of which the last holds pointers.
 const FOUND_IN: u32 = FITS + PLACES * PLACES / 4;
-const BACK_TOTAL: u32 = FOUND_IN + PLACES / 8 * GRIDS * PARTS * PART;
+const BACK_TOTAL: u32 = FOUND_IN + PLACES * GRIDS * PARTS * PART;
 
 /// Places for values when a picture is remembered.
 const COARSE_AT: u32 = 0;
@@ -388,6 +388,8 @@ fn look_back(l: &mut Layers) -> Option<()> {
             let grids = if n == 0 { 1 } else { GRIDS };
             let s = Step {
                 size: WHOLE,
+                groups_in: GROUPS,
+                groups_out: GROUPS,
                 src: QUERIES,
                 plus: KEYS_AT,
                 scores: FOUND_IN,

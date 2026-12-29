@@ -4,38 +4,7 @@
 // Put before this file are `F`, which is f16 where the graphics card has it or f32,
 // `HEAD`, the groups of channels in a head, and `SCALE`, 1 / sqrt(channels in a head).
 
-struct Step {
-    // Grid of the result, and of what goes in.
-    size: vec2<u32>,
-    before: vec2<u32>,
-    groups_in: u32,
-    groups_out: u32,
-    // First block of weights, and first vector of what is added to the result.
-    weights: u32,
-    offsets: u32,
-    src: u32,
-    dst: u32,
-    // Where to find what else is added, or NOTHING.
-    plus: u32,
-    // Linear: 1 bends the result, 2 cuts off what is negative. Sum: bend it. Attention: queries are the largest of 2×2. Conv:
-    // cut off what is negative, 1 before and 2 after.
-    special: u32,
-    heads: u32,
-    // Attention: width and height of the rectangles of keys. Layers with places:
-    // the step between them, and their side.
-    queries: u32,
-    keys: u32,
-    // Attention: how many keys of a rectangle mean something, where scores are kept,
-    // the first head to work on or where shares are kept, and how many together.
-    count: u32,
-    scores: u32,
-    head: u32,
-    together: u32,
-}
 
-const NOTHING: u32 = 0xffffffffu;
-
-@group(0) @binding(0) var<uniform> S: Step;
 @group(0) @binding(1) var<storage, read> W: array<mat4x4<F>>;
 @group(0) @binding(2) var<storage, read_write> V: array<vec4<F>>;
 
@@ -85,15 +54,6 @@ fn norm(@builtin(global_invocation_id) id: vec3<u32>) {
         let v = (vec4<f32>(V[src + i]) - mean) * rate;
         V[dst + i] = vec4<F>(v * vec4<f32>(constant(S.weights * 4u + i)) + vec4<f32>(constant(S.offsets + i)));
     }
-}
-
-// x times the normal distribution up to x (Abramowitz and Stegun 7.1.26).
-fn bend(x: vec4<f32>) -> vec4<f32> {
-    let z = abs(x) * 0.70710678;
-    let t = 1.0 / (1.0 + 0.3275911 * z);
-    let tail = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    let erf = sign(x) * (1.0 - tail * exp(-z * z));
-    return x * 0.5 * (1.0 + erf);
 }
 
 fn finish(i: u32, group: u32, v: vec4<F>) {
@@ -454,11 +414,9 @@ fn compare(@builtin(global_invocation_id) id: vec3<u32>) {
 // The place `offsets` holds how many whole grids of keys there are, and how many single
 // ones after them; NOTHING means one grid. Counts are whole fours. First comes how well
 // queries fit the keys of grid `count`, in squares of eight by eight.
-const WIDE: u32 = 64u;
-// Each grid is divided into parts, whose findings are kept by themselves: for eight
-// queries the logarithms of their weights, and then the means of what they found.
+// Each grid is divided into parts, whose findings are kept by themselves: the means of
+// what queries found, and the logarithms of their weights.
 const PARTS: u32 = 4u;
-const PART: u32 = 8u + 8u * WIDE;
 
 fn grids(at: u32) -> vec2<u32> { return vec2<u32>(vec2<f32>(V[at].xy)); }
 
@@ -470,7 +428,7 @@ fn keys_here() -> u32 {
 }
 
 fn four(at: u32) -> mat4x4<F> {
-    return mat4x4<F>(V[at], V[at + WIDE], V[at + 2u * WIDE], V[at + 3u * WIDE]);
+    return mat4x4<F>(V[at], V[at + HEAD], V[at + 2u * HEAD], V[at + 3u * HEAD]);
 }
 
 fn more(sum: mat4x4<f32>, m: mat4x4<F>) -> mat4x4<f32> {
@@ -481,17 +439,17 @@ fn more(sum: mat4x4<f32>, m: mat4x4<F>) -> mat4x4<f32> {
 fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
     let queries = S.size.x * S.size.y;
     if id.x * 8u >= queries || id.y * 8u >= keys_here() { return; }
-    let q = S.src + id.x * 8u * WIDE;
-    let k = S.plus + (S.count * queries + id.y * 8u) * WIDE;
+    let q = S.src + id.x * 8u * HEAD;
+    let k = S.plus + (S.count * queries + id.y * 8u) * HEAD;
     var a = mat4x4<f32>();
     var b = mat4x4<f32>();
     var c = mat4x4<f32>();
     var d = mat4x4<f32>();
-    for (var g = 0u; g < WIDE; g++) {
+    for (var g = 0u; g < HEAD; g++) {
         let q1 = four(q + g);
-        let q2 = four(q + 4u * WIDE + g);
+        let q2 = four(q + 4u * HEAD + g);
         let k1 = transpose(four(k + g));
-        let k2 = transpose(four(k + 4u * WIDE + g));
+        let k2 = transpose(four(k + 4u * HEAD + g));
         a = more(a, k1 * q1);
         b = more(b, k2 * q1);
         c = more(c, k1 * q2);
@@ -505,10 +463,10 @@ fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let dst = S.head + (id.x * (queries / 8u) + id.y) * 16u;
     for (var n = 0u; n < 4u; n++) {
-        V[dst + n] = vec4<F>(a[n] / 16.0);
-        V[dst + 4u + n] = vec4<F>(b[n] / 16.0);
-        V[dst + 8u + n] = vec4<F>(c[n] / 16.0);
-        V[dst + 12u + n] = vec4<F>(d[n] / 16.0);
+        V[dst + n] = vec4<F>(a[n] * SCALE);
+        V[dst + 4u + n] = vec4<F>(b[n] * SCALE);
+        V[dst + 8u + n] = vec4<F>(c[n] * SCALE);
+        V[dst + 12u + n] = vec4<F>(d[n] * SCALE);
     }
 }
 
@@ -551,21 +509,28 @@ fn scores_at(at: u32) -> mat4x4<f32> {
     return mat4x4<f32>(vec4<f32>(V[at]), vec4<f32>(V[at + 1u]), vec4<f32>(V[at + 2u]), vec4<f32>(V[at + 3u]));
 }
 
-fn part_at(eight: u32, part: u32) -> u32 { return S.scores + (eight * S.together + part) * PART; }
+// What a query found in a part, and the logarithm of its weight there.
+fn mean_at(query: u32, part: u32) -> u32 {
+    return S.scores + (part * S.size.x * S.size.y + query) * HEAD;
+}
+fn weight_at(query: u32, part: u32) -> u32 {
+    let queries = S.size.x * S.size.y;
+    return S.scores + S.together * queries * HEAD + part * queries + query;
+}
 
-fn keep_gained(at: u32, first: u32, group: u32, g: Gained) {
+// Half precision holds it in two parts.
+fn keep_weight(query: u32, part: u32, weight: f32) {
+    V[weight_at(query, part)] = vec4<F>(vec4<f32>(floor(weight), fract(weight), 0.0, 0.0));
+}
+
+fn keep_gained(first: u32, part: u32, group: u32, g: Gained) {
     for (var n = 0u; n < 4u; n++) {
         let found = max(g.weight[n], 1e-30);
-        V[at + 8u + (first + n) * WIDE + group] = vec4<F>(g.one[n] / found);
-        V[at + 8u + (first + n) * WIDE + group + 1u] = vec4<F>(g.two[n] / found);
+        let at = mean_at(first + n, part) + group;
+        V[at] = vec4<F>(g.one[n] / found);
+        V[at + 1u] = vec4<F>(g.two[n] / found);
         if group == 0u {
-            // Half precision holds it in two parts.
-            var weight = vec2<f32>(-60000.0, 0.0);
-            if g.weight[n] > 0.0 {
-                let l = g.high[n] + log(g.weight[n]);
-                weight = vec2<f32>(floor(l), fract(l));
-            }
-            V[at + first + n] = vec4<F>(vec4<f32>(weight, 0.0, 0.0));
+            keep_weight(first + n, part, select(-60000.0, g.high[n] + log(found), g.weight[n] > 0.0));
         }
     }
 }
@@ -575,7 +540,7 @@ fn keep_gained(at: u32, first: u32, group: u32, g: Gained) {
 @compute @workgroup_size(8, 8)
 fn collect(@builtin(global_invocation_id) id: vec3<u32>) {
     let queries = S.size.x * S.size.y;
-    if id.x * 8u >= queries || id.y >= WIDE / 2u || id.z >= PARTS { return; }
+    if id.x * 8u >= queries || id.y >= HEAD / 2u || id.z >= PARTS { return; }
     let eights = (keys_here() + 7u) / 8u;
     let each = (eights + PARTS - 1u) / PARTS;
     let group = id.y * 2u;
@@ -584,39 +549,77 @@ fn collect(@builtin(global_invocation_id) id: vec3<u32>) {
     var b = nothing;
     for (var k = min(id.z * each, eights); k < min((id.z + 1u) * each, eights); k++) {
         let s = S.head + (id.x * (queries / 8u) + k) * 16u;
-        let v = S.plus + (S.count * queries + k * 8u) * WIDE + group;
+        let v = S.plus + (S.count * queries + k * 8u) * HEAD + group;
         let one = single(four(v));
         let two = single(four(v + 1u));
-        let three = single(four(v + 4u * WIDE));
-        let last = single(four(v + 4u * WIDE + 1u));
+        let three = single(four(v + 4u * HEAD));
+        let last = single(four(v + 4u * HEAD + 1u));
         a = gain(a, scores_at(s), one, two);
         a = gain(a, scores_at(s + 4u), three, last);
         b = gain(b, scores_at(s + 8u), one, two);
         b = gain(b, scores_at(s + 12u), three, last);
     }
-    let at = part_at(id.x, S.count * PARTS + id.z);
-    keep_gained(at, 0u, group, a);
-    keep_gained(at, 4u, group, b);
+    let part = S.count * PARTS + id.z;
+    keep_gained(id.x * 8u, part, group, a);
+    keep_gained(id.x * 8u + 4u, part, group, b);
+}
+
+// Turns how well a query fits the keys of one part into shares, for `mix_keys`. Fits lie
+// row by row.
+const KEYS_EACH: u32 = 1024u / 64u;
+var<workgroup> tops: array<f32, 64>;
+
+@compute @workgroup_size(64)
+fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) i: u32) {
+    let queries = S.size.x * S.size.y;
+    let first = S.head + (id.x * queries + id.y * 1024u) / 4u + i * (KEYS_EACH / 4u);
+    // Keys that are there, of those that are looked at here.
+    let here = i32(keys_here()) - i32(id.y * 1024u + i * KEYS_EACH);
+    var top = -1e30;
+    for (var k = 0u; k < KEYS_EACH / 4u; k++) {
+        let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
+        let v = select(vec4<f32>(V[first + k]), vec4<f32>(-1e30), none);
+        top = max(top, max(max(v.x, v.y), max(v.z, v.w)));
+    }
+    tops[i] = top;
+    workgroupBarrier();
+    var high = -1e30;
+    for (var n = 0u; n < 64u; n++) { high = max(high, tops[n]); }
+    var shares: array<vec4<f32>, KEYS_EACH / 4u>;
+    var sum = 0.0;
+    for (var k = 0u; k < KEYS_EACH / 4u; k++) {
+        let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
+        let v = exp(max(vec4<f32>(V[first + k]) - high, vec4<f32>(-80.0)));
+        shares[k] = select(v, vec4<f32>(0.0), none);
+        sum += dot(shares[k], vec4<f32>(1.0));
+    }
+    workgroupBarrier();
+    tops[i] = sum;
+    workgroupBarrier();
+    var total = 0.0;
+    for (var n = 0u; n < 64u; n++) { total += tops[n]; }
+    let rate = 1.0 / max(total, 1e-30);
+    for (var k = 0u; k < KEYS_EACH / 4u; k++) { V[first + k] = vec4<F>(shares[k] * rate); }
+    if i == 0u {
+        keep_weight(id.x, S.count * PARTS + id.y, select(-60000.0, high + log(total), total > 0.0));
+    }
 }
 
 // Joins what was found in all `together` parts.
 @compute @workgroup_size(8, 8)
 fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= S.size.x * S.size.y || id.y >= WIDE { return; }
-    let n = id.x % 8u;
-    let first = part_at(id.x / 8u, 0u) + n;
+    if id.x >= S.size.x * S.size.y || id.y >= HEAD { return; }
     var whole = -60000.0;
-    for (var p = 0u; p < S.together; p++) { whole = max(whole, f32(V[first + p * PART].x)); }
+    for (var p = 0u; p < S.together; p++) { whole = max(whole, f32(V[weight_at(id.x, p)].x)); }
     var sum = vec4<f32>(0.0);
     var weights = 0.0;
     for (var p = 0u; p < S.together; p++) {
-        let at = first + p * PART;
-        let w = vec2<f32>(V[at].xy);
+        let w = vec2<f32>(V[weight_at(id.x, p)].xy);
         let weight = exp(max(w.x - whole, -80.0) + w.y);
         weights += weight;
-        sum += weight * vec4<f32>(V[at - n + 8u + n * WIDE + id.y]);
+        sum += weight * vec4<f32>(V[mean_at(id.x, p) + id.y]);
     }
-    V[S.dst + id.x * WIDE + id.y] = vec4<F>(sum / weights);
+    V[S.dst + id.x * S.groups_out + id.y] = vec4<F>(sum / weights);
 }
 
 // Turn pairs of channels by angles that depend on the place, which `weights` lists as

@@ -9,7 +9,7 @@ use crate::context::{Context, GpuError};
 
 /// What the shaders calculate with. Half precision takes half the memory, and
 /// most of the time goes into reading it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Numbers {
     Half,
     Single,

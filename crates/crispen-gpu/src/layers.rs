@@ -61,9 +61,17 @@ pub(crate) enum Kind {
     Blend,
     Turn,
     AroundEach,
+    ShareKeys,
+    // Those of `matrices.wgsl`.
+    WideLinear,
+    FitKeys,
+    MixKeys,
 }
 
-const ENTRIES: [&str; 19] = [
+/// The first of `matrices.wgsl`.
+const MATRICES: usize = Kind::WideLinear as usize;
+
+const ENTRIES: [&str; 23] = [
     "patches",
     "norm",
     "linear",
@@ -83,16 +91,22 @@ const ENTRIES: [&str; 19] = [
     "blend",
     "turn",
     "around_each",
+    "share_keys",
+    "wide_linear",
+    "fit_keys",
+    "mix_keys",
 ];
 
-/// Parts of a grid of keys that are looked at by themselves, and groups that every eight
-/// queries keep of one.
+/// Parts of a grid of keys that are looked at by themselves, and groups that every query
+/// keeps of one.
 pub(crate) const PARTS: u32 = 4;
-pub(crate) const PART: u32 = 8 + 8 * 64;
+pub(crate) const PART: u32 = 1 + 64;
 
 /// Workgroups along the three axes.
 fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
     let [w, h] = s.size.map(|n| n.div_ceil(8));
+    let tokens = s.size[0] * s.size[1];
+    let blocks = tokens.div_ceil(32);
     match kind {
         Kind::Patches
         | Kind::Pool
@@ -107,12 +121,20 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
             [eights, eights, 1]
         }
         Kind::Collect => [(s.size[0] * s.size[1]).div_ceil(64), 64 / 2 / 8, PARTS],
-        Kind::Blend => [(s.size[0] * s.size[1]).div_ceil(8), 64 / 8, 1],
+        Kind::Blend => [
+            (s.size[0] * s.size[1]).div_ceil(8),
+            (head / 4).div_ceil(8),
+            1,
+        ],
         Kind::Turn => [
             (s.size[0] * s.size[1]).div_ceil(8),
             s.groups_out.div_ceil(8),
             1,
         ],
+        Kind::ShareKeys => [tokens, PARTS, 1],
+        Kind::WideLinear => [blocks, s.groups_out.div_ceil(8), 1],
+        Kind::FitKeys => [blocks, blocks, 1],
+        Kind::MixKeys => [blocks, head / 32, PARTS],
         Kind::Norm | Kind::Compare => [w, h, 1],
         Kind::ManyKeys => [s.size[0] * s.size[1], s.heads, 1],
         Kind::FewKeys => [(s.size[0] * s.size[1]).div_ceil(8), s.heads.div_ceil(8), 1],
@@ -145,6 +167,8 @@ pub(crate) struct Machine {
     steps: Vec<(Kind, Step)>,
     /// Channels of each head.
     head: u32,
+    /// Whether others that need the GPU get their turn between the steps.
+    pub patient: bool,
     /// One picture at a time.
     busy: Mutex<()>,
 }
@@ -162,11 +186,17 @@ impl Machine {
     pub fn new(
         ctx: &Context,
         numbers: Numbers,
-        (weights, steps): (Vec<f32>, Vec<(Kind, Step)>),
+        (mut weights, mut steps): (Vec<f32>, Vec<(Kind, Step)>),
         head: u32,
-        values: u32,
+        mut values: u32,
     ) -> Self {
         let device = &ctx.device;
+        let units = ctx.matrix_units().filter(|_| numbers == Numbers::Half);
+        if units.is_some() {
+            steps = for_matrix_units(steps, &mut weights, head / 4);
+            // Sixteen tokens are read at once, also behind the last ones.
+            values += 16 * steps.iter().map(|s| s.1.groups_in).max().unwrap_or(0);
+        }
         let stride = (size_of::<Step>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment);
         let mut uniforms = vec![0u8; stride as usize * steps.len()];
@@ -191,15 +221,26 @@ impl Machine {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let source = format!(
-            "const HEAD: u32 = {}u;\nconst SCALE: f32 = {:?};\n{}",
+        let common = include_str!("../shaders/step.wgsl");
+        let common = format!(
+            "const HEAD: u32 = {}u;\nconst SCALE: f32 = {:?};\n{common}",
             head / 4,
-            1.0 / (head as f32).sqrt(),
-            include_str!("../shaders/layers.wgsl")
+            1.0 / (head as f32).sqrt()
         );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("network"),
-            source: wgpu::ShaderSource::Wgsl(numbers.shader(&source).into()),
+        let source = [&common, include_str!("../shaders/layers.wgsl")].concat();
+        let module = |source: String| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("network"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let layers = module(numbers.shader(&source));
+        let matrices = units.map(|together| {
+            module(format!(
+                "enable f16;\nenable wgpu_cooperative_matrix;\n\
+                 const ALL_TOGETHER: u32 = {together}u;\n{common}{}",
+                include_str!("../shaders/matrices.wgsl")
+            ))
         });
         let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
@@ -225,15 +266,22 @@ impl Machine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |name| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+        let pipeline = |(i, name)| {
+            let module = match &matrices {
+                _ if i < MATRICES => &layers,
+                Some(m) => m,
+                None => return None,
+            };
+            Some(
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&pipeline_layout),
+                    module,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                }),
+            )
         };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("network"),
@@ -260,12 +308,17 @@ impl Machine {
         Self {
             ctx: ctx.clone(),
             numbers,
-            pipelines: ENTRIES.map(pipeline).into(),
+            pipelines: ENTRIES
+                .into_iter()
+                .enumerate()
+                .map_while(pipeline)
+                .collect(),
             group,
             values,
             stride,
             steps,
             head,
+            patient: false,
             busy: Mutex::new(()),
         }
     }
@@ -286,6 +339,7 @@ impl Machine {
         for (start, bytes) in packed {
             queue.write_buffer(&self.values, start, &bytes);
         }
+        let mut before = None;
         for (n, steps) in self.steps.chunks(STEPS_AT_ONCE).enumerate() {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -297,7 +351,19 @@ impl Machine {
                 pass.dispatch_workgroups(x, y, z);
             }
             drop(pass);
-            queue.submit([encoder.finish()]);
+            let handed_in = queue.submit([encoder.finish()]);
+            if !self.patient {
+                continue;
+            }
+            // Only little of it waits in line.
+            if let Some(submission_index) = before.replace(handed_in) {
+                let wait = wgpu::PollType::Wait {
+                    submission_index,
+                    timeout: None,
+                };
+                let waited = device.poll(wait);
+                waited.map_err(|e| GpuError::Readback(e.to_string()))?;
+            }
         }
         let (first, count) = (result.start as usize, result.len());
         let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
@@ -305,6 +371,72 @@ impl Machine {
         drop(alone);
         copied.read(&self.ctx)
     }
+}
+
+/// The same steps in the way of `matrices.wgsl` where that is possible, which lies some
+/// weights out in another order.
+fn for_matrix_units(steps: Vec<(Kind, Step)>, weights: &mut [f32], head: u32) -> Vec<(Kind, Step)> {
+    let mut out = Vec::with_capacity(steps.len() * 2);
+    for (kind, s) in steps {
+        match kind {
+            Kind::Linear if linear_fits(&s) => {
+                let (from, to) = (s.groups_in as usize * 4, s.groups_out as usize * 4);
+                let own = &mut weights[s.weights as usize * 16..][..from * to];
+                let blocks = own.to_vec();
+                own.par_chunks_mut(to).enumerate().for_each(|(i, row)| {
+                    for (o, w) in row.iter_mut().enumerate() {
+                        let block = o / 4 * (from / 4) + i / 4;
+                        *w = blocks[block * 16 + i % 4 * 4 + o % 4];
+                    }
+                });
+                out.push((Kind::WideLinear, s));
+            }
+            // Every token of a large grid looks at all others.
+            Kind::Score if looks_everywhere(&s) => {
+                let token = s.heads * head;
+                let query = s.src + s.head * head;
+                let s = Step {
+                    src: query,
+                    plus: query + token,
+                    groups_in: 3 * token,
+                    groups_out: token,
+                    dst: s.dst + s.head * head,
+                    offsets: NOTHING,
+                    count: 0,
+                    head: s.scores,
+                    scores: s.scores + MANY * MANY / 4,
+                    together: PARTS,
+                    ..s
+                };
+                let plus = query + 2 * token;
+                out.extend([
+                    (Kind::FitKeys, s),
+                    (Kind::ShareKeys, s),
+                    (Kind::MixKeys, Step { plus, ..s }),
+                    (Kind::Blend, s),
+                ]);
+            }
+            Kind::Gather if looks_everywhere(&s) => {}
+            Kind::Weigh => out.push((Kind::FitKeys, s)),
+            Kind::Collect => out.extend([(Kind::ShareKeys, s), (Kind::MixKeys, s)]),
+            _ => out.push((kind, s)),
+        }
+    }
+    out
+}
+
+/// Whether channels come in whole sixteens, and start where matrix units can read them.
+fn linear_fits(s: &Step) -> bool {
+    let whole = [s.groups_in, s.groups_out];
+    whole.iter().all(|n| n.is_multiple_of(4)) && s.src.is_multiple_of(2)
+}
+
+/// Tokens that attention by matrix units is for, in [`PARTS`].
+const MANY: u32 = 64 * 64;
+
+fn looks_everywhere(s: &Step) -> bool {
+    let tokens = s.size[0] * s.size[1];
+    tokens == MANY && s.count == MANY && s.from == s.size && s.together == 1
 }
 
 pub(crate) fn numbers(bytes: &[u8]) -> Vec<f32> {
@@ -658,5 +790,62 @@ impl<'a> Layers<'a> {
             }
         });
         at as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half precision takes the way of matrix units if there are some, and single
+    /// precision the other.
+    #[test]
+    fn matrix_units_do_the_same() {
+        let Ok(ctx) = Context::headless() else {
+            return;
+        };
+        let wave = |i: usize, rate: f32| (i as f32 * rate).sin() * (i as f32 * 0.0137).cos();
+        // One whole grid of keys and four single ones.
+        let (queries, keys) = (4096, 4096 + 16);
+        let (q, k, v) = (0, queries * 64, (queries + keys) * 64);
+        let count = v + keys * 64;
+        let fits = count + 4;
+        let found_in = fits + queries * queries / 4;
+        let parts = 2 * PARTS;
+        let dst = found_in + queries * parts * PART;
+        let total = dst + queries * 64;
+        let mut input: Vec<[f32; 4]> = (0..count as usize)
+            .map(|i| std::array::from_fn(|c| wave(i * 4 + c, 0.731) * 1.5))
+            .collect();
+        input.push([1.0, 4.0, 0.0, 0.0]);
+        let s = Step {
+            size: [64; 2],
+            src: q,
+            plus: k,
+            scores: found_in,
+            offsets: count,
+            head: fits,
+            groups_in: 64,
+            groups_out: 64,
+            together: parts,
+            dst,
+            ..Step::default()
+        };
+        let mut steps = Vec::new();
+        for count in 0..2 {
+            steps.push((Kind::Weigh, Step { count, ..s }));
+            let plus = v;
+            steps.push((Kind::Collect, Step { count, plus, ..s }));
+        }
+        steps.push((Kind::Blend, s));
+        let run = |numbers, range| {
+            let m = Machine::new(&ctx, numbers, (vec![0.0; 16], steps.clone()), 256, total);
+            m.run(&[(0, &input)], range).unwrap()
+        };
+        let of = |numbers| run(numbers, dst..total);
+        let (a, b) = (of(Numbers::of(&ctx.device)), of(Numbers::Single));
+        let far = a.iter().zip(&b).map(|(a, b)| (a[0] - b[0]).abs());
+        let far = far.fold(0.0, f32::max);
+        assert!(far < 0.01, "{far}");
     }
 }
