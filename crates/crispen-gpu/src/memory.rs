@@ -48,8 +48,10 @@ const MEMORY: u32 = VALUES + KEYS * GROUPS;
 const PLACED: u32 = MEMORY + KEYS * KEPT / 4;
 /// How many pictures and tokens of pointers there are.
 const COUNT: u32 = PLACED + KEYS * KEPT / 4;
+/// What is added for the age of each picture.
+const AGES: u32 = COUNT + 4;
 /// How well places fit those of one grid. Matrix units need it at an even place.
-const FITS: u32 = COUNT + 4;
+const FITS: u32 = AGES + GRIDS * KEPT / 4;
 /// What was found in each part of the grids, of which the last holds pointers.
 const FOUND_IN: u32 = FITS + PLACES * PLACES / 4;
 const BACK_TOTAL: u32 = FOUND_IN + PLACES * GRIDS * PARTS * PART;
@@ -60,12 +62,15 @@ const FUSED: u32 = COARSE_AT + PLACES * GROUPS;
 const NEXT: u32 = FUSED + PLACES * GROUPS;
 const WIDE: u32 = NEXT + PLACES * GROUPS;
 const NOTE: u32 = WIDE + PLACES * GROUPS * 4;
-const DRAWN: u32 = NOTE + PLACES * KEPT / 4;
+/// What is added to it where the object is out of sight.
+const HIDDEN: u32 = NOTE + PLACES * KEPT / 4;
+/// The outline, whether the user gave it, and the same at the size of the picture.
+const OUTLINE: u32 = HIDDEN + KEPT / 4;
+const GIVEN: u32 = OUTLINE + (OUTLINE_SIDE * OUTLINE_SIDE) as u32 / 4;
+const DRAWN: u32 = GIVEN + 4;
 const SMALLER: u32 = DRAWN + (PICTURE_SIDE * PICTURE_SIDE) as u32;
 const NOTE_TOTAL: u32 = SMALLER + 512 * 512 + 256 * 256 * 4 + 128 * 128 * 16;
 
-/// How an outline is written down: from `-SURE` where the object is not to `SURE`.
-const SURE: f32 = 10.0;
 
 /// Three layers that the processor is quick enough for.
 struct Answer([(Vec<f32>, Vec<f32>); 3]);
@@ -101,8 +106,8 @@ impl Answer {
 /// What is kept of an object in a picture.
 #[derive(Debug, Clone)]
 pub struct Remembered {
-    /// Place by place.
-    places: Vec<f32>,
+    /// Place by place, on the GPU.
+    places: wgpu::Buffer,
     pointer: Vec<f32>,
 }
 
@@ -121,9 +126,8 @@ pub struct ObjectMemory {
     ages: Vec<f32>,
     /// Takes the age of a pointer to the channels that are kept.
     pointer_ages: (Vec<f32>, Vec<f32>),
-    /// What is added for places, in a new picture and in remembered ones.
+    /// What is added for places in a new picture.
     new_places: Vec<f32>,
-    old_places: Vec<f32>,
 }
 
 impl ObjectMemory {
@@ -166,7 +170,6 @@ impl ObjectMemory {
             ages,
             pointer_ages,
             new_places: places(count),
-            old_places: places(kept),
         })
     }
 
@@ -182,9 +185,10 @@ impl ObjectMemory {
         if view.len() != VIEW_GROUPS as usize * 4 {
             return Err(GpuError::BadPixels);
         }
-        let coarse = &view[view.len() - COARSE..];
-        let added = self.no_memory.iter().cycle();
-        Ok(coarse.iter().zip(added).map(|(v, a)| v - a).collect())
+        let mut coarse = view[view.len() - COARSE..].to_vec();
+        let places = coarse.par_chunks_exact_mut(CHANNELS as usize);
+        places.for_each(|p| p.iter_mut().zip(&self.no_memory).for_each(|(v, a)| *v -= a));
+        Ok(coarse)
     }
 
     /// Remember a picture and the object in it. `outline` has [`OUTLINE_SIDE`]² numbers
@@ -203,19 +207,19 @@ impl ObjectMemory {
             return Err(GpuError::BadPixels);
         }
         let coarse = self.bare(view)?;
-        let drawn = match note {
-            Some(_) => enlarged(outline, given),
-            None => vec![[-SURE, 0.0, 0.0, 0.0]; PICTURE_SIDE * PICTURE_SIDE],
+        // Nothing at all is far outside of the object everywhere.
+        let (nothing, seen) = (vec![-1e3; outline.len()], vec![0.0; KEPT as usize]);
+        let (outline, hidden) = match note {
+            Some(_) => (outline, &seen),
+            None => (&nothing[..], &self.hidden),
         };
-        let inputs = [(COARSE_AT, coarse.as_chunks().0), (DRAWN, &drawn)];
-        let mut places = self
-            .note
-            .run(&inputs, NOTE..NOTE + PLACES * KEPT / 4)?
-            .into_flattened();
-        if note.is_none() {
-            let hidden = self.hidden.iter().cycle();
-            places.iter_mut().zip(hidden).for_each(|(p, h)| *p += h);
-        }
+        let inputs = [
+            (COARSE_AT, coarse.as_chunks().0),
+            (OUTLINE, outline.as_chunks().0),
+            (GIVEN, &[[given as u8 as f32; 4]]),
+            (HIDDEN, hidden.as_chunks().0),
+        ];
+        let places = (self.note).run_to_keep(&inputs, NOTE..NOTE + PLACES * KEPT / 4)?;
         let pointer = note.map_or_else(|| self.no_pointer.clone(), |n| self.pointer.of(n));
         Ok(Remembered { places, pointer })
     }
@@ -234,41 +238,38 @@ impl ObjectMemory {
             return Err(GpuError::BadPixels);
         }
         let mut now = self.bare(view)?;
-        let there = now.iter_mut().zip(&self.new_places);
+        let there = now.par_iter_mut().zip(&self.new_places);
         there.for_each(|(v, p)| *v += 0.1 * p);
 
         let kept = KEPT as usize;
-        let size = (KEYS * KEPT) as usize;
-        let (mut memory, mut placed) = (Vec::with_capacity(size), Vec::with_capacity(size));
-        let with_ages = std::iter::once((given.0, MOST_PICTURES - 1)).chain(
-            pictures
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (*r, pictures.len() - 1 - i)),
-        );
-        for (r, age) in with_ages {
-            let age = self.ages[age * kept..][..kept].iter().cycle();
-            let added = self.old_places.iter().zip(age);
-            memory.extend(&r.places);
-            placed.extend(r.places.iter().zip(added).map(|(v, (p, a))| v + p + a));
+        let grids = pictures.len() + 1;
+        let mut ages = self.ages[(MOST_PICTURES - 1) * kept..].to_vec();
+        for age in (0..pictures.len()).rev() {
+            ages.extend(&self.ages[age * kept..][..kept]);
         }
+        let remembered = std::iter::once(given.0).chain(pictures.iter().copied());
+        let remembered: Vec<_> = (0..)
+            .map(|i| MEMORY + i * PLACES * KEPT / 4)
+            .zip(remembered.map(|r| &r.places))
+            .collect();
+        let (mut memory, mut placed) = (Vec::new(), Vec::new());
         for (r, age) in std::iter::once(&given).chain(pointers) {
             let age = self.pointer_age(*age);
             memory.extend(&r.pointer);
             let tokens = r.pointer.iter().zip(age.iter().cycle());
             placed.extend(tokens.map(|(v, a)| v + a));
         }
-        memory.resize(size, 0.0);
-        placed.resize(size, 0.0);
+        let behind = grids as u32 * PLACES * KEPT / 4;
         let tokens = (pointers.len() + 1) * TOKENS_EACH;
-        let count = [[(pictures.len() + 1) as f32, tokens as f32, 0.0, 0.0]];
+        let count = [[grids as f32, tokens as f32, 0.0, 0.0]];
         let inputs = [
             (NOW, now.as_chunks().0),
-            (MEMORY, memory.as_chunks().0),
-            (PLACED, placed.as_chunks().0),
+            (MEMORY + behind, memory.as_chunks().0),
+            (PLACED + behind, placed.as_chunks().0),
+            (AGES, ages.as_chunks().0),
             (COUNT, &count),
         ];
-        let coarse = self.back.run(&inputs, NOW..NOW + PLACES * GROUPS)?;
+        let coarse = (self.back).run_with(&inputs, &remembered, NOW..NOW + PLACES * GROUPS)?;
         let mut out = view[..view.len() - COARSE].to_vec();
         out.extend(coarse.as_flattened());
         Ok(out)
@@ -315,33 +316,6 @@ fn places(channels: usize) -> Vec<f32> {
     (0..side * side).flat_map(place).collect()
 }
 
-/// An outline at the size of the picture, as it is written down.
-fn enlarged(outline: &[f32], given: bool) -> Vec<[f32; 4]> {
-    let step = PICTURE_SIDE / OUTLINE_SIDE;
-    let near = |i: usize| {
-        let at = ((i as f32 + 0.5) / step as f32 - 0.5).clamp(0.0, (OUTLINE_SIDE - 1) as f32);
-        let a = at as usize;
-        (a, (a + 1).min(OUTLINE_SIDE - 1), at.fract())
-    };
-    let columns: Vec<_> = (0..PICTURE_SIDE).map(near).collect();
-    let mut out = vec![[0.0; 4]; PICTURE_SIDE * PICTURE_SIDE];
-    let rows = out.par_chunks_exact_mut(PICTURE_SIDE).enumerate();
-    rows.for_each(|(y, row)| {
-        let (a, b, t) = near(y);
-        let [upper, lower] = [a, b].map(|r| &outline[r * OUTLINE_SIDE..][..OUTLINE_SIDE]);
-        for (to, &(l, r, s)) in row.iter_mut().zip(&columns) {
-            let across = |v: &[f32]| v[l] + (v[r] - v[l]) * s;
-            let v = across(upper) + (across(lower) - across(upper)) * t;
-            let share = match given {
-                true => (v > 0.0) as u8 as f32,
-                false => 1.0 / (1.0 + (-v).exp()),
-            };
-            to[0] = (2.0 * share - 1.0) * SURE;
-        }
-    });
-    out
-}
-
 /// Turns that tell the places of the grid apart: columns in the first half of the
 /// channels, rows in the second. Pairs of channels turn together.
 fn turns() -> Vec<f32> {
@@ -357,6 +331,19 @@ fn turns() -> Vec<f32> {
 
 fn look_back(l: &mut Layers) -> Option<()> {
     let turns = l.vectors(&turns()) / 4;
+    // Pictures are remembered without their places and ages.
+    let s = Step {
+        size: ALL_KEYS,
+        groups_out: KEPT / 4,
+        weights: l.vectors(&places(KEPT as usize)),
+        offsets: COUNT,
+        src: MEMORY,
+        plus: AGES,
+        dst: PLACED,
+        keys: PLACES,
+        ..Step::default()
+    };
+    l.steps.push((Kind::Place, s));
     for i in 0..4 {
         let name = format!("memory_attention.layers.{i}");
         let part = |p: &str| format!("{name}.{p}");
@@ -429,6 +416,15 @@ fn take_note(l: &mut Layers) -> Option<()> {
         l.sum(size, channels, [at, NOTHING, NOTHING], at);
         l.last().special = 1;
     };
+    let s = Step {
+        size: [PICTURE_SIDE as u32; 2],
+        from: [OUTLINE_SIDE as u32; 2],
+        src: OUTLINE,
+        plus: GIVEN,
+        dst: DRAWN,
+        ..Step::default()
+    };
+    l.steps.push((Kind::WriteDown, s));
     // The outline shrinks to the grid.
     let (mut side, mut channels, mut src) = (PICTURE_SIDE as u32, 1, DRAWN);
     let mut dst = SMALLER;
@@ -466,7 +462,20 @@ fn take_note(l: &mut Layers) -> Option<()> {
         l.last().plus = FUSED;
     }
     let last = "memory_encoder.projection";
-    l.named_linear(last, WHOLE, [CHANNELS, KEPT], [FUSED, NOTE])
+    l.named_linear(last, WHOLE, [CHANNELS, KEPT], [FUSED, NOTE])?;
+    let s = Step {
+        size: WHOLE,
+        groups_out: KEPT / 4,
+        weights: NOTHING,
+        offsets: NOTHING,
+        src: NOTE,
+        plus: HIDDEN,
+        dst: NOTE,
+        keys: PLACES,
+        ..Step::default()
+    };
+    l.steps.push((Kind::Place, s));
+    Some(())
 }
 
 #[cfg(test)]
@@ -519,25 +528,31 @@ mod tests {
             let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
             let out = m.recall(&view(0.5), (&a, 3), &[&b, &c], &[(&c, 1), (&b, 2)]);
             let out = &out.unwrap()[VIEW_GROUPS as usize * 4 - COARSE..];
+            let read = |r: &Remembered| {
+                let groups = (PLACES * KEPT / 4) as usize;
+                let places = numbers.read(&ctx, &r.places, 0, groups).unwrap();
+                places.into_flattened()
+            };
+            let places = [read(&a), read(&b), read(&c)];
             let check = |name: &str, got: f32, want: f32| {
                 assert!((got - want).abs() < limit, "{name}: {got} {want}");
             };
             for (name, got, channels, want) in [
                 (
                     "given",
-                    &a.places[..],
+                    &places[0][..],
                     64,
                     [-0.05524, 0.69123, -0.10099, -0.34874],
                 ),
                 (
                     "hidden",
-                    &b.places,
+                    &places[1],
                     64,
                     [0.26419, 1.34368, -0.09887, -0.67276],
                 ),
                 (
                     "followed",
-                    &c.places,
+                    &places[2],
                     64,
                     [-0.08876, 0.56162, 0.05272, -0.27529],
                 ),

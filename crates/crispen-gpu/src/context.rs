@@ -120,7 +120,9 @@ impl Context {
         let together = self.adapter.get_info().subgroup_max_size;
         // An invocation has at least one of the 64 groups of four in 16×16.
         let known = matches!(together, 8 | 16 | 32 | 64);
-        (self.device.features().contains(needed) && fits && known).then_some(together)
+        // What a group of them shares, see `matrices.wgsl`.
+        let room = self.device.limits().max_compute_workgroup_storage_size >= 64 * 64 * 4 + 16;
+        (self.device.features().contains(needed) && fits && known && room).then_some(together)
     }
 
     pub fn name(&self) -> String {

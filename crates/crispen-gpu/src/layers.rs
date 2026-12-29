@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
@@ -62,6 +62,8 @@ pub(crate) enum Kind {
     Turn,
     AroundEach,
     ShareKeys,
+    Place,
+    WriteDown,
     // Those of `matrices.wgsl`.
     WideLinear,
     FitKeys,
@@ -71,7 +73,7 @@ pub(crate) enum Kind {
 /// The first of `matrices.wgsl`.
 const MATRICES: usize = Kind::WideLinear as usize;
 
-const ENTRIES: [&str; 23] = [
+const ENTRIES: [&str; 25] = [
     "patches",
     "norm",
     "linear",
@@ -92,6 +94,8 @@ const ENTRIES: [&str; 23] = [
     "turn",
     "around_each",
     "share_keys",
+    "place",
+    "write_down",
     "wide_linear",
     "fit_keys",
     "mix_keys",
@@ -106,7 +110,7 @@ pub(crate) const PART: u32 = 1 + 64;
 fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
     let [w, h] = s.size.map(|n| n.div_ceil(8));
     let tokens = s.size[0] * s.size[1];
-    let blocks = tokens.div_ceil(32);
+    let blocks = tokens.div_ceil(64);
     match kind {
         Kind::Patches
         | Kind::Pool
@@ -126,16 +130,16 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
             (head / 4).div_ceil(8),
             1,
         ],
-        Kind::Turn => [
+        Kind::Turn | Kind::Place => [
             (s.size[0] * s.size[1]).div_ceil(8),
             s.groups_out.div_ceil(8),
             1,
         ],
         Kind::ShareKeys => [tokens, PARTS, 1],
-        Kind::WideLinear => [blocks, s.groups_out.div_ceil(8), 1],
+        Kind::WideLinear => [blocks, s.groups_out.div_ceil(16), 1],
         Kind::FitKeys => [blocks, blocks, 1],
-        Kind::MixKeys => [blocks, head / 32, PARTS],
-        Kind::Norm | Kind::Compare => [w, h, 1],
+        Kind::MixKeys => [blocks, head.div_ceil(64), PARTS],
+        Kind::Norm | Kind::Compare | Kind::WriteDown => [w, h, 1],
         Kind::ManyKeys => [s.size[0] * s.size[1], s.heads, 1],
         Kind::FewKeys => [(s.size[0] * s.size[1]).div_ceil(8), s.heads.div_ceil(8), 1],
         Kind::Linear => [
@@ -194,8 +198,8 @@ impl Machine {
         let units = ctx.matrix_units().filter(|_| numbers == Numbers::Half);
         if units.is_some() {
             steps = for_matrix_units(steps, &mut weights, head / 4);
-            // Sixteen tokens are read at once, also behind the last ones.
-            values += 16 * steps.iter().map(|s| s.1.groups_in).max().unwrap_or(0);
+            // Tokens are read 64 at a time, also behind the last ones.
+            values += 64 * steps.iter().map(|s| s.1.groups_in).max().unwrap_or(0);
         }
         let stride = (size_of::<Step>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment);
@@ -329,6 +333,52 @@ impl Machine {
         inputs: &[(u32, &[[f32; 4]])],
         result: Range<u32>,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
+        self.run_with(inputs, &[], result)
+    }
+
+    /// The same with values that [`Machine::run_to_keep`] left on the GPU.
+    pub fn run_with(
+        &self,
+        inputs: &[(u32, &[[f32; 4]])],
+        kept: &[(u32, &wgpu::Buffer)],
+        result: Range<u32>,
+    ) -> Result<Vec<[f32; 4]>, GpuError> {
+        let alone = self.start(inputs, kept)?;
+        let (first, count) = (result.start as usize, result.len());
+        let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
+        // The next picture can start while this one is fetched.
+        drop(alone);
+        copied.read(&self.ctx)
+    }
+
+    /// The same with a result that stays on the GPU.
+    pub fn run_to_keep(
+        &self,
+        inputs: &[(u32, &[[f32; 4]])],
+        result: Range<u32>,
+    ) -> Result<wgpu::Buffer, GpuError> {
+        let _alone = self.start(inputs, &[])?;
+        let Context { device, queue, .. } = &self.ctx;
+        let [start, end] = [result.start, result.end].map(|v| u64::from(v) * self.numbers.group());
+        let kept = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kept values"),
+            size: end - start,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.values, start, &kept, 0, end - start);
+        queue.submit([encoder.finish()]);
+        Ok(kept)
+    }
+
+    /// Put values in their places and hand in all steps. Nobody else may use the values
+    /// until what is returned is gone.
+    fn start(
+        &self,
+        inputs: &[(u32, &[[f32; 4]])],
+        kept: &[(u32, &wgpu::Buffer)],
+    ) -> Result<MutexGuard<'_, ()>, GpuError> {
         let Context { device, queue, .. } = &self.ctx;
         let packed = inputs.iter().map(|(at, values)| {
             let start = u64::from(*at) * self.numbers.group();
@@ -338,6 +388,14 @@ impl Machine {
         let alone = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         for (start, bytes) in packed {
             queue.write_buffer(&self.values, start, &bytes);
+        }
+        if !kept.is_empty() {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for (at, from) in kept {
+                let start = u64::from(*at) * self.numbers.group();
+                encoder.copy_buffer_to_buffer(from, 0, &self.values, start, from.size());
+            }
+            queue.submit([encoder.finish()]);
         }
         let mut before = None;
         for (n, steps) in self.steps.chunks(STEPS_AT_ONCE).enumerate() {
@@ -365,11 +423,7 @@ impl Machine {
                 waited.map_err(|e| GpuError::Readback(e.to_string()))?;
             }
         }
-        let (first, count) = (result.start as usize, result.len());
-        let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
-        // The next picture can start while this one is fetched.
-        drop(alone);
-        copied.read(&self.ctx)
+        Ok(alone)
     }
 }
 

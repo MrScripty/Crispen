@@ -634,6 +634,44 @@ fn turn(@builtin(global_invocation_id) id: vec3<u32>) {
     V[i] = vec4<F>(vec4<f32>(v.xz * a.xz - v.yw * a.yw, v.yw * a.xz + v.xz * a.yw).xzyw);
 }
 
+// Add to every token what belongs to its grid, which lies at `plus` for one grid of `keys`
+// tokens after the other. `weights` lists what else is added for its place in the grid,
+// or is NOTHING. Tokens behind the whole grids stay.
+@compute @workgroup_size(8, 8)
+fn place(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= S.size.x * S.size.y || id.y >= S.groups_out { return; }
+    let grid = id.x / S.keys;
+    if S.offsets != NOTHING && grid >= grids(S.offsets).x { return; }
+    let i = id.x * S.groups_out + id.y;
+    var v = vec4<f32>(V[S.src + i]) + vec4<f32>(V[S.plus + grid * S.groups_out + id.y]);
+    if S.weights != NOTHING {
+        v += vec4<f32>(constant(S.weights + id.x % S.keys * S.groups_out + id.y));
+    }
+    V[S.dst + i] = vec4<F>(v);
+}
+
+// An outline at the size of the picture, as it is written down: from -10 beside the object
+// to 10 on it. If there is something at `plus`, the user gave it, and it has sharp edges.
+@compute @workgroup_size(8, 8)
+fn write_down(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= S.size) { return; }
+    let last = vec2<f32>(S.before - 1u);
+    let at = clamp((vec2<f32>(id.xy) + 0.5) * vec2<f32>(S.before) / vec2<f32>(S.size) - 0.5, vec2<f32>(0.0), last);
+    let a = vec2<u32>(at);
+    let b = min(a + 1u, S.before - 1u);
+    let t = at - vec2<f32>(a);
+    let upper = mix(outline_at(a.x, a.y), outline_at(b.x, a.y), t.x);
+    let lower = mix(outline_at(a.x, b.y), outline_at(b.x, b.y), t.x);
+    let v = mix(upper, lower, t.y);
+    let share = select(1.0 / (1.0 + exp(-v)), select(0.0, 1.0, v > 0.0), V[S.plus].x > 0.0);
+    V[S.dst + id.y * S.size.x + id.x] = vec4<F>(vec4<f32>((2.0 * share - 1.0) * 10.0, 0.0, 0.0, 0.0));
+}
+
+fn outline_at(x: u32, y: u32) -> f32 {
+    let i = y * S.before.x + x;
+    return f32(V[S.src + i / 4u][i % 4u]);
+}
+
 // 7×7 weights around every place, for each channel by itself.
 @compute @workgroup_size(8, 8)
 fn around_each(@builtin(global_invocation_id) id: vec3<u32>) {
