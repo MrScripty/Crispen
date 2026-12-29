@@ -181,8 +181,8 @@ impl Pipelines {
         let pipeline = |name: &str, group: &wgpu::BindGroupLayout| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(name),
-                bind_group_layouts: &[group],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(group)],
+                immediate_size: 0,
             });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
@@ -430,6 +430,7 @@ impl Renderer {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.staging.write_texture(bytes, &texture);
         Ok(Source {
@@ -547,6 +548,7 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let t = Arc::new(Target { texture, view });
@@ -820,7 +822,9 @@ impl Renderer {
         rx.recv()
             .map_err(|e| failed(e.to_string()))?
             .map_err(|e| failed(e.to_string()))?;
-        let result = f(&slice.get_mapped_range());
+        let result = f(&slice
+            .get_mapped_range()
+            .map_err(|e| failed(e.to_string()))?);
         self.staging.done(staging);
         Ok(result)
     }
@@ -870,7 +874,7 @@ impl Renderer {
         (size, groups): (u64, [u32; 2]),
         uniform: &wgpu::Buffer,
     ) -> Result<wgpu::Buffer, GpuError> {
-        let limit = self.ctx.device.limits().max_storage_buffer_binding_size as u64;
+        let limit = self.ctx.device.limits().max_storage_buffer_binding_size;
         if size > limit {
             let (width, height) = (picture.width, picture.height);
             return Err(GpuError::TooLarge {
@@ -1082,7 +1086,7 @@ impl Renderer {
 /// A result the GPU is still working on.
 pub struct Pending {
     device: wgpu::Device,
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
     mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     arrived: Arrived,
 }
@@ -1094,7 +1098,7 @@ impl Pending {
         let failed = |e: String| GpuError::Readback(e);
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(self.submission),
+                submission_index: self.submission,
                 timeout: None,
             })
             .map_err(|e| failed(e.to_string()))?;
@@ -1116,7 +1120,10 @@ pub struct Arrived {
 impl Arrived {
     /// Copy it to ordinary memory. This can happen on any thread.
     pub fn copy(self) -> Result<Vec<u8>, GpuError> {
-        let bytes = (self.copy)(&self.buffer.slice(..).get_mapped_range());
+        let view = self.buffer.slice(..).get_mapped_range();
+        let view = view.map_err(|e| GpuError::Readback(e.to_string()))?;
+        let bytes = (self.copy)(&view);
+        drop(view);
         self.staging.done(self.buffer);
         bytes.ok_or_else(|| GpuError::Readback("a frame is larger than its memory".into()))
     }

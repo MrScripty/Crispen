@@ -61,7 +61,10 @@ impl ObjectEncoder {
         let mut layers = Layers::new(structure, weights)?;
         network(&mut layers)?;
         let parts = layers.finish()?;
-        Some(Self(Machine::new(ctx, numbers, parts, HEAD, TOTAL)))
+        let mut machine = Machine::new(ctx, numbers, parts, HEAD, TOTAL);
+        // Pictures are studied ahead while the object is followed on earlier ones.
+        machine.patient = true;
+        Some(Self(machine))
     }
 
     /// Study a picture of [`PICTURE_SIDE`]² pixels, scaled as the network expects.

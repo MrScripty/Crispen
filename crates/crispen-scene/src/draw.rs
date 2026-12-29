@@ -225,10 +225,11 @@ impl Pipelines {
                 .chain((6..=10).map(|i| (i, sampler))),
         );
         let join = |groups: &[&wgpu::BindGroupLayout]| {
+            let groups: Vec<_> = groups.iter().copied().map(Some).collect();
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("scene"),
-                bind_group_layouts: groups,
-                push_constant_ranges: &[],
+                bind_group_layouts: &groups,
+                immediate_size: 0,
             })
         };
         let (whole, whole_shadow) = (
@@ -276,7 +277,7 @@ impl Pipelines {
                     module: &scene,
                     entry_point: Some(vertex),
                     compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertices),
+                    buffers: &[Some(vertices.clone())],
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: k.hidden.map(|front| {
@@ -290,13 +291,13 @@ impl Pipelines {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: matches!(k.layer, Layer::Solid | Layer::Shadow),
+                    depth_write_enabled: Some(matches!(k.layer, Layer::Solid | Layer::Shadow)),
                     // Seen from the camera, near is 1 and far 0.
-                    depth_compare: if shadow {
+                    depth_compare: Some(if shadow {
                         wgpu::CompareFunction::LessEqual
                     } else {
                         wgpu::CompareFunction::GreaterEqual
-                    },
+                    }),
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState {
                         constant: if shadow { 2 } else { 0 },
@@ -314,7 +315,7 @@ impl Pipelines {
                     compilation_options: Default::default(),
                     targets: &targets,
                 }),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             })
         };
@@ -340,8 +341,8 @@ impl Pipelines {
                     primitive: Default::default(),
                     depth_stencil: behind.then(|| wgpu::DepthStencilState {
                         format: DEPTH,
-                        depth_write_enabled: false,
-                        depth_compare: wgpu::CompareFunction::GreaterEqual,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -355,7 +356,7 @@ impl Pipelines {
                         compilation_options: Default::default(),
                         targets,
                     }),
-                    multiview: None,
+                    multiview_mask: None,
                     cache: None,
                 })
             };
@@ -405,6 +406,7 @@ fn target_texture(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | more,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -503,7 +505,7 @@ impl SharedScene {
             address_mode_u: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let table = |label, side: usize, format, texels: &[u8]| {
@@ -523,6 +525,7 @@ impl SharedScene {
                     format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 texels,
@@ -729,7 +732,7 @@ impl SharedScene {
             address_mode_v: v,
             mag_filter: filter,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             anisotropy_clamp: if smooth { 16 } else { 1 },
             ..Default::default()
         })
@@ -843,6 +846,7 @@ impl SceneRenderer {
                     format: COLOR,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             });
             ctx.queue.write_texture(
@@ -1313,7 +1317,9 @@ impl SceneRenderer {
         rx.recv()
             .map_err(|e| failed(e.to_string()))?
             .map_err(|e| failed(e.to_string()))?;
-        let number = bytemuck::pod_read_unaligned::<u32>(&buffer.slice(..).get_mapped_range());
+        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = bytes.map_err(|e| failed(e.to_string()))?;
+        let number = bytemuck::pod_read_unaligned::<u32>(&bytes);
         let object = (number as usize).checked_sub(1);
         Ok(object.map(|i| self.scene().objects[i].id))
     }

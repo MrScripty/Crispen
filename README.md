@@ -153,8 +153,11 @@ set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. Following took a fifth of a second a frame, or a tenth
-without the network's memory, depth a twentieth, and a face a tenth. Without a graphics card the first click takes
+same one a few hundredths. Following went through 13 to 18 frames of a UHD clip per second,
+while Resolve's Magic Mask did 24 to 25, or 21 to 22 when set to Better. Depth took a
+twentieth of a second a frame, and a face a tenth. Following uses the matrix units of
+the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
+it went through 4 to 5 frames per second. Without a graphics card the first click takes
 five seconds or more, so does each frame while following, and depth takes one to one
 and a half and is less fine.
 

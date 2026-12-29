@@ -31,6 +31,14 @@ pub enum GpuError {
     Readback(String),
 }
 
+/// wgpu asks its users to accept that experimental features may have mistakes.
+#[allow(unsafe_code)]
+fn experimental() -> wgpu::ExperimentalFeatures {
+    // SAFETY: only shaders of this library use one, the matrix units, and stay inside their
+    // buffers without the checks that wgpu cannot make there.
+    unsafe { wgpu::ExperimentalFeatures::enabled() }
+}
+
 impl Context {
     /// The program's one way into the graphics drivers, set up by wgpu's
     /// environment variables the first time and then kept until the program ends.
@@ -46,9 +54,10 @@ impl Context {
             flags.remove(wgpu::InstanceFlags::DEBUG);
             let descriptor = wgpu::InstanceDescriptor {
                 flags,
-                ..Default::default()
+                // Surfaces bring that of their window.
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             };
-            wgpu::Instance::new(&descriptor.with_env())
+            wgpu::Instance::new(descriptor.with_env())
         };
         SHARED.get_or_init(open).clone()
     }
@@ -71,16 +80,19 @@ impl Context {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))?;
         let wanted = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
             | wgpu::Features::TIMESTAMP_QUERY
-            | wgpu::Features::SHADER_F16;
+            | wgpu::Features::SHADER_F16
+            | wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("crispen"),
                 required_features: adapter.features() & wanted,
                 // Film scans need buffers and textures beyond the portable defaults.
                 required_limits: adapter.limits(),
+                experimental_features: experimental(),
                 ..Default::default()
             }))?;
         drop(opening);
@@ -93,6 +105,24 @@ impl Context {
             queue,
             pipelines,
         })
+    }
+
+    /// How many invocations multiply matrices together, on graphics cards with units for
+    /// 16×16 numbers in half precision that are added up in single precision.
+    pub(crate) fn matrix_units(&self) -> Option<u32> {
+        use wgpu::{CooperativeScalarType as Type, Features};
+        let needed = Features::EXPERIMENTAL_COOPERATIVE_MATRIX | Features::SHADER_F16;
+        let kinds = self.adapter.cooperative_matrix_properties();
+        let fits = kinds.iter().any(|k| {
+            [k.m_size, k.n_size, k.k_size] == [16; 3]
+                && (k.ab_type, k.cr_type) == (Type::F16, Type::F32)
+        });
+        let together = self.adapter.get_info().subgroup_max_size;
+        // An invocation has at least one of the 64 groups of four in 16×16.
+        let known = matches!(together, 8 | 16 | 32 | 64);
+        // What a group of them shares, see `matrices.wgsl`.
+        let room = self.device.limits().max_compute_workgroup_storage_size >= 64 * 64 * 4 + 16;
+        (self.device.features().contains(needed) && fits && known && room).then_some(together)
     }
 
     pub fn name(&self) -> String {

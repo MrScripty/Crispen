@@ -139,14 +139,15 @@ impl Open {
             self.surface.configure(&self.ctx.device, &self.config);
             self.shell.set_format(format);
         }
+        use wgpu::CurrentSurfaceTexture as Now;
         let frame = match self.surface.get_current_texture() {
-            Ok(f) => f,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+            Now::Success(f) | Now::Suboptimal(f) => f,
+            Now::Outdated | Now::Lost => {
                 self.surface.configure(&self.ctx.device, &self.config);
                 return Next::Soon;
             }
             // Occluded or busy; try again shortly.
-            Err(_) => return Next::After(0.05),
+            Now::Timeout | Now::Occluded | Now::Validation => return Next::After(0.05),
         };
         let view = frame.texture.create_view(&Default::default());
         let size = [self.config.width, self.config.height];
@@ -154,7 +155,7 @@ impl Open {
             .shell
             .frame(input, &view, size, self.window.scale_factor() as f32);
         self.window.pre_present_notify();
-        frame.present();
+        self.ctx.queue.present(frame);
         self.window.set_cursor(match self.shell.cursor() {
             Cursor::Arrow => CursorIcon::Default,
             Cursor::Hand => CursorIcon::Pointer,
