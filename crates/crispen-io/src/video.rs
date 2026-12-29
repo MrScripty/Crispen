@@ -1,6 +1,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::hdr;
 use crate::mov::{Fragments, Frames, rate};
 use crate::nvenc::{self, Codec};
+use crate::running::{POOL, Slot};
 use crate::sound::{self, SoundPart};
 use crate::split::{self, LANES, Split};
 use crate::still::partial_path;
@@ -189,6 +191,7 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     let timecode = [&s["tags"], &json["format"]["tags"]]
         .into_iter()
         .find_map(|t| Some(t["timecode"].as_str()?.to_owned()));
+    let notes = crate::camera::read(path);
     let format = text("pix_fmt");
     let bits = [("16", 16), ("14", 14), ("12", 12), ("10", 10)]
         .into_iter()
@@ -245,10 +248,10 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         frames,
         fps,
         times,
-        timecode,
+        timecode: timecode.or(notes.timecode),
         bits,
         codec: text("codec_name").to_owned(),
-        space: ColorSpace { gamut, transfer },
+        space: notes.space.unwrap_or(ColorSpace { gamut, transfer }),
     })
 }
 
@@ -430,7 +433,7 @@ impl Drop for Stream {
 pub(crate) struct VideoReader {
     path: PathBuf,
     probe: Probe,
-    stream: Option<Stream>,
+    stream: Arc<Slot<Stream>>,
     /// Set for ProRes whose frames can be read as they are.
     coded: Option<Frames>,
 }
@@ -448,7 +451,7 @@ impl VideoReader {
         Self {
             path: path.to_owned(),
             probe,
-            stream: None,
+            stream: POOL.slot(),
             coded,
         }
     }
@@ -456,6 +459,12 @@ impl VideoReader {
     /// A ProRes frame as it is in the file, and what its colors mean.
     pub fn coded(&mut self, frame: u32) -> Option<(YuvFormat, Vec<u8>)> {
         Some((self.probe.prores?, self.coded.as_mut()?.read(frame)?))
+    }
+
+    /// Bytes of a decoded frame.
+    fn size(&self) -> usize {
+        let (w, h) = (self.probe.width as usize, self.probe.height as usize);
+        self.probe.layout.map_or(w * h * 8, |l| l.bytes(w, h))
     }
 
     fn start(&self, frame: u32) -> Result<Stream, IoError> {
@@ -485,40 +494,40 @@ impl VideoReader {
         c.args(["-protocol_whitelist", "file,pipe", "-i"])
             .arg(local(&self.path));
         c.args(["-map", "0:v:0", "-an", "-sn", "-fps_mode", "passthrough"]);
-        let (w, h) = (self.probe.width as usize, self.probe.height as usize);
-        let size = match (self.probe.layout, self.probe.unpacked) {
-            (Some(l), _) => l.bytes(w, h),
+        match (self.probe.layout, self.probe.unpacked) {
+            (Some(_), _) => {}
             // FFmpeg's own conversion to RGB is off by two steps of 10 bits.
             (None, Some(l)) => {
                 let range = if l.full_range { "pc" } else { "tv" };
                 filters.push(format!("{SCALE}:in_range={range}:out_range={range}"));
                 c.args(["-pix_fmt", "yuva444p16le"]);
-                w * h * 8
             }
             (None, None) => {
                 filters.push(format!("{SCALE}:out_range=full"));
                 c.args(["-pix_fmt", "rgba64le"]);
-                w * h * 8
             }
-        };
+        }
         if !filters.is_empty() {
             c.args(["-vf", &filters.join(",")]);
         }
         c.args(["-f", "rawvideo", "pipe:1"]);
-        Stream::start(c, size, frame)
+        Stream::start(c, self.size(), frame)
     }
 
     pub fn read(&mut self, frame: u32) -> Result<Picture, IoError> {
         let near = |s: &Stream| (s.next..=s.next + SKIP).contains(&frame);
-        if !self.stream.as_ref().is_some_and(near) {
-            self.stream = None;
-            self.stream = Some(self.start(frame)?);
+        let mut running = self.stream.lock();
+        if !running.as_ref().is_some_and(near) {
+            // FFmpeg was seen to keep up to 76 frames of HEVC.
+            let bytes = self.size() * 64;
+            self.stream
+                .start(&mut running, bytes, || self.start(frame))?;
         }
-        let stream = self.stream.as_mut().expect("just started");
+        let stream = running.as_mut().expect("just started");
         let bytes = loop {
             let Some(bytes) = stream.take() else {
                 let message = format!("frame {frame}: {}", stream.process.message());
-                self.stream = None;
+                *running = None;
                 return Err(decode_error(&self.path, message));
             };
             if stream.next > frame {
@@ -732,6 +741,8 @@ pub struct VideoOptions<'a> {
     /// How the frames' code values are encoded; written into the file's tags.
     pub space: ColorSpace,
     pub audio: Option<Audio<'a>>,
+    /// Of the first frame, like `01:00:00:00`.
+    pub timecode: Option<String>,
     /// Written into H.265 and ProRes 422 HQ files.
     pub mastering: Option<Mastering>,
     /// Frames come as finished ProRes of this format, for [`VideoWriter::write_coded`].
@@ -925,6 +936,9 @@ impl VideoWriter {
             }
             c.args(arguments);
             tagged(&mut c);
+        }
+        if let Some(t) = &o.timecode {
+            c.args(["-timecode", t]);
         }
         c.args([
             "-movflags",

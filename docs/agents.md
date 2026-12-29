@@ -53,6 +53,10 @@ crispen-rpc call get_exports
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. `retouch_face` adds a node for each of the three with a light retouch;
   change its strength with `skin.amount` in the first. Keep it subtle.
+- `match_clip` brings a shot close to another one. Pick frames that show the same
+  things; where they differ much it changes little, so finish by eye. For a look over
+  several shots, put them in a group (`update_clip`) and grade with `scope`
+  `group_post`; a group's grade starts without nodes, so call `add_node` first.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
 - `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a

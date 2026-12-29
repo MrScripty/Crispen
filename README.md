@@ -100,7 +100,7 @@ and everything runs on the CPU.
   color, black, white and neutral pickers, shot match, 24-patch color chart match
 - **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
   old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
-  joined export;
+  joined export that keeps the camera's timecode;
   grades copied to the same shots of another project; a finished film split at its
   cuts; export shot by shot or as one file
 - **Interchange** `.cube` import and export, ASC CDL (`.cc`, `.ccc`, `.cdl`, EDL)

@@ -244,7 +244,8 @@ impl Face {
             one(eye_a).max(one(eye_b))
         };
 
-        // What skin looks like: the middle one of some places that show it.
+        // What skin looks like, from some places that show it. Lights of two colors
+        // give a face two, and any mixture of them.
         let cheek = |e, m| mid(mid(e, m), mid(e, nose));
         let places = [
             nose,
@@ -257,18 +258,26 @@ impl Face {
             let y = c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
             [y, (c[0] - y) / y.max(0.02), (c[2] - y) / y.max(0.02)]
         };
-        let skins = places.map(|p| tone(color(p)));
-        let skin: [f32; 3] = std::array::from_fn(|k| {
-            let mut all = skins.map(|s| s[k]);
-            all.sort_unstable_by(f32::total_cmp);
-            all[2]
-        });
+        let mut skins = places.map(|p| tone(color(p)));
+        skins.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        // Much darker ones are hair or something else in front of the face.
+        let dark = skins[2][0] * 0.4;
+        let skins: Vec<_> = skins.into_iter().filter(|s| s[0] >= dark).collect();
         let like_skin = |p| {
             let [y, r, b] = tone(color(p));
-            let hue = (r - skin[1]).hypot(b - skin[2]);
-            let light = y / skin[0].max(0.02);
-            let same = 1.0 - ((hue - 0.18) / 0.2).clamp(0.0, 1.0);
-            same * ((light - 0.3) / 0.25).clamp(0.0, 1.0)
+            let mixtures = skins.iter().enumerate().flat_map(|(i, one)| {
+                skins[i..].iter().map(move |two| {
+                    let way = [two[1] - one[1], two[2] - one[2]];
+                    let long = (way[0] * way[0] + way[1] * way[1]).max(1e-6);
+                    let t = ((r - one[1]) * way[0] + (b - one[2]) * way[1]) / long;
+                    let t = t.clamp(0.0, 1.0);
+                    let hue = (r - one[1] - t * way[0]).hypot(b - one[2] - t * way[1]);
+                    let light = y / (one[0] + t * (two[0] - one[0])).max(0.02);
+                    let same = 1.0 - ((hue - 0.18) / 0.2).clamp(0.0, 1.0);
+                    same * ((light - 0.3) / 0.25).clamp(0.0, 1.0)
+                })
+            });
+            mixtures.fold(0.0, f32::max)
         };
 
         let value = |i: usize| {
@@ -348,5 +357,14 @@ mod tests {
         };
         let bare = face.outline(FacePart::Skin, aspect, &hair);
         assert_eq!((at(&bare, 1.07, 0.5), at(&bare, 0.93, 0.5)), (0.0, 1.0));
+        // Two lights of different colors, and something else in front of the face.
+        let stage = |p: [f32; 2]| match p {
+            [x, y] if (x - 1.0).abs() < 0.03 && y > 0.51 => [0.2, 0.2, 0.9],
+            [x, _] if x > 1.02 => [0.1, 0.6, 0.45],
+            _ => skin(p),
+        };
+        let bare = face.outline(FacePart::Skin, aspect, &stage);
+        let seen = [0.93, 1.07].map(|x| at(&bare, x, 0.5));
+        assert_eq!((seen, at(&bare, 1.0, 0.63)), ([1.0, 1.0], 0.0));
     }
 }

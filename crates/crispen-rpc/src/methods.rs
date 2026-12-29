@@ -154,20 +154,22 @@ methods! {
     };
     /// Follow a node's selected object from a frame that has its outline to another frame, forward or backward. Takes about a tenth of a second a frame with a graphics card, seconds without; when `state` is still `running` in the answer, follow it with `get_object`. If the object goes out of sight, the frames after it are searched for it: `missed` counts them, and once it is found the frames between get an empty outline. `lost` means it was not found again after frame `reached`; frames after that are left ungraded by this node. Check the first frames after a gap with `view_frame`, since somebody in the same clothes can be taken for the person.
     job track_object(TrackObject) = |s, p| Ok(s.track_object(target(p.clip, p.scope), p.node, p.from, p.to)?);
-    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame`, or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
+    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame` (default: `from`), or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
     job select_face(SelectFace) = |s, p| {
         let info = s.media_info(p.clip)?;
         let [first, last] = s.project().clip(p.clip)?.span(info.frames);
-        let range = [p.from.unwrap_or(first.min(p.frame)), p.to.unwrap_or(last.max(p.frame))];
+        let frame = p.frame.or(p.from).unwrap_or(first);
+        let range = [p.from.unwrap_or(first.min(frame)), p.to.unwrap_or(last.max(frame))];
         let part = parse(p.part.into())?;
-        Ok(s.select_face(target(p.clip, p.scope), p.node, part, p.frame, p.place, range)?)
+        Ok(s.select_face(target(p.clip, p.scope), p.node, part, frame, p.place, range)?)
     };
     /// Retouch a face on frames `from` to `to` (default: the frames in use) in one step. Adds three nodes named Skin, Eyes and Lips behind the others that smooth the skin, brighten the eyes and give the lips more color, a little of each; `nodes` in the answer has their ids. Change them with `adjust_node`: `skin.amount` (0 to 1), `skin.size` for larger blemishes, `skin.texture` for pores. Which face is as in `select_face`. When `state` is still `running`, follow it with `get_object` on the first node. If no face was found, `undo` takes the nodes away again.
     edit retouch_face(RetouchFace) = |s, p| {
         let info = s.media_info(p.clip)?;
         let [first, last] = s.project().clip(p.clip)?.span(info.frames);
-        let range = [p.from.unwrap_or(first.min(p.frame)), p.to.unwrap_or(last.max(p.frame))];
-        let (job, nodes) = s.retouch_face(target(p.clip, p.scope), p.frame, p.place, range)?;
+        let frame = p.frame.or(p.from).unwrap_or(first);
+        let range = [p.from.unwrap_or(first.min(frame)), p.to.unwrap_or(last.max(frame))];
+        let (job, nodes) = s.retouch_face(target(p.clip, p.scope), frame, p.place, range)?;
         data(json!({"nodes": nodes, "state": job.status().state}))
     };
     /// Which frames have an outline of a node's object, as first and last, and how its latest selection or tracking went.
@@ -253,7 +255,7 @@ methods! {
         "revision": s.revision(),
     }));
 
-    /// The open project: clips with size, length, color space and versions; stills; LUTs; groups; color management; undo state.
+    /// The open project: clips with size, length, color space and versions; stills; LUTs; groups; color management; undo state. A clip lists `sizing`, `lens`, `placement`, `stabilizer` and the like only where they were changed.
     read get_project(Nothing) = |s, _| get_project(s);
     /// Start an empty project. Refused when there are unsaved changes unless `discard_changes` is true.
     edit new_project(NewProject) = |s, p| { guard(s, p.discard_changes)?; s.reset(); get_project(s) };
@@ -271,7 +273,7 @@ methods! {
     /// Redo the last undone change.
     edit redo(Nothing) = |s, _| { let done = s.redo(); data(json!({"done": done})) };
 
-    /// Add a still image, a numbered sequence (name it with a pattern like `shot.####.exr`) or a video. Returns the clip id used by every other method. The color space comes from the file unless given; camera log footage usually needs it, for example `arri-logc4`.
+    /// Add a still image, a numbered sequence (name it with a pattern like `shot.####.exr`) or a video. Returns the clip id used by every other method. The color space comes from the file unless given, also for Sony and Panasonic log and Blackmagic RAW; other log footage needs it, for example `arri-logc4`.
     edit import_media(ImportMedia) = |s, p| {
         let clip = s.import(&p.path, space(p.color_space.as_deref())?)?;
         clip_info(s, clip).and_then(data)
@@ -528,7 +530,7 @@ methods! {
     edit pick_white_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::White)?; node_result(s, p.clip, p.scope, p.node) };
     /// Clear the haze in a node, whose color is that at the picked position: the haziest, farthest place without a lamp or a lit thing in it, often just above the horizon. Sets `dehaze.color`, and `dehaze.amount` if that is 0. `dehaze` finds the color itself while it is black, so use this where that goes wrong.
     edit pick_haze(SampleColor) = |s, p| { s.pick_haze(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
-    /// Adjust a node so its picture resembles the graded frame of a reference clip.
+    /// Adjust a node so its picture resembles the graded frame of a reference clip. Two views of the same things are matched closely; the more the pictures differ in what they show, the more careful the change. Choose frames that show the same things, and check the result with `view_frame`.
     edit match_clip(MatchClip) = |s, p| {
         s.match_shot(target(p.clip, p.scope), p.node, p.frame, p.reference, p.reference_frame)?;
         node_result(s, p.clip, p.scope, p.node)
@@ -659,9 +661,11 @@ macro_rules! params {
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum GradeScope {
+    #[serde(alias = "group_pre")]
     GroupPre,
     #[default]
     Clip,
+    #[serde(alias = "group_post")]
     GroupPost,
     Timeline,
     Textures(u32),
@@ -1043,13 +1047,13 @@ params! {
     SelectFace {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
         part: String,
-        #[serde(default)] frame: u32,
+        frame: Option<u32>,
         place: Option<[f32; 2]>,
         from: Option<u32>, to: Option<u32>,
     }
     RetouchFace {
         clip: u32, #[serde(default)] scope: GradeScope,
-        #[serde(default)] frame: u32,
+        frame: Option<u32>,
         place: Option<[f32; 2]>,
         from: Option<u32>, to: Option<u32>,
     }
@@ -1192,13 +1196,30 @@ fn clip_info(s: &mut Session, id: u32) -> Result<Value, RpcError> {
     // Hundreds of numbers that say little; their count says enough.
     stabilizer["analyzed"] = c.stabilizer.path.len().into();
     stabilizer.as_object_mut().expect("a struct").remove("path");
-    Ok(json!({
+    let mut info = json!({
         "clip": c.id, "name": c.name, "color_space": c.source_space, "media": media,
         "versions": c.versions.iter().map(|v| &v.name).collect::<Vec<_>>(),
-        "active_version": c.active_version, "group": c.group, "range": c.range, "placement": c.placement, "sizing": c.sizing, "lens": c.lens, "raw": c.raw, "stereo": c.stereo,
-        "stabilizer": stabilizer,
+        "active_version": c.active_version,
         "nodes": c.grade().graph.nodes.len(),
-    }))
+    });
+    let set = [
+        ("group", json!(c.group), c.group.is_some()),
+        ("range", json!(c.range), c.range.is_some()),
+        (
+            "placement",
+            json!(c.placement),
+            c.placement != Default::default(),
+        ),
+        ("sizing", json!(c.sizing), c.sizing != Default::default()),
+        ("lens", json!(c.lens), c.lens != Default::default()),
+        ("raw", json!(c.raw), c.raw != Default::default()),
+        ("stereo", json!(c.stereo), c.stereo.is_some()),
+        ("stabilizer", stabilizer, c.stabilizer != Default::default()),
+    ];
+    for (name, value, _) in set.into_iter().filter(|(_, _, set)| *set) {
+        info[name] = value;
+    }
+    Ok(info)
 }
 
 fn get_project(s: &mut Session) -> Outcome {

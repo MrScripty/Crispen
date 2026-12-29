@@ -6,6 +6,7 @@
 //! `crispen-braw`. Everything else works without either.
 
 mod braw;
+mod camera;
 mod dpx;
 mod exr_file;
 mod find;
@@ -16,6 +17,7 @@ mod media;
 mod mov;
 mod nvenc;
 mod raster;
+mod running;
 mod sound;
 mod split;
 mod still;

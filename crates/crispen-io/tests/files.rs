@@ -135,6 +135,7 @@ fn video_frames_survive_encoding_and_seeking() {
             fps: 25.0,
             space,
             audio: None,
+            timecode: Some("02:51:09:07".into()),
             mastering: None,
             coded: false,
         };
@@ -148,6 +149,7 @@ fn video_frames_survive_encoding_and_seeking() {
         let mut m = Media::open(&path).unwrap();
         assert_eq!((m.info().frames, m.info().width), (30, w), "{format:?}");
         assert_eq!(m.info().tagged_space, Some(space));
+        assert_eq!(m.info().timecode.as_deref(), Some("02:51:09:07"));
         for n in [0, 1, 2, 20, 7, 29] {
             let p = m.read(n).unwrap().to_image().at(100, 70);
             let want = [level(n) as f32, 30000.0, 60000.0 - level(n) as f32].map(|v| v / 65535.0);
@@ -187,6 +189,7 @@ fn transparent_and_turned_video_keeps_its_exact_colors() {
         fps: 25.0,
         space: "rec709".parse().unwrap(),
         audio: None,
+        timecode: None,
         mastering: None,
         coded: false,
     };
@@ -349,6 +352,7 @@ fn sound_stays_with_its_picture() {
                 fps: 25.0,
                 space,
                 audio: Some(audio),
+                timecode: None,
                 mastering: None,
                 coded: false,
             };
@@ -399,6 +403,7 @@ fn sound_that_ends_early_does_not_end_the_picture() {
                 fps: 25.0,
                 space: "rec709".parse().unwrap(),
                 audio: Some(Audio::File(file, start, 1.6)),
+                timecode: None,
                 mastering: None,
                 coded: false,
             };

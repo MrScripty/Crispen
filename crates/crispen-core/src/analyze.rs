@@ -5,19 +5,17 @@ use crate::color::transfer::decode_rgb;
 use crate::color::white;
 use crate::engine::cpu;
 use crate::engine::plan::plan;
-use crate::engine::point::LUMA;
 use crate::grade::tools::Primaries;
 use crate::image::Image;
-use crate::math::dot;
 use crate::{Lens, LutLibrary, NoMasks, NodeGraph, OutputTransform, RenderRequest, Sizing, View};
 
 /// Value below which `fraction` of the samples lie.
-fn percentile(values: &mut [f32], fraction: f32) -> f32 {
+pub(crate) fn percentile(values: &mut [f32], fraction: f32) -> f32 {
     let i = ((values.len() - 1) as f32 * fraction) as usize;
     *values.select_nth_unstable_by(i, f32::total_cmp).1
 }
 
-fn channel(image: &Image, f: impl Fn([f32; 3]) -> f32) -> Vec<f32> {
+pub(crate) fn channel(image: &Image, f: impl Fn([f32; 3]) -> f32) -> Vec<f32> {
     image.pixels.iter().map(|p| f([p[0], p[1], p[2]])).collect()
 }
 
@@ -183,43 +181,6 @@ pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
     set_levels(p, from, ends(space));
 }
 
-/// Match the tonal balance of a reference picture channel by channel.
-pub fn match_reference(image: &Image, reference: &Image, p: &mut Primaries) {
-    let spread = |i: &Image, c: usize| {
-        let mut v = channel(i, |p| p[c]);
-        [percentile(&mut v, 0.05), percentile(&mut v, 0.95)]
-    };
-    let d = Primaries::default();
-    (p.lift, p.gamma, p.gain, p.offset) = (d.lift, d.gamma, d.gain, d.offset);
-    p.lum_mix = 0.0;
-    let mut gain = [1.0; 3];
-    let mut offset = [0.0; 3];
-    for c in 0..3 {
-        let ([a, b], [x, y]) = (spread(image, c), spread(reference, c));
-        gain[c] = ((y - x) / (b - a).max(0.02)).clamp(0.25, 4.0);
-        offset[c] = x - gain[c] * a;
-    }
-    [p.gain.r, p.gain.g, p.gain.b] = gain;
-    [p.offset.r, p.offset.g, p.offset.b] = offset;
-    let chroma = |i: &Image, gain: [f32; 3], offset: [f32; 3]| {
-        let mut v = channel(i, |p| {
-            let c: [f32; 3] = std::array::from_fn(|k| p[k] * gain[k] + offset[k]);
-            let y = dot(LUMA, c);
-            (c[0] - y).hypot(c[2] - y)
-        });
-        percentile(&mut v, 0.8)
-    };
-    let (have, want) = (
-        chroma(image, gain, offset),
-        chroma(reference, [1.0; 3], [0.0; 3]),
-    );
-    p.saturation = if have > 1e-3 {
-        (want / have).clamp(0.3, 2.0)
-    } else {
-        1.0
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,14 +208,5 @@ mod tests {
         let before = p.clone();
         assert!(!level_from_sample([0.01; 3], space, true, &mut p));
         assert_eq!(p, before);
-    }
-
-    #[test]
-    fn matching_an_image_to_itself_changes_nothing() {
-        let img = Image::from_fn(64, 64, |x, y| [x as f32 / 90.0, y as f32 / 80.0, 0.4, 1.0]);
-        let mut p = Primaries::default();
-        match_reference(&img, &img, &mut p);
-        assert!((p.gain.r - 1.0).abs() < 1e-3 && p.offset.g.abs() < 1e-3);
-        assert!((p.saturation - 1.0).abs() < 1e-3);
     }
 }
