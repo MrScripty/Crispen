@@ -47,8 +47,9 @@ crispen-rpc call get_exports
 - For a color that is hard to separate, use `pick_qualifier` with `mode` `3d` and
   several points on the thing. Then look at the matte, and call it again with `how`
   `add` on what is missing and `subtract` on what should not be there.
-- A key, object or depth range with a rough edge: raise `post_filter`, which fits the
-  edge to the picture. A noisy key: raise `pre_filter` first.
+- A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
+  the picture; for an object or depth range that is `post_filter`. A noisy key: raise
+  `pre_filter` first.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. `retouch_face` adds a node for each of the three with a light retouch;
   change its strength with `skin.amount` in the first. Keep it subtle.

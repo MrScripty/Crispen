@@ -354,6 +354,7 @@ fn every_tool_matches_the_reference() {
             c.qualifier.saturation.low_soft = 0.1;
             let f = &mut c.qualifier.finesse;
             (f.pre_filter, f.blur, f.post_filter) = (0.6, 0.02, 0.8);
+            f.edge_fit = 0.5;
             c.primaries.saturation = 0.2;
         }),
         Case::new("3d qualifier", |c| {
