@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crispen_core::color::{ColorSpace, OutputTransform};
 use crispen_core::engine::cpu;
@@ -348,6 +348,40 @@ impl Engine {
             self.media(path, layer)?;
         }
         Ok(&self.infos[&key])
+    }
+
+    /// Learn about many files at once, for [`info`](Self::info) to know. Opening a
+    /// video takes a moment that is mostly spent waiting. Those that cannot be
+    /// read are left for `info` to report.
+    pub fn look_at(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        const AT_ONCE: usize = 8;
+        let mut new: Vec<_> = files.into_iter().map(|f| (f, String::new())).collect();
+        new.sort();
+        new.dedup();
+        new.retain(|key| {
+            let known = self.infos.contains_key(key) || is_live(&key.0);
+            !known && !crispen_scene::is_scene(&key.0)
+        });
+        if new.len() < 2 {
+            return;
+        }
+        let next = Mutex::new(new.into_iter());
+        let found = Mutex::new(&mut self.infos);
+        std::thread::scope(|threads| {
+            for _ in 0..AT_ONCE {
+                threads.spawn(|| {
+                    loop {
+                        let key = next.lock().ok().and_then(|mut n| n.next());
+                        let Some(key) = key else { break };
+                        if let Ok(media) = Media::open(&key.0)
+                            && let Ok(mut found) = found.lock()
+                        {
+                            found.insert(key, media.info().clone());
+                        }
+                    }
+                });
+            }
+        });
     }
 
     fn media(&mut self, path: &Path, layer: &str) -> Result<&mut Media> {

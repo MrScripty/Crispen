@@ -321,7 +321,9 @@ fn every_panel_draws_and_edits_reach_the_project() {
     lock(&d.session).undo();
     // "All clips in one file" shows how the clip sits in the edit.
     d.shell.app.left_tab = 3;
-    d.click(17.0, 219.0);
+    d.click(100.0, 160.0);
+    d.shot("04-export-what");
+    d.click(100.0, 232.0);
     d.shot("04-joined");
     d.drag([200.0, 289.0], [240.0, 289.0]);
     let speed = lock(&d.session).project().clips[0].placement.speed;

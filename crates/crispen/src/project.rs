@@ -214,6 +214,19 @@ impl Clip {
         c
     }
 
+    /// A name for files made from it: without the extension of its media, the
+    /// place of a sequence's numbers, and what file systems refuse.
+    pub fn file_stem(&self) -> String {
+        let extension = self.path.extension().map(|e| format!(".{}", e.display()));
+        let name = extension.and_then(|e| self.name.strip_suffix(e.as_str()));
+        let name = name.unwrap_or(&self.name).replace('#', "");
+        let name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        match name.trim_matches(['.', '_', '-', ' ']) {
+            "" => format!("clip {}", self.id),
+            name => name.to_owned(),
+        }
+    }
+
     /// First and last frame used of a file with this many.
     pub fn span(&self, frames: u32) -> [u32; 2] {
         let end = frames.max(1) - 1;

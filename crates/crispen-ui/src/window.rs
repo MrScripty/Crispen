@@ -42,6 +42,8 @@ struct Desktop {
     /// Frames still to draw after the last input, so that menus and hover
     /// states catch up.
     settle: u32,
+    /// Files arrive one by one, but belong together.
+    dropped: Vec<PathBuf>,
     failed: Option<String>,
 }
 
@@ -53,6 +55,7 @@ pub fn run(options: Options) -> Result<(), String> {
         input: Input::default(),
         start: Instant::now(),
         settle: 0,
+        dropped: Vec::new(),
         failed: None,
     };
     let ended = events.run_app(&mut d);
@@ -195,6 +198,9 @@ impl ApplicationHandler for Desktop {
         let i = &mut self.input;
         match event {
             WindowEvent::RedrawRequested => {
+                if !self.dropped.is_empty() {
+                    o.shell.drop_files(std::mem::take(&mut self.dropped));
+                }
                 i.time = self.start.elapsed().as_secs_f64();
                 let next = o.draw(i);
                 (i.pressed, i.released, i.wheel) = ([false; 3], [false; 3], 0.0);
@@ -219,7 +225,7 @@ impl ApplicationHandler for Desktop {
                 o.surface.configure(&o.ctx.device, &o.config);
             }
             WindowEvent::CloseRequested => o.shell.app.request_quit(),
-            WindowEvent::DroppedFile(p) => o.shell.drop_files(vec![p]),
+            WindowEvent::DroppedFile(p) => self.dropped.push(p),
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(o.window.scale_factor());
                 i.mouse = [p.x, p.y];

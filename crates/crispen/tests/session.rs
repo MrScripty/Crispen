@@ -327,12 +327,62 @@ fn a_window_follows_a_moving_object() {
 fn wait(job: &ExportJob) -> JobState {
     for _ in 0..1200 {
         let s = job.status().state;
-        if s != JobState::Running {
+        if !s.is_open() {
             return s;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("the export did not finish");
+}
+
+#[test]
+fn every_clip_gets_a_file_of_its_own_in_turn() {
+    let d = Dir::new("each");
+    let mut s = Session::new();
+    let source = d.sequence(40, gradient);
+    let clips: Vec<_> = (0..3).map(|_| s.import(&source, None).unwrap()).collect();
+    s.edit(None, |p| {
+        p.clip_mut(clips[2])?.name = "a/b: c".into();
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let out = d.0.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let request = ExportRequest {
+        clip: clips[0],
+        followed_by: Vec::new(),
+        path: out.clone(),
+        format: ExportFormat::Still(StillFormat::Exr16),
+        range: None,
+        output: None,
+        fit: None,
+        eyes: Eyes::default(),
+        light: LightInfo::Unknown,
+        overwrite: false,
+    };
+    let jobs = s.export_each(&clips, &request).unwrap();
+    // The files do not exist yet, but somebody is about to write them.
+    assert!(s.export_each(&clips[..1], &request).is_err());
+    jobs[1].cancel();
+    assert_eq!(jobs[1].status().state, JobState::Cancelled);
+    assert_eq!(jobs[2].status().state, JobState::Waiting);
+    assert_eq!(wait(&jobs[2]), JobState::Done);
+    assert_eq!(jobs[0].status().state, JobState::Done);
+    let mut names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 80, "{names:?}");
+    assert_eq!(
+        (&*names[0], &*names[79]),
+        ("a_b_ c.0000.exr", "src.0039.exr")
+    );
+
+    // One that exists already stops all of them.
+    let refused = s.export_each(&[clips[1], clips[0], clips[2]], &request);
+    assert!(matches!(refused, Err(Error::Exists(_))));
+    assert_eq!(s.exports().len(), 3);
 }
 
 #[test]

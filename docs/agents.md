@@ -109,8 +109,10 @@ crispen-rpc call get_exports
   into one file.
 - For HDR10, set a PQ output with `set_color_management` and its `peak_nits`, and
   pass `measure_light` to `start_export` with `h265` or `prores-422-hq`.
-- Exports run in the background and never replace a file unless `overwrite` is
-  true.
+- Exports run in the background, one after another in the order of their start,
+  with the grades of that moment, and never replace a file unless `overwrite` is
+  true. Start as many as you like; `get_exports` calls them `waiting`, `running`,
+  `done`, `cancelled` or `failed`.
 
 ## Access
 
