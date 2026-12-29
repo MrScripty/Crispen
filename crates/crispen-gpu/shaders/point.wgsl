@@ -619,10 +619,25 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
     let q = site * px - vec2<f32>(P[w + W_CENTER], P[w + W_CENTER + 1u]);
     let cs = P[w + W_COS];
     let sn = P[w + W_SIN];
-    let u = q.x * cs + q.y * sn;
-    let v = q.y * cs - q.x * sn;
+    var u = q.x * cs + q.y * sn;
+    var v = q.y * cs - q.x * sn;
+    // How much of the window a pixel covers along its axes.
+    var fine = vec2<f32>(px);
+    var seen = 1.0;
+    if P[w + W_BENT] != 0.0 {
+        let m = w + W_PLANE;
+        let last = p3(m + 6u);
+        let far = dot(last, vec3<f32>(q, 1.0));
+        // Nothing lies behind the horizon.
+        seen = select(0.0, 1.0, far > 1e-4);
+        let k = 1.0 / max(far, 1e-4);
+        u = dot(p3(m), vec3<f32>(q, 1.0)) * k;
+        v = dot(p3(m + 3u), vec3<f32>(q, 1.0)) * k;
+        fine = px * k * vec2<f32>(length(p2(m) - u * last.xy), length(p2(m + 3u) - v * last.xy));
+    }
     let size = vec2<f32>(P[w + W_SIZE], P[w + W_SIZE + 1u]);
-    let soft = max(p4(w + W_SOFT), vec4<f32>(px));
+    let soft = max(p4(w + W_SOFT), fine.xxyy);
+    let round = max(P[w + W_SOFT], max(fine.x, fine.y));
     var m = 0.0;
     switch pu(w + W_KIND) {
         case 0u: {
@@ -632,18 +647,19 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
         case 1u: {
             // Distance from the center in units of the radius. The center is always
             // fully selected, however soft the edge.
-            let half = soft.x * 0.5 / min(size.x, size.y);
+            let half = round * 0.5 / min(size.x, size.y);
             m = 1.0 - ramp(max(1.0 - half, 0.0), 1.0 + half, length(vec2<f32>(u, v) / size));
         }
         case 2u: {
             let at = vec2<f32>(u, v);
             let bounds = p4(w + W_BOUNDS);
             if all(at >= bounds.xy) && all(at <= bounds.zw) {
-                m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at), soft.x);
+                m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at), round);
             }
         }
-        default: { m = edge(v, soft.x); }
+        default: { m = edge(v, round); }
     }
+    m *= seen;
     return select(m, 1.0 - m, P[w + W_INVERT] != 0.0) * P[w + W_OPACITY];
 }
 

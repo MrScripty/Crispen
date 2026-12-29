@@ -6,7 +6,7 @@ use std::time::Duration;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Corrector, Curve, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
+    Corrector, Curve, Placed, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
 };
 use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
@@ -157,42 +157,31 @@ impl Viewer {
 
 /// From window space to the screen.
 struct Placement {
+    at: Placed,
     center: [f32; 2],
-    size: [f32; 2],
-    cos: f32,
-    sin: f32,
     height: f32,
 }
 
 impl Placement {
     fn new(w: &Window, frame: u32, image: Rect) -> Self {
-        let (c, size, rotation) = w.placed(frame);
-        let (sin, cos) = rotation.to_radians().sin_cos();
+        let at = w.placed(frame);
+        let c = at.center;
         Self {
+            at,
             center: [image.x + c[0] * image.w, image.y + c[1] * image.h],
-            size,
-            cos,
-            sin,
             height: image.h,
         }
     }
     fn screen(&self, p: [f32; 2]) -> [f32; 2] {
-        let (u, v) = (
-            p[0] * self.size[0] * self.height,
-            p[1] * self.size[1] * self.height,
-        );
-        [
-            self.center[0] + u * self.cos - v * self.sin,
-            self.center[1] + u * self.sin + v * self.cos,
-        ]
+        let d = self.at.outward(p);
+        [0, 1].map(|k| self.center[k] + d[k] * self.height)
     }
-    /// A screen movement in window units.
-    fn local(&self, d: [f32; 2]) -> [f32; 2] {
-        let (x, y) = (d[0] / self.height, d[1] / self.height);
-        [
-            (x * self.cos + y * self.sin) / self.size[0],
-            (y * self.cos - x * self.sin) / self.size[1],
-        ]
+    /// How far a point of the window goes in window units when it is dragged on screen.
+    fn moved(&self, p: [f32; 2], drag: [f32; 2]) -> [f32; 2] {
+        let s = self.screen(p);
+        let to = [0, 1].map(|k| (s[k] + drag[k] - self.center[k]) / self.height);
+        let to = self.at.inward(to).unwrap_or(p);
+        [to[0] - p[0], to[1] - p[1]]
     }
 }
 
@@ -900,7 +889,7 @@ impl App {
 
     /// Advance a running window track by one frame.
     pub(crate) fn track(&mut self, s: &mut Session) {
-        let Some(t) = &self.tracking else { return };
+        let Some(t) = &mut self.tracking else { return };
         let [first, last] = span(s, t.target.clip);
         let from = self.frame;
         let to = if t.forward {
@@ -912,9 +901,19 @@ impl App {
             self.tracking = None;
             return;
         };
-        match s.track_step(t.target, t.node, t.window, from, to, Some(&t.key)) {
-            Ok(Some(_)) => self.frame = to,
-            Ok(None) => {
+        // A window that started from another frame, or was moved by hand, starts anew.
+        let mut step = || {
+            let mut tracker = match t.tracker.take() {
+                Some(tracker) => tracker,
+                None => s.start_tracking(t.target, t.node, t.window, from, self.follows)?,
+            };
+            let found = s.track_step(&mut tracker, to, Some(&t.key))?;
+            t.tracker = Some(tracker);
+            Ok::<_, crispen::Error>(found)
+        };
+        match step() {
+            Ok(true) => self.frame = to,
+            Ok(false) => {
                 self.tracking = None;
                 self.say(format!("Tracking lost the content at frame {}", to + 1));
             }
@@ -1042,7 +1041,7 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
             let mut remove = None;
             for (i, p) in points.iter_mut().enumerate() {
                 let (moved, right) = handle("point", i, at.screen(*p), BRIGHT);
-                if let Some(d) = moved.map(|d| at.local(d)) {
+                if let Some(d) = moved.map(|d| at.moved(*p, d)) {
                     *p = [p[0] + d[0], p[1] + d[1]];
                 }
                 remove = remove.or(right.then_some(i));
@@ -1056,7 +1055,7 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
                 for k in [2, 4] {
                     let tip = [p[0] + p[k], p[1] + p[k + 1]];
                     if let (Some(d), _) = handle("tangent", i * 2 + k / 4, at.screen(tip), DIM) {
-                        let d = at.local(d);
+                        let d = at.moved(tip, d);
                         // Both sides stay in line, so the outline stays smooth.
                         let other = 6 - k;
                         (p[k], p[k + 1]) = (p[k] + d[0], p[k + 1] + d[1]);
@@ -1065,7 +1064,7 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
                     }
                 }
                 if let (Some(d), _) = handle("point", i, at.screen([p[0], p[1]]), BRIGHT) {
-                    let d = at.local(d);
+                    let d = at.moved([p[0], p[1]], d);
                     (p[0], p[1]) = (p[0] + d[0], p[1] + d[1]);
                 }
             }
@@ -1081,7 +1080,7 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
         let e = if drawn { 1.08 } else { 1.0 };
         for (i, (x, y)) in [(e, 0.0), (0.0, e), (e, e)].into_iter().enumerate() {
             if let (Some(d), _) = handle("size", i, at.screen([x, y]), ACCENT) {
-                let d = at.local(d);
+                let d = at.moved([x, y], d);
                 let grow = |v: f32| (1.0 + v).max(0.05);
                 let (kx, ky) = match i {
                     0 => (grow(d[0]), 1.0),
@@ -1096,7 +1095,9 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
         }
     }
     let top = at.screen([0.0, if gradient { 0.0 } else { -1.0 }]);
-    let turn = [top[0] + at.sin * 26.0, top[1] - at.cos * 26.0];
+    let up = at.screen([0.0, -1.0]);
+    let up = [up[0] - at.center[0], up[1] - at.center[1]];
+    let turn = [0, 1].map(|k| top[k] + up[k] / up[0].hypot(up[1]).max(1e-3) * 26.0);
     ui.d.line(top, turn, 1.0, DIM);
     let mut handle = |name: &str, p: [f32; 2], color| {
         let res = ui.interact(

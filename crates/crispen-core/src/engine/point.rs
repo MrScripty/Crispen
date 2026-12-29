@@ -980,9 +980,25 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
         s.y * px - q.f(w + window::CENTER + 1),
     );
     let (cs, sn) = (q.f(w + window::COS), q.f(w + window::SIN));
-    let (u, v) = (x * cs + y * sn, y * cs - x * sn);
+    let (mut u, mut v) = (x * cs + y * sn, y * cs - x * sn);
+    // How much of the window a pixel covers along its axes.
+    let mut fine = [px; 2];
+    let mut seen = 1.0;
+    if q.f(w + window::BENT) != 0.0 {
+        let m = q.m3(w + window::PLANE);
+        let far = m[6] * x + m[7] * y + m[8];
+        // Nothing lies behind the horizon.
+        seen = if far > 1e-4 { 1.0 } else { 0.0 };
+        let far = far.max(1e-4);
+        u = (m[0] * x + m[1] * y + m[2]) / far;
+        v = (m[3] * x + m[4] * y + m[5]) / far;
+        fine = [(0, u), (3, v)]
+            .map(|(r, at)| px * (m[r] - at * m[6]).hypot(m[r + 1] - at * m[7]) / far);
+    }
     let (sx, sy) = (q.f(w + window::SIZE), q.f(w + window::SIZE + 1));
-    let soft = |i: usize| q.f(w + window::SOFT + i).max(px);
+    let across = [fine[0], fine[0], fine[1], fine[1]];
+    let soft = |i: usize| q.f(w + window::SOFT + i).max(across[i]);
+    let round = q.f(w + window::SOFT).max(fine[0].max(fine[1]));
     let m = match q.u(w + window::KIND) {
         0 => {
             edge(u + sx, soft(0))
@@ -994,7 +1010,7 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
             // Distance from the center in units of the radius. The center is always
             // fully selected, however soft the edge.
             let r = (u / sx).hypot(v / sy);
-            let half = soft(0) * 0.5 / sx.min(sy);
+            let half = round * 0.5 / sx.min(sy);
             1.0 - ramp((1.0 - half).max(0.0), 1.0 + half, r)
         }
         2 => {
@@ -1008,11 +1024,11 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
                     q.u(w + window::COUNT) as usize,
                     [u, v],
                 );
-                1.0 - ramp(-soft(0) * 0.5, soft(0) * 0.5, d)
+                1.0 - edge(d, round)
             }
         }
-        _ => ramp(-soft(0) * 0.5, soft(0) * 0.5, v),
-    };
+        _ => edge(v, round),
+    } * seen;
     let m = if q.f(w + window::INVERT) != 0.0 {
         1.0 - m
     } else {

@@ -1135,6 +1135,23 @@ impl App {
         };
         ui.note(r.take_top(20.0), &text, Align::Left);
         row = r.take_top(24.0);
+        let f = &mut self.follows;
+        for (j, (name, on)) in [
+            ("Pan", &mut f.pan),
+            ("Tilt", &mut f.tilt),
+            ("Zoom", &mut f.zoom),
+            ("Rotate", &mut f.rotate),
+            ("Perspective", &mut f.perspective),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ui.toggle(row.column(j, 5, 6.0), name, *on) {
+                *on ^= true;
+            }
+        }
+        r.take_top(6.0);
+        row = r.take_top(24.0);
         let running = self.tracking.is_some();
         for (j, (name, forward)) in [("Track back", false), ("Track forward", true)]
             .into_iter()
@@ -1150,6 +1167,7 @@ impl App {
                     node: self.node,
                     window: i,
                     forward,
+                    tracker: None,
                     key,
                 });
             }

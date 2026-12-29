@@ -296,7 +296,11 @@ fn a_window_follows_a_moving_object() {
         })
     })
     .unwrap();
-    assert_eq!(s.track_window(t, 1, 0, 0, 7).unwrap(), 7);
+    assert_eq!(
+        s.track_window(t, 1, 0, [0, 7], TrackMotions::default())
+            .unwrap(),
+        7
+    );
     let w = &s
         .project()
         .grade(t)
@@ -305,7 +309,7 @@ fn a_window_follows_a_moving_object() {
         .corrector(1)
         .unwrap()
         .windows[0];
-    let (c, _, _) = w.placed(7);
+    let c = w.placed(7).center;
     assert!(
         (c[0] * 320.0 - 128.0).abs() < 1.0 && (c[1] * 180.0 - 94.0).abs() < 1.0,
         "{c:?}"
@@ -321,6 +325,100 @@ fn a_window_follows_a_moving_object() {
             .windows[0]
             .track
             .is_empty()
+    );
+}
+
+/// A sign that turns away from the camera: the window's corners stay on the sign's,
+/// and the grade ends where the sign does.
+#[test]
+fn a_window_follows_a_sign_in_perspective() {
+    let d = Dir::new("sign");
+    let mut s = Session::new();
+    const LAST: u32 = 20;
+    // Where a point of the sign is, in pixels, and the other way.
+    let turn = |n: u32| (n as f32 / LAST as f32 * 50.0).to_radians().sin_cos();
+    let seen = move |n: u32, x: f32, y: f32| {
+        let (sin, cos) = turn(n);
+        let far = 1.0 + x * sin / 300.0;
+        [160.0 + n as f32 + x * cos / far, 90.0 + y / far]
+    };
+    let sign = move |n: u32, x: u32, y: u32| {
+        let (sin, cos) = turn(n);
+        let (u, v) = (x as f32 - 160.0 - n as f32, y as f32 - 90.0);
+        let a = u / (cos - u * sin / 300.0);
+        (a, v * (1.0 + a * sin / 300.0))
+    };
+    let frame = move |n: u32, x: u32, y: u32| {
+        let (u, v) = sign(n, x, y);
+        let on = u.abs() < 80.0 && v.abs() < 50.0;
+        let v = if on {
+            0.5 + 0.2 * (u * 0.4).sin() * (v * 0.35).cos() + 0.1 * (u * 0.13 + v * 0.2).sin()
+        } else {
+            0.2
+        };
+        [v; 3]
+    };
+    let clip = s.import(&d.sequence(LAST + 1, frame), None).unwrap();
+    let t = Target::clip(clip);
+    let window = Window {
+        shape: WindowShape::Linear { softness: [0.0; 4] },
+        size: [80.0 / 180.0, 50.0 / 180.0],
+        ..Default::default()
+    };
+    s.edit_node(t, 1, None, |c| c.windows.push(window.clone()))
+        .unwrap();
+    let off = |s: &Session, n: u32| {
+        let at = s
+            .project()
+            .grade(t)
+            .unwrap()
+            .graph
+            .corrector(1)
+            .unwrap()
+            .windows[0]
+            .placed(n);
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0f32]];
+        let errors = corners.map(|p| {
+            let o = at.outward(p);
+            let q = seen(n, p[0] * 80.0, p[1] * 50.0);
+            let x = at.center[0] * 320.0 + o[0] * 180.0;
+            (x - q[0]).hypot(at.center[1] * 180.0 + o[1] * 180.0 - q[1])
+        });
+        errors.into_iter().fold(0.0, f32::max)
+    };
+    let all = TrackMotions::default();
+    assert_eq!(s.track_window(t, 1, 0, [0, LAST], all).unwrap(), LAST);
+    let worst = (0..=LAST).map(|n| off(&s, n)).fold(0.0, f32::max);
+    assert!(worst < 1.0, "off by {worst} pixels");
+    // Without perspective the corners cannot fit.
+    s.undo();
+    let flat = TrackMotions {
+        perspective: false,
+        ..all
+    };
+    s.track_window(t, 1, 0, [0, LAST], flat).unwrap();
+    assert!(off(&s, LAST) > 8.0);
+    s.undo();
+    // Only across: neither size nor shape change.
+    let across = TrackMotions {
+        tilt: false,
+        zoom: false,
+        rotate: false,
+        ..flat
+    };
+    s.track_window(t, 1, 0, [0, 5], across).unwrap();
+    let at = s
+        .project()
+        .grade(t)
+        .unwrap()
+        .graph
+        .corrector(1)
+        .unwrap()
+        .windows[0]
+        .placed(5);
+    assert!(
+        at.size == window.size && at.center[1] == 0.5 && at.center[0] > 0.5,
+        "{at:?}"
     );
 }
 

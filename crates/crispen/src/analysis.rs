@@ -1,7 +1,8 @@
 use crispen_core::color::Transfer;
 use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::grade::*;
-use crispen_core::track::{Motion, Pyramid, estimate};
+use crispen_core::math::mul;
+use crispen_core::track::Follower;
 use crispen_core::{ColorSpace, Image};
 use crispen_core::{analyze, chart, matching};
 use serde::Serialize;
@@ -381,64 +382,84 @@ impl Session {
         })
     }
 
-    /// Follow a window's content to an adjacent frame and record the movement.
-    /// `None` means the content could not be found and nothing was recorded.
-    pub fn track_step(
+    /// Get ready to follow a window's content from `frame` on.
+    pub fn start_tracking(
         &mut self,
-        t: Target,
+        target: Target,
         node: NodeId,
         window: usize,
-        from: u32,
-        to: u32,
-        merge: Option<&str>,
-    ) -> Result<Option<Motion>> {
-        let find = |c: &Corrector| {
-            c.windows
-                .get(window)
-                .cloned()
-                .ok_or_else(|| not_found("window", window))
+        frame: u32,
+        motions: TrackMotions,
+    ) -> Result<WindowTracker> {
+        let w = self
+            .project()
+            .grade(target)?
+            .graph
+            .corrector(node)?
+            .windows
+            .get(window)
+            .cloned()
+            .ok_or_else(|| not_found("window", window))?;
+        let picture = self.tracking_picture(target.clip, frame)?;
+        let [width, height] = [picture.width, picture.height].map(|v| v as f32);
+        let at = w.placed(frame);
+        let round = matches!(w.shape, WindowShape::Circle { .. });
+        let inside = move |x: f32, y: f32| {
+            let offset = [
+                (x + 0.5 - at.center[0] * width) / height,
+                (y + 0.5 - at.center[1] * height) / height,
+            ];
+            at.inward(offset).is_some_and(|[u, v]| {
+                if round {
+                    u * u + v * v < 1.0
+                } else {
+                    u.abs() < 1.0 && v.abs() < 1.0
+                }
+            })
         };
-        let w = find(self.project().grade(t)?.graph.corrector(node)?)?;
+        let start = w.track_at(frame).unwrap_or(TrackSample::still(frame));
+        Ok(WindowTracker {
+            target,
+            node,
+            window,
+            center: w.center,
+            start: TrackSample { frame, ..start },
+            last: start.rotation,
+            size: [width, height],
+            follower: Follower::new(&picture, inside, motions.perspective),
+            motions,
+        })
+    }
+
+    /// The picture that windows are tracked in: the shot as it came.
+    fn tracking_picture(&mut self, clip: ClipId, frame: u32) -> Result<Arc<Image>> {
         let mut o = FrameOptions::fit(TRACK, TRACK).view(FrameView::Ungraded);
         o.timeline_signal = true;
-        let mut picture = |frame| {
-            let f = self.render(t.clip, frame, &o)?;
-            self.read(&f)
+        let f = self.render(clip, frame, &o)?;
+        self.read(&f)
+    }
+
+    /// Follow the window's content to the next frame and record the movement. `false`
+    /// means the content could not be found and nothing was recorded.
+    pub fn track_step(
+        &mut self,
+        tracker: &mut WindowTracker,
+        to: u32,
+        merge: Option<&str>,
+    ) -> Result<bool> {
+        let picture = self.tracking_picture(tracker.target.clip, to)?;
+        let Some(sample) = tracker.follow(&picture, to) else {
+            return Ok(false);
         };
-        let (a, b) = (picture(from)?, picture(to)?);
-        let (width, height) = (a.width as f32, a.height as f32);
-        let (center, size, rotation) = w.placed(from);
-        let at = [center[0] * width, center[1] * height];
-        let (sn, cs) = rotation.to_radians().sin_cos();
-        let round = matches!(w.shape, WindowShape::Circle { .. });
-        let inside = |x: f32, y: f32| {
-            let (dx, dy) = ((x - at[0]) / height, (y - at[1]) / height);
-            let (u, v) = ((dx * cs + dy * sn) / size[0], (dy * cs - dx * sn) / size[1]);
-            if round {
-                u * u + v * v < 1.0
-            } else {
-                u.abs() < 1.0 && v.abs() < 1.0
-            }
-        };
-        let Some(m) = estimate(&Pyramid::new(&a), &Pyramid::new(&b), at, inside)
-            .filter(|m| m.confidence > 0.3)
-        else {
-            return Ok(None);
-        };
-        let scale = size[0] / w.size[0];
-        let sample = |frame, m: Option<Motion>| TrackSample {
-            frame,
-            dx: center[0] - w.center[0] + m.map_or(0.0, |m| m.dx / width),
-            dy: center[1] - w.center[1] + m.map_or(0.0, |m| m.dy / height),
-            scale: scale * m.map_or(1.0, |m| m.scale),
-            rotation: rotation - w.rotation + m.map_or(0.0, |m| m.rotation),
-        };
-        self.edit_node(t, node, merge, |c| {
-            let track = &mut c.windows[window].track;
-            track.retain(|s| s.frame != from && s.frame != to);
-            track.extend([sample(from, None), sample(to, Some(m))]);
+        let (start, window) = (tracker.start, tracker.window);
+        self.edit_node(tracker.target, tracker.node, merge, |c| {
+            let Some(w) = c.windows.get_mut(window) else {
+                return;
+            };
+            w.track.retain(|s| s.frame != start.frame && s.frame != to);
+            w.track.extend([start, sample]);
         })?;
-        Ok(Some(m))
+        Ok(true)
     }
 
     /// Track from one frame to another, in either direction, as one undo step.
@@ -448,21 +469,100 @@ impl Session {
         t: Target,
         node: NodeId,
         window: usize,
-        from: u32,
-        to: u32,
+        [from, to]: [u32; 2],
+        motions: TrackMotions,
     ) -> Result<u32> {
         let key = format!("track {t:?} {node} {window} {from} {}", self.revision());
+        let mut tracker = self.start_tracking(t, node, window, from, motions)?;
         let mut at = from;
         while at != to {
             let next = if to > at { at + 1 } else { at - 1 };
-            if self
-                .track_step(t, node, window, at, next, Some(&key))?
-                .is_none()
-            {
+            if !self.track_step(&mut tracker, next, Some(&key))? {
                 break;
             }
             at = next;
         }
         Ok(at)
+    }
+}
+
+/// Which movements a window follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackMotions {
+    pub pan: bool,
+    pub tilt: bool,
+    pub zoom: bool,
+    pub rotate: bool,
+    /// Turning in space, for signs, screens, walls and faces.
+    pub perspective: bool,
+}
+
+impl Default for TrackMotions {
+    fn default() -> Self {
+        Self {
+            pan: true,
+            tilt: true,
+            zoom: true,
+            rotate: true,
+            perspective: true,
+        }
+    }
+}
+
+/// Follows a window through a shot, frame by frame.
+pub struct WindowTracker {
+    target: Target,
+    node: NodeId,
+    window: usize,
+    motions: TrackMotions,
+    follower: Follower,
+    /// Of the picture that is followed.
+    size: [f32; 2],
+    /// Center of the window without its track.
+    center: [f32; 2],
+    start: TrackSample,
+    /// The last rotation, to go on counting beyond half a turn.
+    last: f32,
+}
+
+impl WindowTracker {
+    fn follow(&mut self, picture: &Image, frame: u32) -> Option<TrackSample> {
+        let found = self.follower.follow(picture)?;
+        let [width, height] = self.size.map(f64::from);
+        // Positions here count from the picture's corner, there from the middle of its
+        // first pixel.
+        let place = |x: f64, y: f64| [[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]];
+        let plane = mul(&place(0.5, 0.5), &mul(&found.plane, &place(-0.5, -0.5)));
+        let s = self.start;
+        let own = [
+            self.center[0] as f64 * width,
+            self.center[1] as f64 * height,
+        ];
+        let from = place(own[0] + s.dx as f64 * width, own[1] + s.dy as f64 * height);
+        let heights = [[height, 0.0, 0.0], [0.0, height, 0.0], [0.0, 0.0, 1.0]];
+        let m = mul(&plane, &mul(&from, &mul(&heights, &s.plane())));
+        if m[2][2] <= 0.0 {
+            return None;
+        }
+        let m = m.map(|r| r.map(|v| v / m[2][2]));
+        let (x, y) = (m[0][2], m[1][2]);
+        let moved = [(x - own[0]) / width, (y - own[1]) / height].map(|v| v as f32);
+        let row = |r: usize, at: f64| [0, 1].map(|k| (m[r][k] - at * m[2][k]) / height);
+        let ([a, b], [c, d]) = (row(0, x), row(1, y));
+        let centered = [[a, b, 0.0], [c, d, 0.0], [m[2][0], m[2][1], 1.0]];
+        let mut t = TrackSample::from_plane(frame, moved, &centered)?;
+        t.rotation += ((self.last - t.rotation) / 360.0).round() * 360.0;
+        self.last = t.rotation;
+        let on = &self.motions;
+        let keep = |on: bool, new: f32, old: f32| if on { new } else { old };
+        Some(TrackSample {
+            frame,
+            dx: keep(on.pan, t.dx, s.dx),
+            dy: keep(on.tilt, t.dy, s.dy),
+            scale: keep(on.zoom, t.scale, s.scale),
+            rotation: keep(on.rotate, t.rotation, s.rotation),
+            stretch: if on.perspective { t.stretch } else { s.stretch },
+            tilt: if on.perspective { t.tilt } else { s.tilt },
+        })
     }
 }

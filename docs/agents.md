@@ -83,6 +83,10 @@ crispen-rpc call get_exports
   may take a sudden movement for a cut, so look at the first frame of each shot.
 - `stabilize_clip` steadies a shaky clip; repeat it until `complete` is true.
   Track windows after that, since steadying moves the picture under them.
+- `track_window` makes a window follow what is under it, also when a flat thing such as
+  a sign, screen or wall turns away. Put the window on the thing itself, not on the
+  background around it. If it wobbles on something round or with little texture, turn
+  `perspective` off, or `zoom` and `rotate` too. `reached` tells where it lost its hold.
 - To give several clips one adjustment that stays common, share a node:
   `update_node` or `add_node` with the same `shared` name. For a one-time copy use
   `copy_node`, or `copy_grade`, which with `append` keeps what is there.
