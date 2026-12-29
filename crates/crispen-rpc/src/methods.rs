@@ -661,9 +661,11 @@ macro_rules! params {
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum GradeScope {
+    #[serde(alias = "group_pre")]
     GroupPre,
     #[default]
     Clip,
+    #[serde(alias = "group_post")]
     GroupPost,
     Timeline,
     Textures(u32),

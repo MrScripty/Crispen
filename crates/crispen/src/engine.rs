@@ -116,6 +116,8 @@ pub struct Engine {
     backend: Backend,
     /// By path and layer.
     media: HashMap<(PathBuf, String), Media>,
+    /// What is known of files, also of those no longer open.
+    infos: HashMap<(PathBuf, String), MediaInfo>,
     /// Most recently used last.
     cache: Vec<Cached>,
     pub(crate) scenes: HashMap<PathBuf, Arc<Scene>>,
@@ -182,6 +184,7 @@ impl Engine {
         Self {
             backend,
             media: HashMap::new(),
+            infos: HashMap::new(),
             cache: Vec::new(),
             scenes: HashMap::new(),
             live: HashMap::new(),
@@ -206,6 +209,7 @@ impl Engine {
             Backend::Gpu(r) => Self::on_gpu(r.context()),
             Backend::Cpu => Self::on_cpu(),
         };
+        new.infos = self.infos.clone();
         new.scenes = self.scenes.clone();
         new.live = self.live.clone();
         #[cfg(feature = "gpu")]
@@ -312,7 +316,7 @@ impl Engine {
         if is_live(path) {
             return Ok(&self.live(path)?.info);
         }
-        Ok(self.media(path, "")?.info())
+        self.file_info(path, "")
     }
 
     /// About a file used as a matte.
@@ -321,17 +325,25 @@ impl Engine {
         if is_live(path) {
             return self.info(path);
         }
-        Ok(self.media(path, &file.layer)?.info())
+        self.file_info(path, &file.layer)
+    }
+
+    fn file_info(&mut self, path: &Path, layer: &str) -> Result<&MediaInfo> {
+        let key = (path.to_owned(), layer.to_owned());
+        if !self.infos.contains_key(&key) {
+            self.media(path, layer)?;
+        }
+        Ok(&self.infos[&key])
     }
 
     fn media(&mut self, path: &Path, layer: &str) -> Result<&mut Media> {
         let key = (path.to_owned(), layer.to_owned());
         if !self.media.contains_key(&key) {
-            // Every open video keeps a decoder process alive.
             if self.media.len() >= 32 {
                 self.media.clear();
             }
             let media = Media::open_layer(path, layer)?;
+            self.infos.insert(key.clone(), media.info().clone());
             self.media.insert(key.clone(), media);
         }
         Ok(self.media.get_mut(&key).expect("just inserted"))
@@ -340,6 +352,7 @@ impl Engine {
     /// Forget a file, for example because it changed on disk.
     pub fn forget(&mut self, path: &Path) {
         self.media.retain(|(p, _), _| p != path);
+        self.infos.retain(|(p, _), _| p != path);
         self.scenes.remove(path);
         #[cfg(feature = "gpu")]
         self.stages.remove(path);

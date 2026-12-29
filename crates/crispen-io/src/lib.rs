@@ -17,6 +17,7 @@ mod media;
 mod mov;
 mod nvenc;
 mod raster;
+mod running;
 mod sound;
 mod split;
 mod still;
