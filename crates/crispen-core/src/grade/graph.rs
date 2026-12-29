@@ -204,6 +204,8 @@ impl Node {
 pub enum GraphError {
     #[error("node {0} does not exist")]
     UnknownNode(NodeId),
+    #[error("this grade has no nodes yet; add one")]
+    NoNodes,
     #[error("node {0} is not a corrector")]
     NotACorrector(NodeId),
     #[error("connecting these nodes would create a loop")]
@@ -252,14 +254,20 @@ impl NodeGraph {
         self.nodes
             .iter()
             .find(|n| n.id == id)
-            .ok_or(GraphError::UnknownNode(id))
+            .ok_or_else(|| self.missing(id))
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, GraphError> {
-        self.nodes
-            .iter_mut()
-            .find(|n| n.id == id)
-            .ok_or(GraphError::UnknownNode(id))
+        let missing = self.missing(id);
+        let mut all = self.nodes.iter_mut();
+        all.find(|n| n.id == id).ok_or(missing)
+    }
+
+    fn missing(&self, id: NodeId) -> GraphError {
+        match self.nodes.is_empty() {
+            true => GraphError::NoNodes,
+            false => GraphError::UnknownNode(id),
+        }
     }
 
     pub fn corrector(&self, id: NodeId) -> Result<&Corrector, GraphError> {

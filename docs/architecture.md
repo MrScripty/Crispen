@@ -153,6 +153,20 @@ planes go straight to the GPU and are converted there. Exports go the other way:
 the GPU packs the planes for the encoder (`to_yuv`, tested against
 `YuvFormat::encode`), and rendering, reading back and encoding overlap.
 
+An FFmpeg process of 4K HEVC keeps one to two gigabytes. All decoders of a program
+share a budget of a sixteenth of the memory (`crispen-io/src/running.rs`): the ones
+unused for longest end when another needs the room, and all after half a minute
+without use. The next frame starts one again.
+
+Log curves have no tag in video files. `crispen-io/src/camera.rs` reads them, and
+Sony's timecode, from the notes that Sony and Panasonic cameras add.
+
+Shot match (`crispen-core/src/matching.rs`) was measured on shots of seven shoots,
+each changed by random camera settings and matched to another part of the same shot.
+On shoots left out of its regression the mean error in OKLab (×100) was 5.7; it was
+7.4 without a match and 8.8 with levels alone, the method before. It is weakest under
+colored stage light, where no match is often better.
+
 Progressive ProRes, 422 and 4444, skips FFmpeg's codec. `crispen-io/src/mov.rs` reads the
 coded frames from the file, `crispen-core/src/prores.rs` finds their slices, and
 shaders decode them; anything the parser does not accept goes to FFmpeg. The

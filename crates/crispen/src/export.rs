@@ -10,6 +10,7 @@ use crispen_io::{
 };
 use serde::{Deserialize, Serialize};
 
+use crispen_core::edl;
 use crispen_core::engine::plan::Eyes;
 use crispen_core::yuv::YuvFormat;
 
@@ -130,6 +131,17 @@ impl Worker {
             let _ = t.join();
         }
     }
+}
+
+/// Of an export's first frame: as in the source, so that an editing program can put the
+/// shot in its place, or the usual start of a film.
+fn timecode(info: &MediaInfo, first: u32, joined: bool) -> Option<String> {
+    if joined {
+        return Some("01:00:00:00".into());
+    }
+    let start = info.timecode.as_deref()?;
+    let n = edl::frames_at(start, info.fps)? + first;
+    edl::timecode(n, info.fps, start.contains(';'))
 }
 
 /// A render running on its own thread. It ends early with [`ExportJob::cancel`],
@@ -389,6 +401,7 @@ impl ExportJob {
                                     fps: info.fps,
                                     space: looks.space,
                                     audio,
+                                    timecode: timecode(info, first, sound.is_some()),
                                     mastering: looks.mastering,
                                     coded: matches!(px, Ready::Coded(_)),
                                 };

@@ -1465,6 +1465,7 @@ fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
         (JobState::Done, 64)
     );
     let mut film = Media::open(&out).unwrap();
+    assert_eq!(film.info().timecode.as_deref(), Some("01:00:00:00"));
     let mut value = |n: u32| {
         let v = film.read(n).unwrap().to_image().at(32, 18)[1];
         // Back to the number of the frame it came from.

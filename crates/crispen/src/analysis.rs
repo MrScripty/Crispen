@@ -3,7 +3,7 @@ use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::grade::*;
 use crispen_core::track::{Motion, Pyramid, estimate};
 use crispen_core::{ColorSpace, Image};
-use crispen_core::{analyze, chart};
+use crispen_core::{analyze, chart, matching};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -238,7 +238,7 @@ impl Session {
         let r = self.read(&r)?;
         let r = self.converted(&r, space);
         self.analyze(t, node, frame, |image, _, p| {
-            analyze::match_reference(image, &r, p)
+            matching::match_reference(image, &r, p)
         })
     }
 

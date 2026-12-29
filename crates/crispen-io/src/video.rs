@@ -741,6 +741,8 @@ pub struct VideoOptions<'a> {
     /// How the frames' code values are encoded; written into the file's tags.
     pub space: ColorSpace,
     pub audio: Option<Audio<'a>>,
+    /// Of the first frame, like `01:00:00:00`.
+    pub timecode: Option<String>,
     /// Written into H.265 and ProRes 422 HQ files.
     pub mastering: Option<Mastering>,
     /// Frames come as finished ProRes of this format, for [`VideoWriter::write_coded`].
@@ -934,6 +936,9 @@ impl VideoWriter {
             }
             c.args(arguments);
             tagged(&mut c);
+        }
+        if let Some(t) = &o.timecode {
+            c.args(["-timecode", t]);
         }
         c.args([
             "-movflags",

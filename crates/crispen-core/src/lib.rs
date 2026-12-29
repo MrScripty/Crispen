@@ -19,6 +19,7 @@ pub mod grade;
 pub mod image;
 pub mod lut;
 pub mod mask;
+pub mod matching;
 pub mod math;
 pub mod prores;
 pub mod scopes;
