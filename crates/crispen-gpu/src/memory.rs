@@ -71,7 +71,6 @@ const DRAWN: u32 = GIVEN + 4;
 const SMALLER: u32 = DRAWN + (PICTURE_SIDE * PICTURE_SIDE) as u32;
 const NOTE_TOTAL: u32 = SMALLER + 512 * 512 + 256 * 256 * 4 + 128 * 128 * 16;
 
-
 /// Three layers that the processor is quick enough for.
 struct Answer([(Vec<f32>, Vec<f32>); 3]);
 
