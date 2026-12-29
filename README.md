@@ -284,6 +284,20 @@ below. The ACES 2.0 output matches OpenColorIO 2.6 with an average difference of
 Resolve's own differs from both by 0.0001 to 0.0006 on average.
 `cargo test -p crispen-core --test resolve` repeats a sample of these comparisons.
 
+Shot match has no settings to compare, only results. 56 pictures from seven shoots got
+a random exposure, balance, contrast and saturation, and were matched to another moment
+or part of the same shot. The mean error to the picture before that, in OKLab × 100:
+
+| | no match | Resolve's Shot Match | Crispen |
+|---|---|---|---|
+| Log pictures | 7.2 | 9.9 | 5.7 |
+| Rec.709 pictures | 6.7 | 7.7 | 5.3 |
+
+Crispen learned from shots of the same shoots. With the tested shoot left out it came to
+6.4 on log pictures, closer than Resolve in 71 percent of the pairs. Neither is sure to
+help: 36 percent of the log pictures ended further away with Crispen, 59 percent with
+Resolve.
+
 Crispen differs from Resolve on purpose here:
 
 - An object mask and a connected key limit each other, as all selections of a node do,
