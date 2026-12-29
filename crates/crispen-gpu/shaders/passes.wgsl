@@ -804,6 +804,8 @@ fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
     var k = a.a * b;
     if A.u0.x == 1u { k = clamp(join_masks(a.a, b), 0.0, 1.0); }
     if A.u0.x == 2u { k = clamp(join_masks(join_masks(a.a, 0.0), b), 0.0, 1.0); }
+    if A.u0.x == 3u { k = clamp(limit_mask(a.a, b), 0.0, 1.0); }
+    if A.u0.x == 4u { k = clamp(join_masks(join_masks(b, 0.0), a.a), 0.0, 1.0); }
     put(id, vec4<f32>(a.rgb, k));
 }
 

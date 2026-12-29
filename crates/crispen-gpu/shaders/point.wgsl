@@ -614,7 +614,11 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
             m = 1.0 - ramp(max(1.0 - half, 0.0), 1.0 + half, length(vec2<f32>(u, v) / size));
         }
         case 2u: {
-            m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), vec2<f32>(u, v)), soft.x);
+            let at = vec2<f32>(u, v);
+            let bounds = p4(w + W_BOUNDS);
+            if all(at >= bounds.xy) && all(at <= bounds.zw) {
+                m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at), soft.x);
+            }
         }
         default: { m = edge(v, soft.x); }
     }
@@ -657,8 +661,10 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
     let flags = pu(b + N_FLAGS);
     if (flags & F_KEYED) == 0u { return 1.0; }
     let windowed = pu(b + N_WINDOW_COUNT) > 0u;
-    let has_input = (flags & F_LINKED) != 0u;
+    let masked = (flags & F_MASKED) != 0u;
     let qualified = (flags & F_QUALIFIER) != 0u;
+    // The node's own mask joins the others as a connected key does.
+    let has_input = (flags & F_LINKED) != 0u || (masked && (windowed || qualified));
     var k = windows(b, site, height);
     if qualified || has_input {
         let how = p4(b + N_KEY_QUALIFIER);
@@ -669,7 +675,8 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
             q = adjust_key(finish_matte(b, q), how.xyz);
         }
         let how_input = p4(b + N_KEY_INPUT);
-        let input = adjust_key(linked, how_input.xyz);
+        let input = select(adjust_key(linked, how_input.xyz), linked, masked);
+        let input_adds = !masked && how_input.w != 0.0;
         // The first selection is joined with nothing, which bends it a little. Only a
         // qualifier alone, as it comes, is taken without that.
         if !windowed { k = select(q, input, has_input); }
@@ -679,9 +686,9 @@ fn key(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, matte: f32, linked: f
         let q_left = qualified && (windowed || has_input);
         let input_left = has_input && windowed;
         if q_left && how.w != 0.0 { k = join_masks(k, q); }
-        if input_left && how_input.w != 0.0 { k = join_masks(k, input); }
+        if input_left && input_adds { k = join_masks(k, input); }
         if q_left && how.w == 0.0 { k = limit_mask(k, q); }
-        if input_left && how_input.w == 0.0 { k = limit_mask(k, input); }
+        if input_left && !input_adds { k = limit_mask(k, input); }
     }
     k = clamp(k, 0.0, 1.0);
     if !has_input { k *= linked; }

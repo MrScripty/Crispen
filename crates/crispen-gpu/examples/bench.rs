@@ -99,6 +99,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
         ("motion blur", |c| c.motion_blur.shutter = 0.5),
+        ("circle window", |c| c.windows.push(Window::default())),
+        ("curve window", |c| {
+            let k = 0.55;
+            let points = vec![
+                [0.0, -1.0, -k, 0.0, k, 0.0],
+                [1.0, 0.0, 0.0, -k, 0.0, k],
+                [0.0, 1.0, k, 0.0, -k, 0.0],
+                [-1.0, 0.0, 0.0, k, 0.0, -k],
+            ];
+            c.windows.push(Window {
+                shape: WindowShape::Curve {
+                    points,
+                    softness: 0.1,
+                },
+                size: [0.4, 0.4],
+                ..Default::default()
+            });
+        }),
     ] {
         let mut g = NodeGraph::default();
         set(g.corrector_mut(1).expect("the first node"));

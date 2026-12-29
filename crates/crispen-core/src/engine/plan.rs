@@ -1795,13 +1795,13 @@ impl<'a> Builder<'a> {
                     (Some(own), Some(linked)) => {
                         let k = &corrector.key;
                         let f = [k.input_gain, k.input_offset, k.input_invert as u32 as f32];
-                        let mode = k.input_adds as u32;
+                        let mode = if k.input_adds { 4 } else { 3 };
                         Some(self.pass(Op::KeyMix, &[own, linked], size, &[mode], &f))
                     }
                     _ => own.or(linked),
                 };
                 let keyed = match (own, linked) {
-                    (Some(_), _) => flag::KEYED,
+                    (Some(_), _) => flag::KEYED | flag::MASKED,
                     (None, Some(_)) => flag::KEYED | flag::LINKED,
                     _ => 0,
                 };
@@ -2598,7 +2598,11 @@ impl<'a> Builder<'a> {
             WindowShape::Linear { softness } => (0.0, *softness, Vec::new()),
             WindowShape::Circle { softness } => (1.0, [*softness; 4], Vec::new()),
             WindowShape::Polygon { points, softness } => (2.0, [*softness; 4], points.clone()),
-            WindowShape::Curve { points, softness } => (2.0, [*softness; 4], flatten(points)),
+            WindowShape::Curve { points, softness } => (
+                2.0,
+                [*softness; 4],
+                curve_lines(points, size.map(|s| s * height)),
+            ),
             WindowShape::Gradient { softness } => (3.0, [*softness; 4], Vec::new()),
         };
         // An outline that encloses nothing selects nothing.
@@ -2627,11 +2631,17 @@ impl<'a> Builder<'a> {
             at + window::POINTS,
             &[self.params.len() as f32, outline.len() as f32],
         );
-        self.params.extend(
-            outline
-                .iter()
-                .flat_map(|p| [p[0] * size[0], p[1] * size[1]]),
-        );
+        let reach = soft[0].max(1.0 / height) * 0.5;
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in &outline {
+            for i in 0..2 {
+                let v = p[i] * size[i];
+                self.params.push(v);
+                bounds[i] = bounds[i].min(v - reach);
+                bounds[i + 2] = bounds[i + 2].max(v + reach);
+            }
+        }
+        self.put(at + window::BOUNDS, &bounds);
     }
 }
 
@@ -2788,28 +2798,5 @@ fn bake_warp(w: &ColorWarper) -> Vec<f32> {
 }
 
 /// Closed Bézier outline to line segments.
-fn flatten(points: &[[f32; 6]]) -> Vec<[f32; 2]> {
-    const STEPS: usize = 12;
-    let n = points.len();
-    if n < 2 {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(n * STEPS);
-    for i in 0..n {
-        let (a, b) = (points[i], points[(i + 1) % n]);
-        for s in 0..STEPS {
-            let t = s as f32 / STEPS as f32;
-            let u = 1.0 - t;
-            out.push(std::array::from_fn(|k| {
-                u * u * u * a[k]
-                    + 3.0 * u * u * t * (a[k] + a[k + 4])
-                    + 3.0 * u * t * t * (b[k] + b[k + 2])
-                    + t * t * t * b[k]
-            }));
-        }
-    }
-    out
-}
-
 /// Offsets must be exactly representable in the `f32` parameter buffer.
 const _: () = assert!(block::node::LEN * 1024 < 1 << 24);

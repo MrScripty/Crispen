@@ -5,7 +5,9 @@ use std::time::Duration;
 
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
-use crispen::core::grade::{Corrector, Curve, QualifierMode, StrokeUse, Window, WindowShape};
+use crispen::core::grade::{
+    Corrector, Curve, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
+};
 use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
 use crispen::io::MediaInfo;
@@ -192,26 +194,6 @@ impl Placement {
             (y * self.cos - x * self.sin) / self.size[1],
         ]
     }
-}
-
-fn bezier(p: &[[f32; 6]]) -> Vec<[f32; 2]> {
-    let mut out = Vec::new();
-    for i in 0..p.len() {
-        let (a, b) = (p[i], p[(i + 1) % p.len()]);
-        let c = [
-            [a[0], a[1]],
-            [a[0] + a[4], a[1] + a[5]],
-            [b[0] + b[2], b[1] + b[3]],
-            [b[0], b[1]],
-        ];
-        for j in 0..16 {
-            let t = j as f32 / 16.0;
-            let s = 1.0 - t;
-            let k = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
-            out.push([0, 1].map(|x| (0..4).map(|n| k[n] * c[n][x]).sum::<f32>()));
-        }
-    }
-    out
 }
 
 /// A window whose outline passes through positions on the picture.
@@ -979,7 +961,8 @@ impl App {
     }
 }
 
-fn outline(w: &Window) -> Vec<[f32; 2]> {
+/// `height`: of the picture on the screen.
+fn outline(w: &Window, height: f32) -> Vec<[f32; 2]> {
     match &w.shape {
         WindowShape::Circle { .. } => (0..64)
             .map(|i| (i as f32 / 64.0 * std::f32::consts::TAU).sin_cos())
@@ -987,7 +970,7 @@ fn outline(w: &Window) -> Vec<[f32; 2]> {
             .collect(),
         WindowShape::Linear { .. } => vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
         WindowShape::Polygon { points, .. } => points.clone(),
-        WindowShape::Curve { points, .. } => bezier(points),
+        WindowShape::Curve { points, .. } => curve_lines(points, w.size.map(|s| s * height)),
         WindowShape::Gradient { .. } => vec![[-3.0, 0.0], [3.0, 0.0]],
     }
 }
@@ -1018,7 +1001,10 @@ fn draw_window(ui: &mut Ui, w: &Window, frame: u32, image: Rect, on: bool) {
             let k = softness * 0.5 / w.size[0].min(w.size[1]);
             for f in [1.0 + k, (1.0 - k).max(0.0)] {
                 draw(
-                    outline(w).iter().map(|p| [p[0] * f, p[1] * f]).collect(),
+                    outline(w, image.h)
+                        .iter()
+                        .map(|p| [p[0] * f, p[1] * f])
+                        .collect(),
                     faint,
                 );
             }
@@ -1034,7 +1020,7 @@ fn draw_window(ui: &mut Ui, w: &Window, frame: u32, image: Rect, on: bool) {
         }
         _ => {}
     }
-    draw(outline(w), color);
+    draw(outline(w, image.h), color);
 }
 
 fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {

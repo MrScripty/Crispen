@@ -965,6 +965,50 @@ params! {
     }
 }
 
+/// A closed Bézier outline as straight lines that stay within a quarter of a pixel of
+/// it. `scale`: pixels per unit.
+pub fn curve_lines(points: &[[f32; 6]], scale: [f32; 2]) -> Vec<[f32; 2]> {
+    const WITHIN: f32 = 0.25;
+    const MAX_LINES: f32 = 256.0;
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let corners: [[f32; 2]; 4] = [
+            [a[0], a[1]],
+            [a[0] + a[4], a[1] + a[5]],
+            [b[0] + b[2], b[1] + b[3]],
+            [b[0], b[1]],
+        ];
+        let [p, c, d, q] = corners.map(|c| [c[0] * scale[0], c[1] * scale[1]]);
+        let straight = segment_distance(c, p, q).max(segment_distance(d, p, q)) < WITHIN;
+        // A line over 1/n of the curve is off by at most 1/8n² of its largest second
+        // derivative, which is 6 times the larger bend of its corners.
+        let bend = |i: usize| {
+            let of = |k: usize| corners[i][k] - 2.0 * corners[i + 1][k] + corners[i + 2][k];
+            (of(0) * scale[0]).hypot(of(1) * scale[1])
+        };
+        let lines = if straight {
+            1
+        } else {
+            let lines = (0.75 * bend(0).max(bend(1)) / WITHIN).sqrt().ceil();
+            lines.clamp(1.0, MAX_LINES) as usize
+        };
+        for s in 0..lines {
+            let t = s as f32 / lines as f32;
+            let u = 1.0 - t;
+            let share = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            out.push(std::array::from_fn(|k| {
+                (0..4).map(|c| share[c] * corners[c][k]).sum()
+            }));
+        }
+    }
+    out
+}
+
 impl Window {
     /// Placement at a frame: center, size and rotation with tracking applied.
     pub fn placed(&self, frame: u32) -> ([f32; 2], [f32; 2], f32) {
