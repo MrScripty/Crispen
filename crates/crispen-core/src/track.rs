@@ -264,7 +264,7 @@ fn plane_of(v: &[f64; 8]) -> Mat3 {
 /// `None` behind the horizon.
 fn map(m: &Mat3, p: [f32; 2]) -> Option<[f32; 2]> {
     let [x, y, w] = mul_vec(m, [p[0] as f64, p[1] as f64, 1.0]);
-    (w > 1e-6).then(|| [(x / w) as f32, (y / w) as f32])
+    (w > 1e-6).then_some([(x / w) as f32, (y / w) as f32])
 }
 
 /// What a step in x and y at a position becomes: `[xx, xy, yx, yy]`.
