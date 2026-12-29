@@ -521,6 +521,30 @@ fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
     return clamp(1.0 - (d - reach) / max(soft, 1e-4), 0.0, 1.0);
 }
 
+fn from_stroke(at: u32, p: vec2<f32>) -> f32 {
+    // Everything inside the outline is as good as a sample.
+    return max(polygon_distance(pu(at + S_POINTS), pu(at + S_COUNT), p), 0.0);
+}
+
+fn near_stroke(b: u32, at: u32, p: vec2<f32>) -> f32 {
+    let fade = p2(at + S_NEAR);
+    let steps = P[b + N_Q_STEPS];
+    let d = from_stroke(at, p);
+    if steps == 0.0 { return falloff(d, fade.x, fade.y); }
+    let full = P[b + N_Q_FULL];
+    if d > max(full, fade.x + fade.y) + 1.5 / steps { return 0.0; }
+    // Between the entries of a table.
+    let cell = floor(p * steps);
+    let part = p * steps - cell;
+    var entry: vec4<f32>;
+    for (var i = 0u; i < 4u; i++) {
+        let d = from_stroke(at, (cell + vec2<f32>(f32(i & 1u), f32(i >> 1u))) / steps);
+        entry[i] = select(falloff(d, fade.x, fade.y), 1.0, d <= full);
+    }
+    let rows = mix(entry.xz, entry.yw, part.x);
+    return mix(rows.x, rows.y, part.y);
+}
+
 fn qualify(b: u32, x: vec3<f32>) -> f32 {
     let mode = pu(b + N_Q_MODE);
     if mode == 1u {
@@ -543,11 +567,9 @@ fn qualify(b: u32, x: vec3<f32>) -> f32 {
     var k = 0.0;
     for (var i = 0u; i < n; i++) {
         let at = first + i * S_LEN;
-        // Everything inside the outline is as good as a sample.
-        let d = max(polygon_distance(pu(at + S_POINTS), pu(at + S_COUNT), p.yz), 0.0);
-        let e = p3(at + S_LUM);
-        let lum = falloff(abs(p.x - e.x), e.y, e.z);
-        let near = falloff(d, P[at + S_NEAR], P[at + S_NEAR + 1u])
+        let e = p4(at + S_LUM);
+        let lum = falloff(abs(p.x - e.x), e.y, select(e.w, e.z, p.x < e.x));
+        let near = near_stroke(b, at, p.yz)
             * (lum + P[b + N_Q_ROUND] * lum * lum * (1.0 - lum));
         k = select(max(k, near), min(k, 1.0 - near), P[at + S_SUBTRACT] != 0.0);
     }

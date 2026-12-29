@@ -6,6 +6,7 @@ use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont as _};
 use bytemuck::{Pod, Zeroable};
 use crispen::core::color::{ColorSpace, Gamut, Transfer};
 use crispen::core::math::to_f32;
+use crispen::core::scopes;
 use crispen::gpu::wgpu;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -451,6 +452,7 @@ struct Globals {
     tf_b: [f32; 4],
     /// Columns, each padded to four.
     to_709: [[f32; 4]; 3],
+    luma: [f32; 4],
 }
 
 /// Surface values are multiples of this many nits (scRGB).
@@ -465,13 +467,21 @@ pub struct Light {
     pub space: ColorSpace,
 }
 
+/// What the scopes show.
+#[derive(Clone, Copy)]
+pub struct Measured<'a> {
+    pub bins: &'a wgpu::Buffer,
+    /// Of the picture.
+    pub size: [u32; 2],
+    pub gamut: Gamut,
+}
+
 /// What the picture and scope shapes refer to.
 #[derive(Default)]
 pub struct Inputs<'a> {
     pub picture: Option<&'a wgpu::TextureView>,
     pub reference: Option<&'a wgpu::TextureView>,
-    /// Counts, and the size of the picture they describe.
-    pub scopes: Option<(&'a wgpu::Buffer, [u32; 2])>,
+    pub scopes: Option<Measured<'a>>,
     /// Set when painting on an [`HDR_FORMAT`] surface.
     pub light: Option<Light>,
 }
@@ -494,8 +504,6 @@ pub struct Painter {
     no_scopes: wgpu::Buffer,
     frame: u32,
 }
-
-const SCOPE_WORDS: u64 = 590_848 + 65_536;
 
 fn pipeline(
     device: &wgpu::Device,
@@ -551,6 +559,7 @@ impl Painter {
             source: wgpu::ShaderSource::Wgsl(
                 [
                     crispen::gpu::TRANSFER_WGSL,
+                    &scopes::wgsl_constants(),
                     include_str!("../shaders/ui.wgsl"),
                 ]
                 .concat()
@@ -642,7 +651,11 @@ impl Painter {
             }),
             blank: texture("blank", 1, 1, wgpu::TextureFormat::Rgba32Float)
                 .create_view(&Default::default()),
-            no_scopes: buffer("no scopes", SCOPE_WORDS * 4, wgpu::BufferUsages::STORAGE),
+            no_scopes: buffer(
+                "no scopes",
+                (scopes::WORDS * 4) as u64,
+                wgpu::BufferUsages::STORAGE,
+            ),
             queue: ctx.queue.clone(),
             layout,
             module,
@@ -706,7 +719,13 @@ impl Painter {
         }
         self.queue.write_buffer(&self.items, 0, bytes);
         self.frame = (self.frame + 1) % 64;
-        let (bins, [columns, rows]) = inputs.scopes.unwrap_or((&self.no_scopes, [1, 1]));
+        let measured = inputs.scopes.unwrap_or(Measured {
+            bins: &self.no_scopes,
+            size: [1, 1],
+            gamut: Gamut::Rec709,
+        });
+        let [columns, rows] = measured.size;
+        let [r, g, b] = measured.gamut.luma();
         let plain = Light {
             white_nits: 0.0,
             space: ColorSpace::SRGB,
@@ -726,6 +745,7 @@ impl Painter {
             tf_kind: tf.kind,
             tf_a: [tf.p[0], tf.p[1], tf.p[2], tf.p[3]],
             tf_b: [tf.p[4], tf.p[5], tf.p[6], tf.p[7]],
+            luma: [r, g, b, 0.0],
             to_709: [0, 1, 2].map(|c| [m[c], m[3 + c], m[6 + c], 0.0]),
             size: size.map(|v| v as f32),
             seed: self.frame as f32,
@@ -745,7 +765,7 @@ impl Painter {
             wgpu::BindingResource::Sampler(&self.sampler),
             tex(inputs.picture.unwrap_or(&self.blank)),
             tex(inputs.reference.unwrap_or(&self.blank)),
-            bins.as_entire_binding(),
+            measured.bins.as_entire_binding(),
         ];
         let entries: Vec<_> = resources
             .into_iter()

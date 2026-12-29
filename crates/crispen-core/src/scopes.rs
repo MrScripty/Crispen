@@ -6,16 +6,39 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::space::ColorSpace;
 use crate::color::transfer::decode_rgb;
-use crate::engine::point::LUMA;
 use crate::image::Image;
-use crate::math::{apply, to_f32};
+use crate::math::{apply, dot, to_f32};
 
-pub const LEVELS: usize = 256;
+/// Every level of a 10-bit signal has a bin of its own.
+pub const LEVELS: usize = 1024;
 pub const WAVEFORM_COLUMNS: usize = 512;
-pub const VECTORSCOPE_SIZE: usize = 256;
-pub const CIE_SIZE: usize = 256;
+pub const VECTORSCOPE_SIZE: usize = 512;
+pub const CIE_SIZE: usize = 512;
 /// Largest x and y chromaticity on the CIE plot.
 pub const CIE_EXTENT: f32 = 0.9;
+
+/// Length of a measurement on the GPU: histogram, waveform, vectorscope and
+/// chromaticity one after another, in the layout of [`Scopes`].
+pub const WORDS: usize =
+    (1 + WAVEFORM_COLUMNS) * LEVELS * 4 + VECTORSCOPE_SIZE * VECTORSCOPE_SIZE + CIE_SIZE * CIE_SIZE;
+
+/// The sizes above for shaders.
+pub fn wgsl_constants() -> String {
+    let vector = (1 + WAVEFORM_COLUMNS) * LEVELS * 4;
+    let mut s = format!("const CIE_EXTENT: f32 = {CIE_EXTENT};\n");
+    for (name, v) in [
+        ("SCOPE_LEVELS", LEVELS),
+        ("WAVEFORM_COLUMNS", WAVEFORM_COLUMNS),
+        ("VECTORSCOPE_SIZE", VECTORSCOPE_SIZE),
+        ("CIE_SIZE", CIE_SIZE),
+        ("SCOPE_WAVEFORM", LEVELS * 4),
+        ("SCOPE_VECTOR", vector),
+        ("SCOPE_CIE", vector + VECTORSCOPE_SIZE * VECTORSCOPE_SIZE),
+    ] {
+        s += &format!("const {name}: u32 = {v}u;\n");
+    }
+    s
+}
 
 /// Counts gathered from one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,19 +53,28 @@ pub struct Scopes {
     pub cie: Vec<u32>,
 }
 
-/// Transfer function and matrix to XYZ, in the parameter buffer's layout.
-pub fn cie_params(space: ColorSpace) -> Vec<f32> {
+/// Transfer function, matrix to XYZ and luma weights, in the parameter buffer's
+/// layout.
+pub fn params(space: ColorSpace) -> Vec<f32> {
     let t = space.transfer.params();
     let mut p = vec![t.kind as f32];
     p.extend(t.p);
     p.extend(to_f32(&space.gamut.to_xyz_native()));
+    p.extend(space.gamut.luma());
     p
 }
 
-/// Rec.709 color difference signals of a code value, each −0.5..0.5.
-pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
-    let y = crate::math::dot(LUMA, rgb);
-    [(rgb[2] - y) / 1.8556, (rgb[0] - y) / 1.5748]
+/// Blue and red color difference signals of a code value, each −0.5..0.5, by the
+/// weights of [`crate::color::Gamut::luma`].
+pub fn chroma(luma: [f32; 3], rgb: [f32; 3]) -> [f32; 2] {
+    let y = dot(luma, rgb);
+    [(2, rgb[2]), (0, rgb[0])].map(|(k, v)| (v - y) / (2.0 * (1.0 - luma[k])))
+}
+
+/// The other way: a color without luma that has these color difference signals.
+pub fn from_chroma(luma: [f32; 3], [cb, cr]: [f32; 2]) -> [f32; 3] {
+    let (r, b) = (cr * 2.0 * (1.0 - luma[0]), cb * 2.0 * (1.0 - luma[2]));
+    [r, -(luma[0] * r + luma[2] * b) / luma[1], b]
 }
 
 fn level(v: f32) -> usize {
@@ -55,6 +87,7 @@ pub fn measure(image: &Image, space: ColorSpace) -> Scopes {
         space.transfer.params(),
         to_f32(&space.gamut.to_xyz_native()),
     );
+    let luma = space.gamut.luma();
     let mut s = Scopes {
         histogram: vec![[0; 4]; LEVELS],
         waveform: vec![[0; 4]; WAVEFORM_COLUMNS * LEVELS],
@@ -65,7 +98,7 @@ pub fn measure(image: &Image, space: ColorSpace) -> Scopes {
         let x = i % image.width as usize;
         let column = x * WAVEFORM_COLUMNS / image.width as usize;
         let c = [p[0], p[1], p[2]];
-        let values = [c[0], c[1], c[2], crate::math::dot(LUMA, c)];
+        let values = [c[0], c[1], c[2], dot(luma, c)];
         for (k, v) in values.into_iter().enumerate() {
             let l = level(v);
             s.histogram[l][k] += 1;
@@ -73,7 +106,7 @@ pub fn measure(image: &Image, space: ColorSpace) -> Scopes {
         }
         let at =
             |v: f32| ((v + 0.5).clamp(0.0, 1.0) * (VECTORSCOPE_SIZE - 1) as f32 + 0.5) as usize;
-        let [cb, cr] = chroma(c);
+        let [cb, cr] = chroma(luma, c);
         s.vectorscope[at(cr) * VECTORSCOPE_SIZE + at(cb)] += 1;
         let xyz = apply(&to_xyz, decode_rgb(&tf, c));
         let sum = xyz[0] + xyz[1] + xyz[2];
@@ -165,11 +198,12 @@ impl Scopes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::Gamut;
 
     #[test]
     fn neutral_ramp_measures_as_neutral() {
-        let img = Image::from_fn(256, 4, |x, _| {
-            let v = x as f32 / 255.0;
+        let img = Image::from_fn(LEVELS as u32, 4, |x, _| {
+            let v = x as f32 / (LEVELS - 1) as f32;
             [v, v, v, 1.0]
         });
         let s = measure(&img, ColorSpace::SRGB);
@@ -179,5 +213,24 @@ mod tests {
             st.cast_strength < 0.003 && (st.median[3] - 0.5).abs() < 0.01,
             "{st:?}"
         );
+    }
+
+    #[test]
+    fn chroma_follows_the_output() {
+        for gamut in [Gamut::Rec709, Gamut::Rec2020] {
+            let luma = gamut.luma();
+            assert!((luma.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+            // Pure blue and pure red reach the ends of their axes.
+            assert!((chroma(luma, [0.0, 0.0, 1.0])[0] - 0.5).abs() < 1e-6);
+            assert!((chroma(luma, [1.0, 0.0, 0.0])[1] - 0.5).abs() < 1e-6);
+            let c = [0.7, 0.2, 0.4];
+            let back = from_chroma(luma, chroma(luma, c));
+            let y = dot(luma, c);
+            assert!((0..3).all(|k| (back[k] + y - c[k]).abs() < 1e-6));
+        }
+        // Green is where the two standards differ most.
+        let green = |g: Gamut| chroma(g.luma(), [0.0, 1.0, 0.0]);
+        assert!((green(Gamut::Rec709)[0] + 0.3854).abs() < 1e-4);
+        assert!((green(Gamut::Rec2020)[0] + 0.3604).abs() < 1e-4);
     }
 }

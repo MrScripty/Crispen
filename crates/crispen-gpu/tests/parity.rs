@@ -831,8 +831,13 @@ fn scopes_and_quantized_readback_match_the_reference() {
     assert!(deep.iter().zip(&words).all(|(a, b)| a.abs_diff(*b) <= 12));
 
     let image = r.read(&frame).unwrap();
-    let want = scopes::measure(&image, ColorSpace::SRGB);
-    let got = r.read_scopes(&r.measure(&frame, ColorSpace::SRGB)).unwrap();
+    let wide = ColorSpace {
+        gamut: Gamut::Rec2020,
+        transfer: Transfer::Pq,
+    };
+    let [want, want_wide] = [ColorSpace::SRGB, wide].map(|s| scopes::measure(&image, s));
+    let [got, got_wide] =
+        [ColorSpace::SRGB, wide].map(|s| r.read_scopes(&r.measure(&frame, s)).unwrap());
     // A value on a bin edge may round either way.
     let moved = |a: &[u32], b: &[u32]| {
         a.iter()
@@ -845,6 +850,9 @@ fn scopes_and_quantized_readback_match_the_reference() {
     assert!(moved(got.histogram.as_flattened(), want.histogram.as_flattened()) < n / 50);
     assert!(moved(got.waveform.as_flattened(), want.waveform.as_flattened()) < n / 50);
     assert!(moved(&got.vectorscope, &want.vectorscope) < n / 50);
+    // Luma and color differences follow the output's standard.
+    assert!(moved(&got_wide.vectorscope, &want_wide.vectorscope) < n / 50);
+    assert!(moved(&got_wide.vectorscope, &want.vectorscope) > n / 10);
     assert!(moved(&got.cie, &want.cie) < n / 50);
 }
 

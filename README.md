@@ -96,7 +96,8 @@ and everything runs on the CPU.
 - **Nodes** serial, parallel, layer, outside, splitter-combiner and OpenFX
   plug-ins; per-node channels and 26 blend modes; nodes shared between clips; groups
   and a timeline grade; versions, stills, keyframes
-- **Analysis** waveform, parade, vectorscope, histogram, CIE; auto balance, auto
+- **Analysis** waveform, parade, vectorscope, histogram, CIE, with 1024 levels and
+  the color matrix of the output (Rec.709 or Rec.2020); auto balance, auto
   color, black, white and neutral pickers, shot match, 24-patch color chart match
 - **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
   old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
@@ -266,11 +267,10 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Soft clip | 0.002 | 0.002 |
 | Curves | 0.001 to 0.006 | 0.022 |
 | Qualifier, the key itself: HSL, RGB and Luma, also with edges that meet | 0.0001 | 0.0003 |
-| 3D qualifier, inside the selection: one picked color with some saturation | 0.001 to 0.004 | 0.006 to 0.02 for 99 percent of colors |
-| 3D qualifier, inside the selection: one picked color close to grey | 0.007 to 0.012 | 0.15 to 0.24 for 99 percent of colors |
-| 3D qualifier, inside the selection: Soft and Luma shapes | 0.001 to 0.009 | 0.02 |
-| 3D qualifier, inside the selection: Tight shape | 0.025 | 0.11 |
-| 3D qualifier, strokes added and taken away | 0.007 | 0.045 |
+| 3D qualifier, inside the selection: one picked color, close to grey or far from it | below 0.001 | 0.002 to 0.008; up to 0.02 if its luminance lies between two steps |
+| 3D qualifier, inside the selection: Soft and Luma shapes | below 0.001 | 0.013 |
+| 3D qualifier, inside the selection: Tight shape | 0.01 | 0.04 |
+| 3D qualifier, strokes added and taken away | 0.001 | 0.002; 0.02 for an outline across the steps |
 | Matte: every slider, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
@@ -351,9 +351,9 @@ Crispen differs from Resolve on purpose here:
 - Object masks, mattes from files and depth ranges limit the rest of a node's key by
   plain multiplication, so that their edges stay exact. How Resolve joins its Magic
   Mask has not been measured.
-- A 3D key widens picked colors to Resolve's grid of 256 steps, but fades evenly
-  around them, where Resolve interpolates between the grid's points. That shows in
-  fades of a few steps: the Tight shape, and colors close to grey.
+- A 3D key looks colors up between the points of a grid of 256 steps, as Resolve
+  does. Colors outside of the grid, with a channel below −0.055, have no key in
+  Resolve; Crispen lets it continue.
 - Color slice: Resolve leaves out changes of saturation below 0.001, Crispen makes
   them. Its hue slider at h turns colors by 180 h² degrees; Crispen takes degrees.
 - Qualifier: the symmetry of the hue range shifts its softness gradually, while in

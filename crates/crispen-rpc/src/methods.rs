@@ -509,7 +509,8 @@ methods! {
             Plot::Histogram => ScopeKind::Histogram,
             Plot::Cie => ScopeKind::Cie,
         };
-        let (w, h, px) = plot(&s.scopes(&f)?, kind);
+        let gamut = s.project().color.output.space.gamut;
+        let (w, h, px) = plot(&s.scopes(&f)?, kind, gamut);
         picture(StillFormat::Png8, w, h, px, ColorSpace::SRGB, json!({"scope_kind": kind}))
     };
     /// Read the color at a position (fractions of the picture): entering the node, as hue/saturation/luminance for the qualifier (`key`) and for the hue curves, and as finally displayed.
