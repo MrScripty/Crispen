@@ -285,6 +285,11 @@ Crispen differs from Resolve on purpose here:
 
 - An object mask and a connected key limit each other, as all selections of a node do,
   unless Add is on. Resolve adds them when the node has no window.
+- The soft edge of a curve window is equally wide all round and smooth. Resolve fades
+  between two outlines, so the width changes along the edge, and it follows the pixel
+  grid; that makes a difference of about 0.02 inside the soft edge.
+  Without softness, a drawn curve of 71,899 pixels differed in 65 of them, with its
+  handles fitted to Resolve's picture.
 - Temperature and tint work on linear light, as a filter on the lens would.
   Resolve scales the encoded signal. Tint also reaches about three times as far.
 - A positive hue angle turns red toward yellow, as in the other hue tools.

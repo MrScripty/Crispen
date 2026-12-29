@@ -967,13 +967,18 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
             1.0 - ramp((1.0 - half).max(0.0), 1.0 + half, r)
         }
         2 => {
-            let d = polygon_distance(
-                q,
-                q.u(w + window::POINTS) as usize,
-                q.u(w + window::COUNT) as usize,
-                [u, v],
-            );
-            1.0 - ramp(-soft(0) * 0.5, soft(0) * 0.5, d)
+            let bound = |i: usize| q.f(w + window::BOUNDS + i);
+            if u < bound(0) || v < bound(1) || u > bound(2) || v > bound(3) {
+                0.0
+            } else {
+                let d = polygon_distance(
+                    q,
+                    q.u(w + window::POINTS) as usize,
+                    q.u(w + window::COUNT) as usize,
+                    [u, v],
+                );
+                1.0 - ramp(-soft(0) * 0.5, soft(0) * 0.5, d)
+            }
         }
         _ => ramp(-soft(0) * 0.5, soft(0) * 0.5, v),
     };

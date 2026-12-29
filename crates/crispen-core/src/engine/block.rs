@@ -103,6 +103,9 @@ block! {
         KIND: 1, MODE: 1, INVERT: 1, OPACITY: 1,
         CENTER: 2, COS: 1, SIN: 1, SIZE: 2, SOFT: 4,
         POINTS: 1, COUNT: 1,
+        // Lowest and highest corner of an outline with its soft edge. Nothing beyond
+        // them is selected.
+        BOUNDS: 4,
     }
 }
 

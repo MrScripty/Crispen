@@ -2014,3 +2014,29 @@ fn a_connected_key_leaves_the_color_space_of_a_node_alone() {
         );
     }
 }
+
+#[test]
+fn curved_outlines_are_as_exact_as_the_picture_is_large() {
+    // A circle of four curves, a square of four straight ones.
+    let k = 0.552_284_8;
+    let circle = [
+        [0.0, -1.0, -k, 0.0, k, 0.0],
+        [1.0, 0.0, 0.0, -k, 0.0, k],
+        [0.0, 1.0, k, 0.0, -k, 0.0],
+        [-1.0, 0.0, 0.0, k, 0.0, -k],
+    ];
+    let square = [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+        .map(|[x, y]| [x, y, 0.0, 0.0, 0.0, 0.0]);
+    let corners: Vec<_> = square.iter().map(|p| [p[0], p[1]]).collect();
+    assert_eq!(curve_lines(&square, [2000.0; 2]), corners);
+    for radius in [20.0f32, 400.0, 2000.0] {
+        let lines = curve_lines(&circle, [radius; 2]);
+        for (i, a) in lines.iter().enumerate() {
+            let b = lines[(i + 1) % lines.len()];
+            let middle = ((a[0] + b[0]) * 0.5).hypot((a[1] + b[1]) * 0.5);
+            // Four Bézier curves are a circle to 0.03 percent.
+            assert!((1.0 - middle) * radius < 0.26, "{radius}: {middle}");
+        }
+        assert!(lines.len() < 220, "{radius}: {}", lines.len());
+    }
+}

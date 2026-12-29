@@ -501,6 +501,27 @@ fn every_tool_matches_the_reference() {
     let mut plain = Case::new("object", object);
     plain.tolerance = 2e-3;
     cases.push(plain);
+    for invert in [false, true] {
+        let mut curved = Case::new("curve window", |c| {
+            c.primaries.gain.master = 1.4;
+            c.windows.push(Window {
+                shape: WindowShape::Curve {
+                    points: vec![
+                        [-0.8, -0.6, 0.0, 0.0, 0.7, -0.5],
+                        [0.9, -0.2, -0.1, -0.6, 0.1, 0.6],
+                        [0.0, 0.9, 0.7, 0.1, 0.0, 0.0],
+                    ],
+                    softness: 0.08,
+                },
+                size: [0.3, 0.35],
+                rotation: 25.0,
+                invert,
+                ..Default::default()
+            });
+        });
+        curved.tolerance = 2e-3;
+        cases.push(curved);
+    }
     // An object with a window, a qualifier and a connected key.
     for i in 1..16u32 {
         let mut joined = Case::new("object with others", |c| c.windows.push(Window::default()));

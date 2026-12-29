@@ -614,7 +614,11 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
             m = 1.0 - ramp(max(1.0 - half, 0.0), 1.0 + half, length(vec2<f32>(u, v) / size));
         }
         case 2u: {
-            m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), vec2<f32>(u, v)), soft.x);
+            let at = vec2<f32>(u, v);
+            let bounds = p4(w + W_BOUNDS);
+            if all(at >= bounds.xy) && all(at <= bounds.zw) {
+                m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at), soft.x);
+            }
         }
         default: { m = edge(v, soft.x); }
     }
