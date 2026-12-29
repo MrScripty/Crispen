@@ -121,7 +121,7 @@ impl Numbers {
 pub(crate) struct Copied {
     numbers: Numbers,
     staging: wgpu::Buffer,
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
 }
 
 impl Copied {
@@ -136,13 +136,14 @@ impl Copied {
         let failed = |e: &dyn std::fmt::Display| GpuError::Readback(e.to_string());
         // Not for work that others submitted since.
         let wait = wgpu::PollType::Wait {
-            submission_index: Some(self.submission),
+            submission_index: self.submission,
             timeout: None,
         };
         ctx.device.poll(wait).map_err(|e| failed(&e))?;
         let mapped = receive.recv().map_err(|e| failed(&e))?;
         mapped.map_err(|e| failed(&e))?;
-        Ok(numbers.unpack(&staging.slice(..).get_mapped_range()))
+        let bytes = staging.slice(..).get_mapped_range();
+        Ok(numbers.unpack(&bytes.map_err(|e| failed(&e))?))
     }
 }
 

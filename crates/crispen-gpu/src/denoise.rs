@@ -230,7 +230,8 @@ impl Denoiser {
 
         let device = &ctx.device;
         let limits = device.limits();
-        let room = u64::from(limits.max_storage_buffer_binding_size)
+        let room = limits
+            .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
             .min(MEMORY);
         let numbers = Numbers::of(device);
@@ -274,8 +275,8 @@ impl Denoiser {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("denoise"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipelines = [
             "same",

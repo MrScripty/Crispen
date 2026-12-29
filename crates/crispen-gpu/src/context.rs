@@ -46,9 +46,10 @@ impl Context {
             flags.remove(wgpu::InstanceFlags::DEBUG);
             let descriptor = wgpu::InstanceDescriptor {
                 flags,
-                ..Default::default()
+                // Surfaces bring that of their window.
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
             };
-            wgpu::Instance::new(&descriptor.with_env())
+            wgpu::Instance::new(descriptor.with_env())
         };
         SHARED.get_or_init(open).clone()
     }
@@ -71,6 +72,7 @@ impl Context {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))?;
         let wanted = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
             | wgpu::Features::TIMESTAMP_QUERY

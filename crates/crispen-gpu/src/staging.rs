@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
+use wgpu::WriteOnly;
 
 /// Buffers the CPU and GPU both reach, kept for the next picture. At 6K,
 /// having the system clear new ones takes longer than filling them.
@@ -32,6 +33,18 @@ fn put(spare: &Spare, buffer: wgpu::Buffer) {
     }
 }
 
+/// Memory in parts of this size, of which the last may be shorter.
+fn parts(mut memory: WriteOnly<[u8]>, size: usize) -> Vec<WriteOnly<[u8]>> {
+    let mut parts = Vec::with_capacity(memory.len().div_ceil(size));
+    while memory.len() > size {
+        let (part, rest) = memory.split_at(size);
+        parts.push(part);
+        memory = rest;
+    }
+    parts.push(memory);
+    parts
+}
+
 impl Staging {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self {
@@ -47,7 +60,7 @@ impl Staging {
     fn send(
         &self,
         size: u64,
-        fill: impl FnOnce(&mut [u8]),
+        fill: impl FnOnce(WriteOnly<[u8]>),
         copy: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer),
     ) {
         let buffer = take(&self.up, size).unwrap_or_else(|| {
@@ -58,7 +71,12 @@ impl Staging {
                 mapped_at_creation: true,
             })
         });
-        fill(&mut buffer.slice(..).get_mapped_range_mut());
+        let mut memory = buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("spare buffers are mapped");
+        fill(memory.slice(..));
+        drop(memory);
         buffer.unmap();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         copy(&mut encoder, &buffer);
@@ -91,7 +109,7 @@ impl Staging {
     }
 
     /// Fill a whole buffer.
-    pub fn fill_buffer(&self, to: &wgpu::Buffer, fill: impl FnOnce(&mut [u8])) {
+    pub fn fill_buffer(&self, to: &wgpu::Buffer, fill: impl FnOnce(WriteOnly<[u8]>)) {
         self.send(to.size(), fill, |e, from| {
             e.copy_buffer_to_buffer(from, 0, to, 0, to.size())
         });
@@ -102,10 +120,11 @@ impl Staging {
         self.send(
             to.size(),
             |b| {
-                let parts = b[..data.len()].par_chunks_mut(PART);
+                let parts = parts(b.into_slice(..data.len()), PART);
                 parts
+                    .into_par_iter()
                     .zip(data.par_chunks(PART))
-                    .for_each(|(to, from)| to.copy_from_slice(from));
+                    .for_each(|(mut to, from)| to.copy_from_slice(from));
             },
             |e, from| e.copy_buffer_to_buffer(from, 0, to, 0, to.size()),
         );
@@ -118,9 +137,10 @@ impl Staging {
         self.send(
             stride as u64 * to.height() as u64,
             |b| {
-                b.par_chunks_exact_mut(stride)
+                parts(b, stride)
+                    .into_par_iter()
                     .zip(data.par_chunks_exact(row))
-                    .for_each(|(to, from)| to[..row].copy_from_slice(from));
+                    .for_each(|(mut to, from)| to.slice(..row).copy_from_slice(from));
             },
             |e, buffer| {
                 e.copy_buffer_to_texture(

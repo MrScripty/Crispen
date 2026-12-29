@@ -52,3 +52,7 @@ exr = "1.74"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "follow"
+required-features = ["objects"]

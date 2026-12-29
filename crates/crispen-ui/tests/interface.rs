@@ -88,6 +88,7 @@ fn screen(ctx: &Context, format: wgpu::TextureFormat) -> wgpu::Texture {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -219,7 +220,7 @@ impl Desk {
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let data = buffer.slice(..).get_mapped_range();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
         data.chunks(row as usize)
             .flat_map(|r| r[..(SIZE[0] * texel) as usize].to_vec())
             .collect()

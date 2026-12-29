@@ -111,10 +111,11 @@ impl ProRes {
         ]);
         let again_layout = bind_group_layout(&[entry(0, storage(false))]);
         let pipeline = |name, groups: &[&wgpu::BindGroupLayout]| {
+            let groups: Vec<_> = groups.iter().copied().map(Some).collect();
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("prores"),
-                bind_group_layouts: groups,
-                push_constant_ranges: &[],
+                bind_group_layouts: &groups,
+                immediate_size: 0,
             });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
@@ -193,7 +194,7 @@ impl ProRes {
         // are used again.
         let size = (head + frame.len()).next_multiple_of(1 << 20) as u64;
         let limits = device.limits();
-        let limit = limits.max_storage_buffer_binding_size as u64;
+        let limit = limits.max_storage_buffer_binding_size;
         let part_count = (l.parts.len() * kinds) as u32;
         let groups = [part_count, blocks].map(|n| n.div_ceil(GROUP));
         if [levels_size, planes_size, size].iter().any(|s| *s > limit)
@@ -204,10 +205,11 @@ impl ProRes {
 
         let [data, levels, planes] =
             [size, levels_size, planes_size].map(|size| staging.work(size));
-        staging.fill_buffer(&data, |b| {
-            b[..head].copy_from_slice(bytemuck::cast_slice(&words));
-            b[head..head + frame.len()].copy_from_slice(frame);
-            b[head + frame.len()..].fill(0);
+        staging.fill_buffer(&data, |mut b| {
+            b.slice(..head)
+                .copy_from_slice(bytemuck::cast_slice(&words));
+            b.slice(head..head + frame.len()).copy_from_slice(frame);
+            b.slice(head + frame.len()..).fill(0);
         });
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("prores"),
@@ -284,7 +286,7 @@ impl ProRes {
         let limits = device.limits();
         if words
             .iter()
-            .any(|w| *w * 4 > limits.max_storage_buffer_binding_size as u64)
+            .any(|w| *w * 4 > limits.max_storage_buffer_binding_size)
             || blocks.div_ceil(GROUP) > limits.max_compute_workgroups_per_dimension
         {
             return None;

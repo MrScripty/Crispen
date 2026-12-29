@@ -153,7 +153,9 @@ impl Machine {
     /// Whether there is room for this many groups of values.
     pub fn fits(ctx: &Context, numbers: Numbers, values: u32) -> bool {
         let limits = ctx.device.limits();
-        let most = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
         u64::from(values) * numbers.group() <= most
     }
 
@@ -220,8 +222,8 @@ impl Machine {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("network"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = |name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

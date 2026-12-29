@@ -35,7 +35,7 @@ crispen-oiio = { path = "crates/crispen-oiio" }
 crispen-scene = { path = "crates/crispen-scene", default-features = false }
 crispen-segment = { path = "crates/crispen-segment" }
 
-wgpu = "27"
+wgpu = "31"
 pollster = "0.4"
 bytemuck = { version = "1.21", features = ["derive", "extern_crate_alloc"] }
 rayon = "1.11"
