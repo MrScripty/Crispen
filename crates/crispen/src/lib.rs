@@ -32,6 +32,7 @@ mod ocio;
 mod ofx;
 mod plots;
 mod project;
+mod recovery;
 mod scene;
 mod session;
 mod shared;
@@ -64,6 +65,7 @@ pub use project::{
     Clip, ClipId, ColorSettings, Grade, Group, PROJECT_VERSION, Project, Scope, Stereo, Still,
     StillId, Target, Version,
 };
+pub use recovery::{Keeper, Lost, recovery_folder};
 pub use session::{NodePlacement, Session};
 pub use stabilize::Analyzed;
 pub use timeline::Placement;

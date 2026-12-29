@@ -14,8 +14,9 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, JobState, LightInfo,
-    NodePlacement, Project, Scope, Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
+    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, JobState, Keeper,
+    LightInfo, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId, Target, TrackMotions,
+    WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -107,6 +108,7 @@ pub(crate) fn span(s: &mut Session, clip: ClipId) -> [u32; 2] {
 enum Leaving {
     New,
     Open(PathBuf),
+    Recover,
     Quit,
 }
 
@@ -165,6 +167,9 @@ pub struct App {
     actions: Vec<Action>,
     message: Option<(String, f64)>,
     leaving: Option<Leaving>,
+    keeper: Option<Keeper>,
+    /// What programs before this one had not saved, newest first.
+    lost: Vec<Lost>,
     dialog: Option<(Ask, Receiver<Vec<PathBuf>>)>,
     /// Where the next dialog starts.
     folder: Option<PathBuf>,
@@ -289,6 +294,8 @@ impl App {
             actions: Vec::new(),
             message: None,
             leaving: None,
+            keeper: None,
+            lost: Vec::new(),
             dialog: None,
             folder: None,
             server: None,
@@ -666,10 +673,26 @@ impl App {
             Some(Leaving::Quit) => self.quit = true,
             Some(Leaving::New) => s.reset(),
             Some(Leaving::Open(p)) => s.open(&p)?,
+            Some(Leaving::Recover) if self.lost.is_empty() => {}
+            Some(Leaving::Recover) => {
+                s.recover(&self.lost[0])?;
+                let lost = self.lost.remove(0);
+                match &mut self.keeper {
+                    Some(k) => k.went_on_from(lost),
+                    None => drop(lost),
+                }
+                self.say("Recovered. Save to keep it.");
+            }
         }
         self.clip = None;
         self.thumbs.clear();
         Ok(())
+    }
+
+    /// Keep copies of unsaved work, and offer those that were left behind.
+    pub fn keep_copies(&mut self, keeper: Keeper) {
+        self.lost = keeper.lost();
+        self.keeper = Some(keeper);
     }
 
     pub fn request_quit(&mut self) {
@@ -1775,6 +1798,41 @@ impl App {
         });
     }
 
+    fn recovery_bar(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
+        let Some(lost) = self.lost.first() else {
+            return;
+        };
+        let name = (lost.saved_as.as_deref().and_then(Path::file_stem))
+            .map_or("Untitled".into(), |n| n.to_string_lossy());
+        let ago = lost.when.elapsed().unwrap_or_default().as_secs() / 60;
+        let ago = match ago {
+            0 => "less than a minute ago".into(),
+            1 => "a minute ago".into(),
+            2..60 => format!("{ago} minutes ago"),
+            60..120 => "an hour ago".into(),
+            120..2880 => format!("{} hours ago", ago / 60),
+            _ => format!("{} days ago", ago / 1440),
+        };
+        let text = format!("Crispen ended while “{name}” had unsaved changes, {ago}.");
+        ui.d.fill(r, 0.0, ACCENT_DARK);
+        let mut row = r.inset(5.0);
+        let words = rect(row.x + 8.0, row.y, row.w - 300.0, row.h);
+        ui.d.text(words, &text, NORMAL, BRIGHT, Align::Left);
+        if ui.button(row.take_right(80.0), "Later") {
+            self.lost.clear();
+            return;
+        }
+        row.take_right(6.0);
+        if ui.button(row.take_right(80.0), "Discard") {
+            self.lost.remove(0).discard();
+            return;
+        }
+        row.take_right(6.0);
+        if ui.button(row.take_right(90.0), "Recover") {
+            self.leave(s, Leaving::Recover);
+        }
+    }
+
     fn leaving_bar(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         if self.leaving == Some(Leaving::Quit) && !s.is_modified() && !exporting(s) {
             // The export has ended meanwhile.
@@ -1899,6 +1957,12 @@ impl Shell {
         if let Some(server) = self.app.server.take() {
             server.close();
         }
+        // Otherwise the window was taken away, and nobody was asked about saving.
+        if self.app.quit
+            && let Some(keeper) = self.app.keeper.take()
+        {
+            keeper.close();
+        }
     }
 
     /// Files dropped on the window.
@@ -1976,6 +2040,8 @@ impl Shell {
         app.toolbar(&mut ui, s, r.take_top(34.0));
         if app.leaving.is_some() {
             app.leaving_bar(&mut ui, s, r.take_top(34.0));
+        } else if !app.lost.is_empty() {
+            app.recovery_bar(&mut ui, s, r.take_top(34.0));
         }
         r.take_top(1.0);
         let mut bottom = r.take_bottom((r.h * 0.38).clamp(300.0, 420.0));
@@ -2048,6 +2114,8 @@ impl Shell {
                 app.say(e);
             }
         }
+        let copy = app.keeper.as_mut().and_then(|k| k.keep(s));
+        let copy = copy.map(|wait| wait.as_secs_f64());
         if !busy && !held {
             busy = app.thumbs.refresh(s, &self.painter);
         } else {
@@ -2067,8 +2135,9 @@ impl Shell {
         if exporting || searching || app.dialog.is_some() || app.server.is_some() {
             return Next::After(0.1);
         }
-        match &app.message {
-            Some((_, until)) => Next::After((until - input.time).max(0.05)),
+        let message = app.message.as_ref().map(|(_, until)| until - input.time);
+        match message.into_iter().chain(copy).reduce(f64::min) {
+            Some(wait) => Next::After(wait.max(0.05)),
             None => Next::Idle,
         }
     }

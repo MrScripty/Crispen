@@ -114,6 +114,10 @@ impl Open {
         let backend = ctx.adapter.get_info().backend;
         let defined = matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
         shell.app.hdr.offered = defined && formats.contains(&HDR_FORMAT);
+        match crispen::Keeper::new(&crispen::recovery_folder()) {
+            Ok(k) => shell.app.keep_copies(k),
+            Err(e) => tracing::warn!("no copies of unsaved work: {e}"),
+        }
         if !options.files.is_empty() {
             shell.drop_files(options.files);
         }

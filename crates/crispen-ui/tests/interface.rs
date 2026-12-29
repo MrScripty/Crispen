@@ -8,7 +8,7 @@ use crispen::core::color::{ColorSpace, Transfer};
 use crispen::core::grade::{Corrector, KeyShape, QualifierMode};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
-use crispen::{Engine, Session, Target};
+use crispen::{Engine, Keeper, Session, Target};
 use crispen_rpc::{Shared, lock};
 use crispen_ui::Shell;
 use crispen_ui::app::Ask;
@@ -356,6 +356,55 @@ fn every_panel_draws_and_edits_reach_the_project() {
         Corrector::default(),
         "looking around must not change the grade"
     );
+}
+
+#[test]
+fn unsaved_work_is_offered_after_a_crash() {
+    let Some(mut d) = Desk::new("recovery") else {
+        return;
+    };
+    let copies = d.dir.join("copies");
+    let file = exr(&d.dir, "a.exr", 0.0);
+    d.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    d.import(&[file]);
+    let written = || {
+        let folders = std::fs::read_dir(&copies).unwrap().flatten();
+        (folders.map(|f| f.path().join("copy.crispen"))).any(|f| f.exists())
+    };
+    for _ in 0..200 {
+        d.frame();
+        if written() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(written(), "a copy within seconds");
+    d.settle();
+
+    // The program ends without closing.
+    let dir = d.dir.clone();
+    let Some(mut next) = Desk::new("recovered") else {
+        return;
+    };
+    next.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    next.settle();
+    assert!(lock(&next.session).project().clips.is_empty());
+    let none = Keeper::new(&copies).unwrap();
+    assert!(none.lost().is_empty(), "still held by the first");
+    d.shell
+        .app
+        .keep_copies(Keeper::new(&dir.join("others")).unwrap());
+    next.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    next.settle();
+    next.shot("60-recovery");
+    next.click(1458.0, 51.0);
+    next.settle();
+    {
+        let s = lock(&next.session);
+        assert_eq!(s.project().clips.len(), 1);
+        assert!(s.is_modified(), "until the user saves it");
+    }
+    next.shot("61-recovered");
 }
 
 #[test]
