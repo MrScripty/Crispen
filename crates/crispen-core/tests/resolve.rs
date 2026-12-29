@@ -430,10 +430,13 @@ fn key_strokes_match_resolve() {
         let out = render_graph(&graph, &picture, space, space, None, view);
         for (x, [.., k]) in case.out.iter().enumerate() {
             let a = out.at(x as u32, 0)[0];
-            // Resolve rounds to whole steps, and half a step of the shortest fade,
-            // 10.5 steps, is 0.048.
-            // Tight fades over a single step, between whose ends Resolve interpolates.
-            let limit = if case.name == "tight" { 0.1 } else { 0.05 };
+            // Tight fades over a single step, where rounding the picture counts. The
+            // outlines lie across the steps instead of around them.
+            let limit = match &*case.name {
+                "tight" => 0.04,
+                "a wide outline" | "a triangle" => 0.025,
+                _ => 0.007,
+            };
             assert!((a - k).abs() < limit, "{} {x}: {a} {k}", case.name);
         }
     }

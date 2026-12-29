@@ -71,6 +71,10 @@ impl<'a> Params<'a> {
         [self.p[at], self.p[at + 1], self.p[at + 2]]
     }
     #[inline]
+    fn v4(&self, at: usize) -> [f32; 4] {
+        [self.p[at], self.p[at + 1], self.p[at + 2], self.p[at + 3]]
+    }
+    #[inline]
     fn m3(&self, at: usize) -> &'a [f32] {
         &self.p[at..at + 9]
     }
@@ -848,6 +852,36 @@ fn falloff(d: f32, reach: f32, soft: f32) -> f32 {
     (1.0 - (d - reach) / soft.max(1e-4)).clamp(0.0, 1.0)
 }
 
+/// How near a color is to a stroke of the 3D key, luminance aside.
+fn near_stroke(q: Params, b: usize, at: usize, p: [f32; 2]) -> f32 {
+    let (points, n) = (q.u(at + stroke::POINTS), q.u(at + stroke::COUNT));
+    // Everything inside the outline is as good as a sample.
+    let distance = |p| polygon_distance(q, points as usize, n as usize, p).max(0.0);
+    let (reach, soft) = (q.f(at + stroke::NEAR), q.f(at + stroke::NEAR + 1));
+    let steps = q.f(b + node::Q_STEPS);
+    let d = distance(p);
+    if steps == 0.0 {
+        return falloff(d, reach, soft);
+    }
+    let full = q.f(b + node::Q_FULL);
+    if d > full.max(reach + soft) + 1.5 / steps {
+        return 0.0;
+    }
+    // Between the entries of a table.
+    let cell = p.map(|v| (v * steps).floor());
+    let part: [f32; 2] = std::array::from_fn(|k| p[k] * steps - cell[k]);
+    let entry = |i: f32, j: f32| {
+        let d = distance([(cell[0] + i) / steps, (cell[1] + j) / steps]);
+        if d <= full {
+            1.0
+        } else {
+            falloff(d, reach, soft)
+        }
+    };
+    let row = |j| entry(0.0, j) + (entry(1.0, j) - entry(0.0, j)) * part[0];
+    row(0.0) + (row(1.0) - row(0.0)) * part[1]
+}
+
 /// Raw qualifier matte of a node-space color.
 pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let mode = q.u(b + node::Q_MODE);
@@ -877,14 +911,11 @@ pub fn qualify(q: Params, b: usize, x: Rgb) -> f32 {
     let mut k = 0.0f32;
     for i in 0..q.u(b + node::Q_COUNT) as usize {
         let at = first + i * stroke::LEN;
-        let (points, n) = (q.u(at + stroke::POINTS), q.u(at + stroke::COUNT));
-        // Everything inside the outline is as good as a sample.
-        let d = polygon_distance(q, points as usize, n as usize, [p[1], p[2]]).max(0.0);
-        let [middle, reach, soft] = q.v3(at + stroke::LUM);
+        let [middle, reach, below, above] = q.v4(at + stroke::LUM);
+        let soft = if p[0] < middle { below } else { above };
         let lum = falloff((p[0] - middle).abs(), reach, soft);
         let lum = lum + q.f(b + node::Q_ROUND) * lum * lum * (1.0 - lum);
-        let near = at + stroke::NEAR;
-        let near = falloff(d, q.f(near), q.f(near + 1)) * lum;
+        let near = near_stroke(q, b, at, [p[1], p[2]]) * lum;
         k = if q.f(at + stroke::SUBTRACT) != 0.0 {
             k.min(1.0 - near)
         } else {

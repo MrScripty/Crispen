@@ -2560,17 +2560,25 @@ impl<'a> Builder<'a> {
     fn pack_strokes(&mut self, at: usize, q: &Qualifier) {
         let strokes: Vec<_> = q.key_strokes().collect();
         let first = self.block(stroke::LEN * strokes.len());
-        let all = [first as f32, strokes.len() as f32, q.luma_round];
+        let [steps, full] = q.key_table();
+        let all = [
+            first as f32,
+            strokes.len() as f32,
+            q.luma_round,
+            steps,
+            full,
+        ];
         self.put(at + node::Q_STROKES, &all);
         for (i, (samples, subtract)) in strokes.into_iter().enumerate() {
             let (hull, [low, high]) = q.stroke_extent(samples);
-            // Taking colors away reaches less far, as in Resolve: 11 steps of luminance
-            // below and 10 above, where adding fades over 51.
+            // Taking colors away reaches less far, as in Resolve: 10 steps of luminance
+            // where adding fades over 51.
             let [near, far] = if subtract {
-                [0.633, 10.5 / 51.0]
+                [0.6335, 10.0 / 51.0]
             } else {
                 [1.0; 2]
             };
+            let above = q.luma_softness * far;
             let points = self.params.len() as f32;
             self.params.extend(hull.iter().flatten());
             self.put(
@@ -2583,7 +2591,8 @@ impl<'a> Builder<'a> {
                     q.stroke_softness(&hull) * near,
                     (low + high) * 0.5,
                     (high - low) * 0.5 + q.luma_tolerance,
-                    q.luma_softness * far,
+                    q.luma_below(low, above),
+                    above,
                 ],
             );
         }

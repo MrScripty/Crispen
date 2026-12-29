@@ -84,8 +84,9 @@ block! {
         // Direction of the screen's hue, amount.
         DESPILL: 3,
         Q_MODE: 1, Q_CENTER: 1, Q_HUE: 4, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
-        // Strokes of the 3D key, and how round its fade with luminance is.
-        Q_STROKES: 1, Q_COUNT: 1, Q_ROUND: 1,
+        // Strokes of the 3D key, how round its fade with luminance is, the steps of its
+        // table, and up to which distance the table is full.
+        Q_STROKES: 1, Q_COUNT: 1, Q_ROUND: 1, Q_STEPS: 1, Q_FULL: 1,
         Q_TONE: 3, Q_LEVELS: 2, Q_IN_OUT: 1,
         WINDOWS: 1, WINDOW_COUNT: 1,
         // Gain, offset, whether to invert, then whether to add: of the qualifier, of
@@ -111,10 +112,10 @@ block! {
 
 block! {
     /// Colors picked together for a 3D key: their outline in blue and red
-    /// difference, and what is full and what fades around it. The same of luminance,
-    /// from its middle.
+    /// difference, and what is full and what fades around it. Of luminance the middle,
+    /// what is full on both sides of it, and what fades below and above.
     stroke, "S" {
-        POINTS: 1, COUNT: 1, SUBTRACT: 1, NEAR: 2, LUM: 3,
+        POINTS: 1, COUNT: 1, SUBTRACT: 1, NEAR: 2, LUM: 4,
     }
 }
 

@@ -618,8 +618,8 @@ params! {
         /// Fade over a longer distance the more colorful a stroke is, so that greys
         /// stay out. A softness of 0.2 is then what DaVinci Resolve starts with.
         adaptive: bool = false,
-        /// Widen every sample to the cell around it in DaVinci Resolve's tables of 256
-        /// steps, as Resolve does. The tolerances count from the cell's border.
+        /// Look the key up in a table of 256 steps, as DaVinci Resolve does. A sample
+        /// fills the cell around it, from whose border the tolerances count.
         grid: bool = false,
         /// [`KeyShape`] has useful values for the next five.
         ///
@@ -767,9 +767,33 @@ impl Qualifier {
         }
         // Resolve's rule, from its distance between the outline and grey.
         let grey = distance_to_outline(hull) * KEY_STEPS;
-        let near = if self.grid { 10.0 } else { 10.6 };
-        let steps = (0.67 * (grey - near)).max(2.5);
+        let steps = match self.grid {
+            true if grey < 20.0 => 6.7 * (grey / 20.0).powf(1.5),
+            true => 0.67 * (grey - 10.0),
+            false => (0.67 * (grey - 10.6)).max(2.5),
+        };
         steps / KEY_STEPS * self.softness / Self::default().softness
+    }
+
+    /// Steps per unit of the table in which the key is looked up, 0 for none, and up
+    /// to which distance from a stroke its entries are full.
+    pub(crate) fn key_table(&self) -> [f32; 2] {
+        if !self.grid {
+            return [0.0, self.tolerance];
+        }
+        // Resolve fills the ring around the tolerance as well, unless a key is tight.
+        let ring = if self.adaptive { 1.0 } else { 0.0 };
+        // A bit more, for rounding.
+        [KEY_STEPS, self.tolerance + (ring + 0.01) / KEY_STEPS]
+    }
+
+    /// How far the key fades below a stroke that starts at `low`, if it fades over
+    /// `above` on its other side. Resolve cuts the end of the fade to a whole step
+    /// towards 0, which makes it a step longer here. Its fades of a single step are exact.
+    pub(crate) fn luma_below(&self, low: f32, above: f32) -> f32 {
+        let end = (low - above) * KEY_LUMA_STEPS + KEY_LUMA_START;
+        let longer = self.grid && self.adaptive && end > 0.01;
+        above + if longer { 1.0 / KEY_LUMA_STEPS } else { 0.0 }
     }
 
     /// Change the samples of a 3D key by a stroke.
