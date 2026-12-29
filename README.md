@@ -463,9 +463,9 @@ and the graphics card busy, which slows both down and varies the results:
 
 The pictures with primaries or blur differ by less than 0.001 on average, so the work
 is the same. The noise reducers are different methods. DRUNet is a far larger
-network than Resolve's: it takes about 0.9 seconds for an HD frame and 4 for a UHD
-frame, so use it for the final export. (The two rows with AI were measured before
-it became 1.7 times as fast.) Crispen aims at a fixed high quality in H.264
+network than Resolve's: it takes about 0.45 seconds for an HD frame and 2 for a UHD
+frame, or twice that without matrix units, so use it for the final export. (The two rows
+with AI were measured before it became more than three times as fast.) Crispen aims at a fixed high quality in H.264
 and H.265, which made its H.265 file nearly five times as large here.
 
 Changing a grade and getting the picture back takes an agent about 40 ms with

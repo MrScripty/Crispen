@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
-use crate::network::{Numbers, tensors};
+use crate::network::{Numbers, for_units, tensors};
 
 pub(crate) const NOTHING: u32 = u32::MAX;
 /// Work handed to the GPU at once, so that the system stays responsive.
@@ -240,11 +240,8 @@ impl Machine {
         };
         let layers = module(numbers.shader(&source));
         let matrices = units.map(|together| {
-            module(format!(
-                "enable f16;\nenable wgpu_cooperative_matrix;\n\
-                 const ALL_TOGETHER: u32 = {together}u;\n{common}{}",
-                include_str!("../shaders/matrices.wgsl")
-            ))
+            let matrices = include_str!("../shaders/matrices.wgsl");
+            module(for_units(together, &[&common, matrices]))
         });
         let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
             binding,

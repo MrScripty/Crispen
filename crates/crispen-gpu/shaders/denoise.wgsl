@@ -1,29 +1,12 @@
-// The layers of DRUNet: convolutions without offsets, followed by an optional
-// addition and cut at zero. Channels come in groups of four, and a picture's
-// groups lie one after the other. Weights are blocks that take one group to
+// The layers of DRUNet, see `denoise_layer.wgsl`. Weights are blocks that take one group to
 // another, ordered by output group, input group and position in the kernel.
 // `F` is put before this file: f16 where the graphics card has it, or f32.
 
-struct Layer {
-    // Size of the result.
-    size: vec2<u32>,
-    groups_in: u32,
-    first_weight: u32,
-    src: u32,
-    dst: u32,
-    // Where to find what is added, or NOTHING.
-    plus: u32,
-    cut: u32,
-}
-
-const NOTHING: u32 = 0xffffffffu;
-
-@group(0) @binding(0) var<uniform> L: Layer;
 @group(0) @binding(1) var<storage, read> W: array<mat4x4<F>>;
 @group(0) @binding(2) var<storage, read_write> V: array<vec4<F>>;
 
 fn finish(id: vec3<u32>, v: vec4<F>) {
-    let i = (id.z * L.size.y + id.y) * L.size.x + id.x;
+    let i = place(L.size, L.groups_out, id.xy, id.z);
     var o = v;
     if L.plus != NOTHING { o += V[L.plus + i]; }
     if L.cut != 0u { o = max(o, vec4<F>(0.0)); }
@@ -36,7 +19,7 @@ fn input(p: vec2<i32>, group: u32) -> vec4<F> {
     // Places left of or above the picture become very large numbers.
     let q = vec2<u32>(p);
     let inside = all(q < L.size);
-    let i = select(0u, L.src + (group * L.size.y + q.y) * L.size.x + q.x, inside);
+    let i = select(0u, L.src + place(L.size, L.groups_in, q, group), inside);
     return V[i] * select(F(0.0), F(1.0), inside);
 }
 
@@ -91,13 +74,16 @@ fn last(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn shrink(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= L.size) { return; }
-    let width = L.size.x * 2u;
+    let whole = L.size * 2u;
+    let at = id.xy * 2u;
     var sum = vec4<F>(0.0);
     var w = L.first_weight + id.z * L.groups_in * 4u;
     for (var g = 0u; g < L.groups_in; g++) {
-        let i = L.src + (g * L.size.y * 2u + id.y * 2u) * width + id.x * 2u;
-        sum += W[w] * V[i] + W[w + 1u] * V[i + 1u];
-        sum += W[w + 2u] * V[i + width] + W[w + 3u] * V[i + width + 1u];
+        let i = L.src + place(whole, L.groups_in, at, g);
+        let right = L.src + place(whole, L.groups_in, at + vec2<u32>(1u, 0u), g) - i;
+        let below = L.src + place(whole, L.groups_in, at + vec2<u32>(0u, 1u), g) - i;
+        sum += W[w] * V[i] + W[w + 1u] * V[i + right];
+        sum += W[w + 2u] * V[i + below] + W[w + 3u] * V[i + below + right];
         w += 4u;
     }
     finish(id, sum);
@@ -112,7 +98,7 @@ fn enlarge(@builtin(global_invocation_id) id: vec3<u32>) {
     var w = L.first_weight + id.z * L.groups_in * 4u + corner;
     var sum = vec4<F>(0.0);
     for (var g = 0u; g < L.groups_in; g++) {
-        sum += W[w] * V[L.src + (g * half.y + id.y / 2u) * half.x + id.x / 2u];
+        sum += W[w] * V[L.src + place(half, L.groups_in, id.xy / 2u, g)];
         w += 4u;
     }
     finish(id, sum);
@@ -122,5 +108,5 @@ fn enlarge(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= L.size) { return; }
-    finish(id, V[L.src + (id.z * L.size.y + id.y) * L.size.x + id.x]);
+    finish(id, V[L.src + place(L.size, L.groups_out, id.xy, id.z)]);
 }

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
-use crate::network::{Numbers, tensors};
+use crate::network::{Numbers, for_units, tensors};
 
 /// Name and SHA-256 of the file with the network's weights.
 const FILE: (&str, &str) = (
@@ -51,17 +51,19 @@ pub enum DenoiseError {
     Gpu(#[from] GpuError),
 }
 
-/// Matches `Layer` in `denoise.wgsl`.
+/// Matches `Layer` in `denoise_layer.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Layer {
     size: [u32; 2],
     groups_in: u32,
+    groups_out: u32,
     first_weight: u32,
     src: u32,
     dst: u32,
     plus: u32,
     cut: u32,
+    unused: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +74,9 @@ enum Kind {
     Shrink,
     Enlarge,
     Join,
+    /// By matrix units.
+    SameInTiles,
+    ShrinkInTiles,
 }
 
 impl Kind {
@@ -79,6 +84,7 @@ impl Kind {
     fn pixels(self) -> [usize; 2] {
         match self {
             Self::SameInBlocks => [8 * BLOCK[0], 8 * BLOCK[1]],
+            Self::SameInTiles | Self::ShrinkInTiles => [16, 4],
             _ => [8, 8],
         }
     }
@@ -150,6 +156,7 @@ struct Step {
     /// Level of the result: each has half the size of the one before.
     level: usize,
     groups_in: usize,
+    groups_out: usize,
     /// Dispatches over the groups of the result.
     layers: usize,
     first_weight: u32,
@@ -172,35 +179,42 @@ enum Slot {
 }
 
 impl Slot {
-    /// Where the slot starts for a tile, in groups of four channels.
-    fn start(self, tile: [usize; 2]) -> usize {
-        let pixels = tile[0] * tile[1];
-        let level = |l: usize| (pixels >> (2 * l)) * CHANNELS[l] / 4;
+    /// Where the slot starts for a tile, in groups of four channels. Layers may have a
+    /// `border` all around.
+    fn start(self, tile: [usize; 2], border: usize) -> usize {
+        let pixels = |l: usize| ((tile[0] >> l) + 2 * border) * ((tile[1] >> l) + 2 * border);
+        let level = |l: usize| pixels(l) * CHANNELS[l] / 4;
         let below = |l: usize| (0..l).map(level).sum::<usize>();
         let all = below(CHANNELS.len());
-        3 * pixels
+        pixels(0)
+            + 2 * tile[0] * tile[1]
             + match self {
                 Slot::Input => return 0,
-                Slot::Output => return pixels,
+                Slot::Output => return pixels(0),
                 Slot::Kept(l) => below(l),
                 Slot::Now(l) => all + below(l),
                 Slot::Next(l) => 2 * all + below(l),
             }
     }
 
-    fn total(tile: [usize; 2]) -> usize {
-        Slot::Next(CHANNELS.len()).start(tile)
+    fn total(tile: [usize; 2], border: usize) -> usize {
+        // Matrix units read some pixels and rows that hang over the edge of the last layer.
+        let level = CHANNELS.len() - 1;
+        let behind = 6 * ((tile[0] >> level) + 18) * CHANNELS[level] / 4;
+        Slot::Next(level + 1).start(tile, border) + border * behind
     }
 }
 
 pub struct Denoiser {
     ctx: Context,
     layout: wgpu::BindGroupLayout,
-    pipelines: [wgpu::ComputePipeline; 6],
+    pipelines: Vec<wgpu::ComputePipeline>,
     weights: wgpu::Buffer,
     numbers: Numbers,
     steps: Vec<Step>,
     largest_tile: usize,
+    /// Pixels around each layer, see `place` in `denoise_layer.wgsl`.
+    border: usize,
     /// Kept between tiles and pictures.
     values: Mutex<Option<wgpu::Buffer>>,
 }
@@ -209,6 +223,10 @@ impl Denoiser {
     /// Reads the weights from a folder and accepts only the exact file that
     /// this was written for.
     pub fn open(ctx: &Context, folder: &Path) -> Result<Self, DenoiseError> {
+        Self::with_numbers(ctx, folder, Numbers::of(&ctx.device))
+    }
+
+    fn with_numbers(ctx: &Context, folder: &Path, numbers: Numbers) -> Result<Self, DenoiseError> {
         let path = folder.join(FILE.0);
         let Ok(bytes) = std::fs::read(&path) else {
             return Err(DenoiseError::Missing(path));
@@ -218,7 +236,9 @@ impl Denoiser {
             .map(|b| format!("{b:02x}"))
             .collect();
         let tensors = (found == FILE.1).then(|| tensors(&bytes, &[])).flatten();
+        let units = ctx.matrix_units().filter(|_| numbers == Numbers::Half);
         let mut network = Network {
+            for_units: units.is_some(),
             tensors: tensors
                 .ok_or(DenoiseError::WrongFile(path))?
                 .into_iter()
@@ -234,9 +254,9 @@ impl Denoiser {
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
             .min(MEMORY);
-        let numbers = Numbers::of(device);
+        let border = units.is_some() as usize;
         let mut largest_tile = LARGEST_TILE;
-        while Slot::total([largest_tile; 2]) as u64 * numbers.group() > room
+        while Slot::total([largest_tile; 2], border) as u64 * numbers.group() > room
             && largest_tile > SMALLEST_TILE
         {
             largest_tile -= STEP;
@@ -246,13 +266,22 @@ impl Denoiser {
             contents: &numbers.pack(&network.weights),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("denoise"),
-            source: wgpu::ShaderSource::Wgsl(
-                numbers
-                    .shader(&(include_str!("../shaders/denoise.wgsl").to_owned() + &blocks()))
-                    .into(),
-            ),
+        let common = format!(
+            "const FOR_UNITS: bool = {};\n{}",
+            units.is_some(),
+            include_str!("../shaders/denoise_layer.wgsl")
+        );
+        let module = |source: String| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("denoise"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let layers = [&common, include_str!("../shaders/denoise.wgsl"), &blocks()].concat();
+        let layers = module(numbers.shader(&layers));
+        let tiles = units.map(|together| {
+            let tiles = include_str!("../shaders/denoise_matrices.wgsl");
+            module(for_units(together, &[&common, tiles]))
         });
         let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
@@ -278,32 +307,40 @@ impl Denoiser {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipelines = [
+        let entries = [
             "same",
             "same_in_blocks",
             "last",
             "shrink",
             "enlarge",
             "join",
-        ]
-        .map(|name| {
+        ];
+        let entries = entries.map(|name| (&layers, name)).into_iter();
+        let in_tiles = ["same_in_tiles", "shrink_in_tiles"].into_iter();
+        let entries = entries.chain(
+            tiles
+                .iter()
+                .flat_map(|m| in_tiles.clone().map(move |n| (m, n))),
+        );
+        let pipeline = |(module, name)| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
-                module: &module,
+                module,
                 entry_point: Some(name),
                 compilation_options: Default::default(),
                 cache: None,
             })
-        });
+        };
         Ok(Self {
             ctx: ctx.clone(),
             layout,
-            pipelines,
+            pipelines: entries.map(pipeline).collect(),
             weights,
             numbers,
             steps: network.steps,
             largest_tile,
+            border,
             values: Mutex::new(None),
         })
     }
@@ -343,21 +380,25 @@ impl Denoiser {
         [column, row]: [&Span; 2],
     ) -> Result<Vec<[f32; 4]>, GpuError> {
         let tile = [column.size, row.size];
-        let mut input = Vec::with_capacity(tile[0] * tile[1]);
-        for y in row.start..row.start + row.size {
-            for x in column.start..column.start + column.size {
+        let border = self.border;
+        let width = tile[0] + 2 * border;
+        let mut input = vec![[0.0; 4]; width * (tile[1] + 2 * border)];
+        let rows = input.chunks_exact_mut(width).skip(border);
+        for (to, y) in rows.zip(row.start..row.start + row.size) {
+            let to = to[border..].iter_mut();
+            for (to, x) in to.zip(column.start..column.start + column.size) {
                 // Beyond the picture is its mirror image.
                 let [r, g, b, _] = image.at(
                     mirror(x, image.width as usize) as u32,
                     mirror(y, image.height as usize) as u32,
                 );
                 let [r, g, b] = [r, g, b].map(|v| v.max(-LIFT) + LIFT);
-                input.push([r, g, b, level]);
+                *to = [r, g, b, level];
             }
         }
         let Context { device, queue, .. } = &self.ctx;
         let group_size = self.numbers.group();
-        let needed = Slot::total(tile) as u64 * group_size;
+        let needed = Slot::total(tile, border) as u64 * group_size;
         let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         if values.as_ref().is_none_or(|b| b.size() < needed) {
             *values = None;
@@ -376,15 +417,17 @@ impl Denoiser {
             as usize;
         let mut uniforms = vec![0u8; stride * self.steps.len()];
         for (s, bytes) in self.steps.iter().zip(uniforms.chunks_mut(stride)) {
-            let start = |slot: Slot| slot.start(tile) as u32;
+            let start = |slot: Slot| slot.start(tile, border) as u32;
             let layer = Layer {
                 size: tile.map(|n| (n >> s.level) as u32),
                 groups_in: s.groups_in as u32,
+                groups_out: s.groups_out as u32,
                 first_weight: s.first_weight,
                 src: start(s.src),
                 dst: start(s.dst),
                 plus: s.plus.map_or(NOTHING, start),
                 cut: s.cut as u32,
+                unused: 0,
             };
             bytes[..size_of::<Layer>()].copy_from_slice(bytemuck::bytes_of(&layer));
         }
@@ -416,6 +459,12 @@ impl Denoiser {
             ],
         });
         queue.write_buffer(values, 0, &self.numbers.pack(input.as_flattened()));
+        if border > 0 {
+            // Nothing but this ever writes to the borders.
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(values, input.len() as u64 * group_size, None);
+            queue.submit([encoder.finish()]);
+        }
         for (n, steps) in self.steps.chunks(LAYERS_AT_ONCE).enumerate() {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -430,7 +479,7 @@ impl Denoiser {
             drop(pass);
             queue.submit([encoder.finish()]);
         }
-        let start = Slot::Output.start(tile);
+        let start = Slot::Output.start(tile, border);
         let halves = self
             .numbers
             .read(&self.ctx, values, start, tile[0] * tile[1] * 2)?;
@@ -490,6 +539,7 @@ fn mirror(i: usize, length: usize) -> usize {
 
 /// Lays the network out as steps and its weights in the order of their use.
 struct Network<'a> {
+    for_units: bool,
     tensors: HashMap<&'a str, &'a [u8]>,
     weights: Vec<f32>,
     steps: Vec<Step>,
@@ -542,6 +592,7 @@ impl Network<'_> {
             kind: Kind::Join,
             level,
             groups_in: 0,
+            groups_out: CHANNELS[level] / 4,
             layers: CHANNELS[level] / 4,
             first_weight: 0,
             src: Slot::Now(level),
@@ -569,10 +620,27 @@ impl Network<'_> {
         };
         let (groups_in, groups_out) = (from.div_ceil(4), to.div_ceil(4));
         let (kind, layers) = match kind {
+            Kind::Same if self.for_units && from.is_multiple_of(16) => {
+                (Kind::SameInTiles, groups_out / 16)
+            }
+            Kind::Shrink if self.for_units => (Kind::ShrinkInTiles, groups_out / 16),
             Kind::Same if groups_out % BLOCK[2] == 0 => (Kind::SameInBlocks, groups_out / BLOCK[2]),
             _ => (kind, groups_out),
         };
-        for block in 0..groups_out * groups_in * taps {
+        let in_tiles = matches!(kind, Kind::SameInTiles | Kind::ShrinkInTiles);
+        if in_tiles {
+            let all = (0..taps).flat_map(|tap| (0..from * to).map(move |pair| (tap, pair)));
+            let weights = all.map(|(tap, pair)| {
+                let (i, o) = (pair / to, pair % to);
+                value((o * from + i) * taps + tap)
+            });
+            self.weights.extend(weights);
+        }
+        let blocks = match in_tiles {
+            true => 0,
+            false => groups_out * groups_in * taps,
+        };
+        for block in 0..blocks {
             let (o, i) = (block / taps / groups_in, block / taps % groups_in);
             for k in 0..16 {
                 let (i, o) = (i * 4 + k / 4, o * 4 + k % 4);
@@ -590,6 +658,7 @@ impl Network<'_> {
             kind,
             level,
             groups_in,
+            groups_out,
             layers,
             first_weight,
             src,
@@ -643,27 +712,30 @@ mod tests {
             return;
         };
         let ctx = Context::headless().unwrap();
-        let d = Denoiser::open(&ctx, folder.as_ref()).unwrap();
-        let (clean, noise) = (noisy(500, 90, 0.0), noisy(500, 90, 0.2));
-        let whole = d.run(&noise, 0.06).unwrap();
-        let off = |a: &Image, b: &Image| {
-            let all = a.pixels.iter().flatten().zip(b.pixels.iter().flatten());
-            all.map(|(a, b)| (a - b).abs()).sum::<f32>() / (a.pixels.len() * 3) as f32
-        };
-        assert!(
-            off(&whole, &clean) < off(&noise, &clean) * 0.2,
-            "{} of {}",
-            off(&whole, &clean),
-            off(&noise, &clean)
-        );
-        assert!(whole.pixels.iter().all(|p| p[3] == 0.5));
-        let tiled = d.run_in_tiles(&noise, 0.06, SMALLEST_TILE).unwrap();
-        assert!(off(&tiled, &whole) < 3e-4, "{}", off(&tiled, &whole));
-        // What ONNX Runtime makes of the same picture.
-        for (x, y, want) in REFERENCE {
-            let got = whole.at(x, y);
-            for c in 0..3 {
-                assert!((got[c] - want[c]).abs() < 2e-3, "{x},{y}: {got:?} {want:?}");
+        // Single precision never uses matrix units.
+        for numbers in [Numbers::of(&ctx.device), Numbers::Single] {
+            let d = Denoiser::with_numbers(&ctx, folder.as_ref(), numbers).unwrap();
+            let (clean, noise) = (noisy(500, 90, 0.0), noisy(500, 90, 0.2));
+            let whole = d.run(&noise, 0.06).unwrap();
+            let off = |a: &Image, b: &Image| {
+                let all = a.pixels.iter().flatten().zip(b.pixels.iter().flatten());
+                all.map(|(a, b)| (a - b).abs()).sum::<f32>() / (a.pixels.len() * 3) as f32
+            };
+            assert!(
+                off(&whole, &clean) < off(&noise, &clean) * 0.2,
+                "{} of {}",
+                off(&whole, &clean),
+                off(&noise, &clean)
+            );
+            assert!(whole.pixels.iter().all(|p| p[3] == 0.5));
+            let tiled = d.run_in_tiles(&noise, 0.06, SMALLEST_TILE).unwrap();
+            assert!(off(&tiled, &whole) < 3e-4, "{}", off(&tiled, &whole));
+            // What ONNX Runtime makes of the same picture.
+            for (x, y, want) in REFERENCE {
+                let got = whole.at(x, y);
+                for c in 0..3 {
+                    assert!((got[c] - want[c]).abs() < 2e-3, "{x},{y}: {got:?} {want:?}");
+                }
             }
         }
     }

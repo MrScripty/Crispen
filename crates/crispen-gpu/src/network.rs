@@ -147,6 +147,19 @@ impl Copied {
     }
 }
 
+/// A shader for matrix units, of which `together` invocations share one.
+pub(crate) fn for_units(together: u32, parts: &[&str]) -> String {
+    let header = format!(
+        "enable f16;\nenable wgpu_cooperative_matrix;\nconst ALL_TOGETHER: u32 = {together}u;\n"
+    );
+    [
+        &header,
+        include_str!("../shaders/tiles.wgsl"),
+        &parts.concat(),
+    ]
+    .concat()
+}
+
 /// The weights in an ONNX file in their order, as little-endian `f32`. Large ones
 /// may lie in a second file, `outside`. `None` if something is cut short.
 pub(crate) fn tensors<'a>(file: &'a [u8], outside: &'a [u8]) -> Option<Vec<(&'a str, &'a [u8])>> {
