@@ -14,7 +14,7 @@ use crispen_io::{MediaInfo, RawSettings, StillFormat};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, FrameOptions, Rendered, Shot};
-use crate::export::{ExportJob, ExportRequest};
+use crate::export::{ExportFormat, ExportJob, ExportRequest, numbered};
 use crate::live::is_live;
 use crate::masks::{ClipMasks, MaskLibrary, SavedDepth, SavedObject};
 use crate::project::*;
@@ -290,6 +290,22 @@ impl Session {
     /// Add a still, numbered sequence (`shot.####.exr`) or video. Without a
     /// `space`, the file's own tag or the convention for its type is used.
     pub fn import(&mut self, path: &Path, space: Option<ColorSpace>) -> Result<ClipId> {
+        let path = self.fresh(path)?;
+        self.add_clip(path, space)
+    }
+
+    /// Import several files as [`import`](Self::import) does, much faster than one
+    /// by one. Stops at the first that cannot be read.
+    pub fn import_all(&mut self, files: &[PathBuf]) -> Result<Vec<ClipId>> {
+        let files = files.iter().map(|f| self.fresh(f));
+        let files = files.collect::<Result<Vec<_>>>()?;
+        self.engine.look_at(files.iter().cloned());
+        let each = files.into_iter();
+        each.map(|f| self.add_clip(f, None)).collect()
+    }
+
+    /// The whole path of a file, about which nothing is remembered.
+    fn fresh(&mut self, path: &Path) -> Result<PathBuf> {
         let path = if is_live(path) {
             path.to_owned()
         } else {
@@ -298,6 +314,10 @@ impl Session {
         };
         self.engine.forget(&path);
         self.cuts.retain(|(file, _), _| *file != path);
+        Ok(path)
+    }
+
+    fn add_clip(&mut self, path: PathBuf, space: Option<ColorSpace>) -> Result<ClipId> {
         let (scene, info) = if !is_live(&path) && crispen_scene::is_scene(&path) {
             let (settings, info) = self.engine.open_scene(&path)?;
             (Some(settings), info)
@@ -319,6 +339,13 @@ impl Session {
             p.clips.retain(|c| c.id != id);
             Ok(())
         })
+    }
+
+    /// Read about the media of all clips now, which is much faster than when
+    /// [`media_info`](Self::media_info) is asked about one after another.
+    pub fn look_at_media(&mut self) {
+        let files = self.project.clips.iter().map(|c| c.path.clone());
+        self.engine.look_at(files);
     }
 
     pub fn media_info(&mut self, id: ClipId) -> Result<MediaInfo> {
@@ -943,13 +970,78 @@ impl Session {
         Ok(())
     }
 
-    /// Render a range of a clip to files on a background thread.
+    /// Refuse an export that would replace something it should not.
+    pub(crate) fn guard_export(
+        &self,
+        path: &Path,
+        format: ExportFormat,
+        [first, last]: [u32; 2],
+        overwrite: bool,
+    ) -> Result<()> {
+        if self.exports.iter().any(|j| j.is_open() && j.path == path) {
+            let e = format!("another export is writing {}", path.display());
+            return Err(Error::Invalid(e));
+        }
+        if let ExportFormat::Video(_) = format {
+            return self.guard_output(path, overwrite);
+        }
+        if first < last && numbered(path, 0) == path {
+            let e = "name image sequences with ####, for example shot.####.exr";
+            return Err(Error::Invalid(e.into()));
+        }
+        (first..=last).try_for_each(|f| self.guard_output(&numbered(path, f), overwrite))
+    }
+
+    /// Render a range of a clip to files on a background thread, with the grades
+    /// of this moment. Exports run one after another.
     pub fn start_export(&mut self, request: ExportRequest) -> Result<Arc<ExportJob>> {
-        let id = self.exports.last().map_or(1, |j| j.id + 1);
+        let last = self.exports.last();
+        let id = last.map_or(1, |j| j.id + 1);
+        // One that was cancelled while it waited is over, but not those before it.
+        let open = self.exports.iter().any(|j| j.is_open());
+        let before = last.filter(|_| open).cloned();
         let info = self.media_info(request.clip)?;
-        let job = ExportJob::start(id, request, info, self)?;
+        let job = ExportJob::start(id, request, info, self, before)?;
         self.exports.push(job.clone());
         Ok(job)
+    }
+
+    /// Render several clips, each to files of its own in the folder that `path` names.
+    /// They are called like the clips, with a number behind names that repeat.
+    /// Starts nothing if one of them cannot be written.
+    pub fn export_each(
+        &mut self,
+        clips: &[ClipId],
+        request: &ExportRequest,
+    ) -> Result<Vec<Arc<ExportJob>>> {
+        self.look_at_media();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for clip in clips {
+            let info = self.media_info(*clip)?;
+            let c = self.project.clip(*clip)?;
+            let (stem, span) = (c.file_stem(), c.span(info.frames));
+            let path = (1..)
+                .map(|n| match n {
+                    1 => stem.clone(),
+                    n => format!("{stem} {n}"),
+                })
+                .map(|name| request.path.join(request.format.file_name(&name)))
+                .find(|p| !paths.iter().any(|q| q.as_os_str().eq_ignore_ascii_case(p)))
+                .expect("there is always another number");
+            self.guard_export(&path, request.format, span, request.overwrite)?;
+            paths.push(path);
+        }
+        let each = clips.iter().zip(paths);
+        each.map(|(clip, path)| {
+            self.start_export(ExportRequest {
+                clip: *clip,
+                followed_by: Vec::new(),
+                path,
+                range: None,
+                ..request.clone()
+            })
+        })
+        .collect()
     }
 
     pub fn exports(&self) -> &[Arc<ExportJob>] {

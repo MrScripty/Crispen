@@ -14,8 +14,8 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportJob, ExportRequest, Eyes, Grade, JobState,
-    LightInfo, NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
+    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, JobState, LightInfo,
+    NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -62,6 +62,8 @@ pub enum Ask {
     ExportCdl,
     ExportFrame,
     ExportClip,
+    /// The folder for a file of every clip.
+    ExportEach,
     Matte,
     /// The other eye of a stereoscopic shot.
     RightEye,
@@ -72,6 +74,21 @@ pub enum Ask {
     Environment,
     /// The folder for an object's graded textures.
     Textures,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportWhat {
+    Clip,
+    Each,
+    Joined,
+}
+
+impl ExportWhat {
+    const ALL: [(&str, Self); 3] = [
+        ("This clip", Self::Clip),
+        ("Each clip in its own file", Self::Each),
+        ("All clips in one file", Self::Joined),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,7 +171,9 @@ pub struct App {
     ocio: Option<Vec<(String, String)>>,
     export_format: usize,
     export_all: bool,
-    export_joined: bool,
+    export_what: ExportWhat,
+    /// The clip that the strip last scrolled to.
+    in_strip: Option<ClipId>,
     export_light: bool,
     export_range: [f32; 2],
     export_size: usize,
@@ -273,7 +292,8 @@ impl App {
             ocio: None,
             export_format: 0,
             export_all: true,
-            export_joined: false,
+            export_what: ExportWhat::Clip,
+            in_strip: None,
             export_light: false,
             export_range: [0.0, 0.0],
             export_size: 0,
@@ -450,6 +470,7 @@ impl App {
                         .add_filter("Pictures", &["exr", "hdr", "tif", "tiff", "png", "jpg"])
                         .pick_file()),
                     Ask::Textures => one(d.set_title("Folder for the textures").pick_folder()),
+                    Ask::ExportEach => one(d.set_title("Folder for the clips").pick_folder()),
                     Ask::Matte => one(d.set_title("Choose a matte").pick_file()),
                     _ => one(d.set_title("Save as").set_file_name(name).save_file()),
                 };
@@ -483,16 +504,22 @@ impl App {
         };
         match (what, t) {
             (Ask::Import, _) => {
-                for f in sequences(files) {
-                    if f.extension().is_some_and(|e| e == "crispen") {
-                        self.leave(s, Leaving::Open(f));
-                        break;
-                    }
-                    let clip = s.import(&f, None)?;
-                    self.select_clip(clip);
-                    if s.project().clip(clip)?.scene.is_some() {
+                let mut media = sequences(files);
+                let is_project = |f: &PathBuf| f.extension().is_some_and(|e| e == "crispen");
+                let project = media.iter().position(is_project);
+                let project = project.map(|i| media.split_off(i).swap_remove(0));
+                let before = s.project().clips.len();
+                let imported = s.import_all(&media);
+                // Also after an error, some may have come in.
+                if let Some(c) = s.project().clips[before..].last().cloned() {
+                    self.select_clip(c.id);
+                    if c.scene.is_some() {
                         self.left_tab = SCENE_TAB;
                     }
+                }
+                imported?;
+                if let Some(p) = project {
+                    self.leave(s, Leaving::Open(p));
                 }
             }
             (Ask::Environment | Ask::Textures, _) => self.use_scene_file(s, what, first)?,
@@ -570,10 +597,11 @@ impl App {
                 s.export_frame(t.clip, self.frame, first, None, true)?;
                 self.say(format!("Wrote {}", first.display()));
             }
-            (Ask::ExportClip, Some(t)) => {
+            (Ask::ExportClip | Ask::ExportEach, Some(t)) => {
                 let format = formats()[self.export_format].1;
                 let mut clips = s.project().clips.iter().map(|c| c.id);
-                let joined = self.export_joined && clips.len() > 1;
+                let each = what == Ask::ExportEach;
+                let joined = !each && self.export_what == ExportWhat::Joined && clips.len() > 1;
                 let (clip, followed_by) = match joined.then(|| clips.next()).flatten() {
                     Some(c) => (c, clips.collect()),
                     None => (t.clip, Vec::new()),
@@ -590,7 +618,7 @@ impl App {
                     true => LightInfo::Measure,
                     false => LightInfo::Unknown,
                 };
-                s.start_export(ExportRequest {
+                let request = ExportRequest {
                     clip,
                     followed_by,
                     path: first.clone(),
@@ -600,8 +628,15 @@ impl App {
                     fit,
                     eyes: EYES[self.export_eyes].1,
                     light,
-                    overwrite: true,
-                })?;
+                    // Only asking for a file name also asks before replacing it.
+                    overwrite: !each,
+                };
+                if each {
+                    let clips: Vec<_> = s.project().clips.iter().map(|c| c.id).collect();
+                    s.export_each(&clips, &request)?;
+                } else {
+                    s.start_export(request)?;
+                }
                 self.left_tab = 3;
             }
             _ => {}
@@ -1137,17 +1172,33 @@ impl App {
         let name = self
             .clip
             .and_then(|c| s.project().clip(c).ok())
-            .map_or(String::new(), |c| {
-                Path::new(&c.name)
-                    .file_stem()
-                    .map_or(c.name.clone(), |n| n.to_string_lossy().into_owned())
-            });
+            .map_or(String::new(), |c| c.file_stem());
         ui.note(r.take_top(18.0), "Current frame", Align::Left);
         if ui.button_if(r.take_top(26.0), "Export frame…", self.clip.is_some()) {
             self.ask(Ask::ExportFrame, format!("{name}.tif"));
         }
         r.take_top(12.0);
-        ui.note(r.take_top(18.0), "Whole clip", Align::Left);
+        ui.note(r.take_top(18.0), "Clips", Align::Left);
+        let several = s.project().clips.len() > 1;
+        let what = match several {
+            true => self.export_what,
+            false => ExportWhat::Clip,
+        };
+        if several {
+            let names = ExportWhat::ALL.map(|w| w.0.to_owned());
+            let row = r.take_top(24.0);
+            let now = Some(what as usize);
+            if let Some(i) = ui.dropdown(
+                row,
+                "export what",
+                &names[what as usize],
+                || names.to_vec(),
+                now,
+            ) {
+                self.export_what = ExportWhat::ALL[i].1;
+            }
+            r.take_top(6.0);
+        }
         let options = || all.iter().map(|f| f.0.to_owned()).collect();
         if let Some(i) = ui.dropdown(
             r.take_top(24.0),
@@ -1186,19 +1237,15 @@ impl App {
         {
             self.export_eyes = i;
         }
-        let several = s.project().clips.len() > 1;
-        if several {
-            let row = r.take_top(ROW);
-            ui.check(row, "All clips in one file", &mut self.export_joined);
-        }
-        let joined = several && self.export_joined;
-        if joined {
-            self.placement(ui, s, &mut r);
-        }
-        if !joined {
-            ui.check(r.take_top(ROW), "All frames", &mut self.export_all);
-        }
-        if !joined && !self.export_all {
+        match what {
+            ExportWhat::Clip => ui.check(r.take_top(ROW), "All frames", &mut self.export_all),
+            ExportWhat::Each => false,
+            ExportWhat::Joined => {
+                self.placement(ui, s, &mut r);
+                false
+            }
+        };
+        if what == ExportWhat::Clip && !self.export_all {
             let n = number(0.0, 1e6, 0.0).decimals(0).speed(0.3);
             let row = r.take_top(ROW);
             ui.field(
@@ -1221,16 +1268,35 @@ impl App {
             ui.check(row, "Measure HDR10 light", &mut self.export_light);
         }
         r.take_top(4.0);
-        if ui.button_if(r.take_top(26.0), "Export clip…", self.clip.is_some()) {
-            let file = match all[self.export_format].1 {
-                ExportFormat::Video(v) => format!("{name}.{}", v.extension()),
-                ExportFormat::Still(f) => format!("{name}.####.{}", f.extension()),
-            };
-            self.ask(Ask::ExportClip, file);
+        let button = match what {
+            ExportWhat::Clip => "Export clip…",
+            _ => "Export clips…",
+        };
+        if ui.button_if(r.take_top(26.0), button, self.clip.is_some()) {
+            match what {
+                ExportWhat::Each => self.ask(Ask::ExportEach, String::new()),
+                _ => self.ask(Ask::ExportClip, all[self.export_format].1.file_name(&name)),
+            }
         }
         r.take_top(14.0);
-        for job in s.exports().iter().rev().take(8) {
-            let st = job.status();
+        // What is under way in its order, then what failed, then the rest, the
+        // latest first.
+        let jobs = s.exports().iter().map(|j| (j, j.status()));
+        let (open, mut over): (Vec<_>, Vec<_>) = jobs.partition(|(_, st)| st.state.is_open());
+        over.reverse();
+        over.sort_by_key(|(_, st)| !matches!(st.state, JobState::Failed { .. }));
+        if open.len() > 1 {
+            let mut line = r.take_top(20.0);
+            if ui.button(line.take_right(56.0), "Stop all") {
+                open.iter().for_each(|(j, _)| j.cancel());
+            }
+            ui.note(line, &format!("{} exports to go", open.len()), Align::Left);
+            r.take_top(6.0);
+        }
+        for (job, st) in open.into_iter().chain(over) {
+            if r.h < 40.0 {
+                break;
+            }
             let line = r.take_top(20.0);
             let name = st
                 .path
@@ -1259,6 +1325,12 @@ impl App {
                         ACCENT,
                     );
                     String::new()
+                }
+                JobState::Waiting => {
+                    if ui.button(line.take_right(56.0), "Stop") {
+                        job.cancel();
+                    }
+                    "Waiting".into()
                 }
                 JobState::Done => match st.light {
                     Some(l) => format!("Done, MaxCLL {}, MaxFALL {}", l.max_cll, l.max_fall),
@@ -1345,6 +1417,14 @@ impl App {
         let content = p.clips.len() as f32 * (w + step);
         let as_wide = rect(r.x, r.y, r.w, r.w);
         ui.d.push_clip(r);
+        // Follows the selection, but can be scrolled away from it.
+        if self.in_strip != self.clip {
+            self.in_strip = self.clip;
+            if let Some(i) = p.clips.iter().position(|c| Some(c.id) == self.clip) {
+                let start = i as f32 * (w + step);
+                ui.scroll_to("strip", as_wide, [start, start + w]);
+            }
+        }
         let offset = ui.scroll("strip", as_wide, content);
         for (i, c) in p.clips.iter().enumerate() {
             let t = rect(r.x + i as f32 * (w + step) - offset, r.y, w, r.h - 16.0);
@@ -1738,8 +1818,7 @@ fn carries_light(s: &Session, format: ExportFormat) -> bool {
 }
 
 fn exporting(s: &Session) -> bool {
-    let running = |j: &Arc<ExportJob>| j.status().state == JobState::Running;
-    s.exports().iter().any(running)
+    s.exports().iter().any(|j| j.status().state.is_open())
 }
 
 /// Replace consecutively numbered files by one sequence.

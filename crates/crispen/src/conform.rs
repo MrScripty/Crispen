@@ -190,6 +190,12 @@ impl Session {
         files.sort();
         files.dedup();
 
+        let fitting = |f: &&PathBuf| {
+            let mut shots = edit.shots.iter();
+            shots.any(|e| likeness(&e.names, &e.reel, e.path.as_deref(), f) > 0)
+        };
+        self.engine.look_at(files.iter().filter(fitting).cloned());
+
         let mut result = Conformed {
             notes: edit.notes,
             ..Conformed::default()

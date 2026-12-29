@@ -27,6 +27,16 @@ pub enum ExportFormat {
     Video(VideoFormat),
 }
 
+impl ExportFormat {
+    /// Of a clip's export: one video, or numbered pictures.
+    pub fn file_name(self, stem: &str) -> String {
+        match self {
+            Self::Video(v) => format!("{stem}.{}", v.extension()),
+            Self::Still(f) => format!("{stem}.####.{}", f.extension()),
+        }
+    }
+}
+
 /// A frame on its way to the encoder.
 enum Ready {
     Pixels(PixelBuffer),
@@ -95,10 +105,21 @@ pub struct ExportRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "state")]
 pub enum JobState {
+    /// Behind other exports, which run one after another.
+    Waiting,
     Running,
     Done,
     Cancelled,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
+}
+
+impl JobState {
+    /// Whether it still has work to do.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Running)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -149,7 +170,7 @@ fn timecode(info: &MediaInfo, first: u32, joined: bool) -> Option<String> {
 #[derive(Debug)]
 pub struct ExportJob {
     pub id: u32,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     total: u32,
     done: AtomicU32,
     light: Mutex<Option<LightLevel>>,
@@ -164,6 +185,7 @@ impl ExportJob {
         r: ExportRequest,
         info: MediaInfo,
         s: &mut Session,
+        before: Option<Arc<Self>>,
     ) -> Result<Arc<Self>> {
         let joined = !r.followed_by.is_empty();
         if joined && r.range.is_some() {
@@ -212,18 +234,7 @@ impl ExportJob {
             }
         }
         let measure = r.light == LightInfo::Measure;
-        match r.format {
-            ExportFormat::Still(_) => {
-                if total > 1 && numbered(&r.path, 0) == r.path {
-                    return Err(Error::Invalid(
-                        "name image sequences with ####, for example shot.####.exr".into(),
-                    ));
-                }
-                (first..=last)
-                    .try_for_each(|f| s.guard_output(&numbered(&r.path, f), r.overwrite))?;
-            }
-            ExportFormat::Video(_) => s.guard_output(&r.path, r.overwrite)?,
-        }
+        s.guard_export(&r.path, r.format, [first, last], r.overwrite)?;
         let job = Arc::new(Self {
             id,
             path: r.path.clone(),
@@ -234,7 +245,10 @@ impl ExportJob {
                 _ => None,
             }),
             cancelled: AtomicBool::new(false),
-            state: Mutex::new(JobState::Running),
+            state: Mutex::new(match before {
+                Some(_) => JobState::Waiting,
+                None => JobState::Running,
+            }),
             worker: Worker::default(),
         });
         let (handle, engine) = (job.clone(), s.engine.sibling());
@@ -242,6 +256,12 @@ impl ExportJob {
         let thread = std::thread::Builder::new()
             .name(format!("export {id}"))
             .spawn(move || {
+                if let Some(before) = before {
+                    before.worker.join();
+                }
+                if !handle.begin() {
+                    return;
+                }
                 let mut engine = engine;
                 let encoder = engine.sibling();
                 let size = [info.width, info.height];
@@ -471,8 +491,26 @@ impl ExportJob {
         })
     }
 
+    /// Its turn has come, unless it was cancelled before.
+    fn begin(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *state == JobState::Waiting {
+            *state = JobState::Running;
+        }
+        *state == JobState::Running
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *state == JobState::Waiting {
+            *state = JobState::Cancelled;
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.is_open()
     }
 
     pub fn status(&self) -> ExportStatus {
@@ -551,7 +589,7 @@ fn dissolve(picture: &mut PixelBuffer, under: &PixelBuffer, part: f32) {
 }
 
 /// Replace a run of `#` in the file name with the frame number.
-fn numbered(path: &Path, frame: u32) -> PathBuf {
+pub(crate) fn numbered(path: &Path, frame: u32) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let Some(start) = name.find('#') else {
         return path.to_owned();

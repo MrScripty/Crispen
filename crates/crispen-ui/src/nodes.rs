@@ -96,7 +96,9 @@ impl App {
         let g = &grade.graph;
         ui.d.push_clip(r);
         if g.nodes.is_empty() {
-            ui.note(r, "No nodes yet. Use Add.", Align::Center);
+            // Above the wire from the input to the output.
+            let above = rect(r.x, r.center()[1] - 30.0, r.w, 20.0);
+            ui.note(above, "No nodes yet. Use Add.", Align::Center);
         }
 
         // Screen placement, scaled down when the graph outgrows the panel.

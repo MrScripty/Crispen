@@ -772,6 +772,12 @@ impl Ui<'_> {
         o
     }
 
+    /// Bring a part of what scrolls within `r` into view.
+    pub fn scroll_to(&mut self, key: impl Hash, r: Rect, [start, end]: [f32; 2]) {
+        let o = self.s.scroll.entry(id(("scroll", id(key)))).or_insert(0.0);
+        *o = o.min(start).max(end - r.h);
+    }
+
     pub fn panel(&mut self, r: Rect, title: &str) -> Rect {
         self.d.fill(r, 0.0, PANEL);
         let mut inner = r;

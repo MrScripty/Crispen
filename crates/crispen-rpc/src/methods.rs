@@ -618,7 +618,7 @@ methods! {
         s.export_frame(p.clip, p.frame, &p.path, format, p.overwrite)?;
         data(json!({"path": p.path}))
     };
-    /// Render a clip to a video (`prores-422-hq`, `prores-4444`, `dnxhr-hqx`, `h264`, `h265`) or to numbered images (any `export_frame` format with a path like `out.####.exr`). Runs in the background; follow it with `get_exports`.
+    /// Render a clip to a video (`prores-422-hq`, `prores-4444`, `dnxhr-hqx`, `h264`, `h265`) or to numbered images (any `export_frame` format with a path like `out.####.exr`). Runs in the background, behind exports started earlier; follow it with `get_exports`.
     edit start_export(StartExport) = |s, p| {
         let format = parse::<VideoFormat>(p.format.clone().into()).map(ExportFormat::Video)
             .or_else(|_| parse::<StillFormat>(p.format.into()).map(ExportFormat::Still))?;
@@ -1223,6 +1223,7 @@ fn clip_info(s: &mut Session, id: u32) -> Result<Value, RpcError> {
 }
 
 fn get_project(s: &mut Session) -> Outcome {
+    s.look_at_media();
     let ids: Vec<u32> = s.project().clips.iter().map(|c| c.id).collect();
     let clips = ids
         .into_iter()
