@@ -304,7 +304,7 @@ const HLG_B: f32 = 0.284_668_92;
 const HLG_C: f32 = 0.559_910_7;
 /// HLG display peak in units of 100 cd/m².
 const HLG_PEAK: f32 = 10.0;
-const LUMA_2020: Rgb = [0.2627, 0.6780, 0.0593];
+const LUMA_2020: Rgb = super::gamut::Gamut::Rec2020.luma();
 
 const APPLE_R0: f32 = -0.056_410_88;
 const APPLE_C: f32 = 47.287_11;

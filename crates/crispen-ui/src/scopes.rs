@@ -1,7 +1,8 @@
 //! Scopes and keyframes.
 
-use crispen::core::color::Transfer;
+use crispen::core::color::{ColorSpace, Transfer};
 use crispen::core::grade::Interpolation;
+use crispen::core::scopes::chroma;
 use crispen::gpu::ScopeData;
 use crispen::{FrameOptions, Session};
 
@@ -102,7 +103,7 @@ impl App {
         self.measure(s);
         let n = self.scopes.count;
         let (columns, rows) = (if n > 1 { 2 } else { 1 }, if n > 2 { 2 } else { 1 });
-        let out = s.project().color.output.space.transfer;
+        let space = s.project().color.output.space;
         for i in 0..n {
             let h = (r.h - 4.0 * (rows - 1) as f32) / rows as f32;
             let row = rect(r.x, r.y + (i / columns) as f32 * (h + 4.0), r.w, h);
@@ -119,11 +120,11 @@ impl App {
             ) {
                 self.scopes.kinds[i] = k;
             }
-            self.scope_view(ui, cell, kind, out);
+            self.scope_view(ui, cell, kind, space);
         }
     }
 
-    fn scope_view(&self, ui: &mut Ui, r: Rect, kind: usize, transfer: Transfer) {
+    fn scope_view(&self, ui: &mut Ui, r: Rect, kind: usize, space: ColorSpace) {
         ui.d.fill(r, 2.0, VIEWER);
         let square = matches!(kind, 3 | 5);
         let area = if square {
@@ -142,7 +143,7 @@ impl App {
                     let y = area.bottom() - v * area.h;
                     ui.d.fill(rect(area.x, y.round(), area.w, 1.0), 0.0, alpha(GRID, 0.13));
                     // Light levels say more than code values on a PQ output.
-                    let label = if transfer == Transfer::Pq {
+                    let label = if space.transfer == Transfer::Pq {
                         format!("{:.0}", [0.0, 5.0, 92.0, 983.0, 10000.0][i])
                     } else {
                         format!("{:.0}", v * 1023.0)
@@ -180,9 +181,7 @@ impl App {
                     ("Yl", [1.0, 1.0, 0.0]),
                 ];
                 for (name, rgb) in targets {
-                    let [r, g, b]: [f32; 3] = rgb;
-                    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    let (cb, cr) = ((b - y) / 1.8556 * 0.75, (r - y) / 1.5748 * 0.75);
+                    let [cb, cr] = chroma(space.gamut.luma(), rgb).map(|v| v * 0.75);
                     let at = [c[0] + cb * k, c[1] - cr * k];
                     ui.d.stroke(rect(at[0] - 5.0, at[1] - 5.0, 10.0, 10.0), 1.0, 1.0, DIM);
                     ui.d.text(

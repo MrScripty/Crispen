@@ -19,7 +19,7 @@ use crispen::{
 };
 use crispen_rpc::{Server, Shared};
 
-use crate::gfx::{Align, Draw, HDR_FORMAT, Inputs, Light, Painter, Rect, rect};
+use crate::gfx::{Align, Draw, HDR_FORMAT, Inputs, Light, Measured, Painter, Rect, rect};
 use crate::theme::*;
 use crate::thumbs::{Subject, Thumbs};
 use crate::ui::{Cursor, Input, Key, State, Ui, id, number};
@@ -2016,7 +2016,11 @@ impl Shell {
         let inputs = Inputs {
             picture: app.viewer.view(),
             reference: app.viewer.reference(),
-            scopes: app.scopes.data.as_ref().map(|(d, size)| (&d.buffer, *size)),
+            scopes: app.scopes.data.as_ref().map(|(d, size)| Measured {
+                bins: &d.buffer,
+                size: *size,
+                gamut: p.color.output.space.gamut,
+            }),
             light: self.hdr_target.then(|| Light {
                 white_nits: app.hdr.white_nits,
                 space: match app.stand_in(&p.color.output) {

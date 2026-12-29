@@ -2,7 +2,8 @@
 // On a plain target they are written as they are. An HDR target holds linear
 // light with Rec.709 primaries, so there they are decoded first.
 //
-// `Tf`, `powr` and `decode` come from crispen-gpu/shaders/transfer.wgsl.
+// `Tf`, `powr` and `decode` come from crispen-gpu/shaders/transfer.wgsl, the sizes
+// of the scopes from `crispen_core::scopes`.
 
 struct Item {
     rect: vec4<f32>,   // x, y, width, height in pixels
@@ -22,6 +23,7 @@ struct Globals {
     picture_light: f32,  // what a decoded 1.0 of the picture becomes
     tf_kind: u32, tf_a: vec4<f32>, tf_b: vec4<f32>,
     to_709: mat3x3<f32>,
+    luma: vec4<f32>,     // weights of the measured signal
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -137,87 +139,104 @@ fn emit_picture(c: vec3<f32>) -> vec3<f32> {
     return G.to_709 * decode(Tf(G.tf_kind, G.tf_a, G.tf_b), c) * G.picture_light;
 }
 
-const LEVELS: u32 = 256u;
-const COLUMNS: u32 = 512u;
-const WAVE: u32 = 1024u;
-const VECTOR: u32 = 525312u;
-const CIE: u32 = 590848u;
-
 // How many picture columns a waveform column collects, relative to the mean.
 // Without this, sizes that do not divide evenly show as stripes.
 fn share(c: u32) -> f32 {
-    let k = G.columns / f32(COLUMNS);
+    let k = G.columns / f32(WAVEFORM_COLUMNS);
     return max(ceil(f32(c + 1u) * k) - ceil(f32(c) * k), 1.0) / max(k, 1.0);
 }
 
-fn wave(u: f32, v: f32, k: u32) -> f32 {
-    let p = vec2<f32>(u * f32(COLUMNS), v * f32(LEVELS)) - 0.5;
-    let i = floor(p);
-    let f = p - i;
-    var sum = 0.0;
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            let c = vec2<u32>(clamp(vec2<i32>(i) + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(511, 255)));
-            let w = mix(1.0 - f.x, f.x, f32(x)) * mix(1.0 - f.y, f.y, f32(y));
-            sum += f32(bins[WAVE + (c.x * LEVELS + c.y) * 4u + k]) * w / share(c.x);
-        }
-    }
-    return sum;
+// The part of bin `c` between two ends.
+fn part(c: i32, low: f32, high: f32) -> f32 {
+    return max(min(high, f32(c + 1)) - max(low, f32(c)), 0.0);
 }
 
-fn plane(base: u32, uv: vec2<f32>) -> f32 {
-    let p = uv * 255.0;
-    let i = floor(p);
-    let f = p - i;
+// Counts of one level in 256 at a pixel of a waveform that is `size` pixels large:
+// the mean of all bins that the pixel covers, so that no level gets lost.
+fn wave(uv: vec2<f32>, size: vec2<f32>, k: u32) -> f32 {
+    let bins_of = vec2<f32>(f32(WAVEFORM_COLUMNS), f32(SCOPE_LEVELS));
+    let span = max(bins_of / size, vec2<f32>(1.0));
+    let low = max(uv * bins_of - span * 0.5, vec2<f32>(0.0));
+    let high = min(uv * bins_of + span * 0.5, bins_of);
     var sum = 0.0;
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            let c = vec2<u32>(clamp(vec2<i32>(i) + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(255)));
-            sum += f32(bins[base + c.y * 256u + c.x]) * mix(1.0 - f.x, f.x, f32(x)) * mix(1.0 - f.y, f.y, f32(y));
+    for (var x = i32(low.x); f32(x) < high.x; x++) {
+        let w = part(x, low.x, high.x) / share(u32(x));
+        let column = SCOPE_WAVEFORM + u32(x) * SCOPE_LEVELS * 4u + k;
+        for (var y = i32(low.y); f32(y) < high.y; y++) {
+            sum += f32(bins[column + u32(y) * 4u]) * w * part(y, low.y, high.y);
         }
     }
-    return sum;
+    return sum / (span.x * span.y) * f32(SCOPE_LEVELS) / 256.0;
+}
+
+// Counts of one cell in 256 by 256 of a square plot, likewise.
+fn plane(base: u32, cells: u32, uv: vec2<f32>, size: f32) -> f32 {
+    let n = f32(cells);
+    let span = max(n / size, 1.0);
+    let low = max(uv * n - span * 0.5, vec2<f32>(0.0));
+    let high = min(uv * n + span * 0.5, vec2<f32>(n));
+    var sum = 0.0;
+    for (var y = i32(low.y); f32(y) < high.y; y++) {
+        for (var x = i32(low.x); f32(x) < high.x; x++) {
+            sum += f32(bins[base + u32(y) * cells + u32(x)]) * part(x, low.x, high.x) * part(y, low.y, high.y);
+        }
+    }
+    return sum / (span * span) * (n / 256.0) * (n / 256.0);
+}
+
+// Counts of one level in 256 of the histogram. No finer than that: a picture of
+// 8 bits would show nothing but gaps.
+fn level(u: f32, width: f32, k: u32) -> f32 {
+    let n = f32(SCOPE_LEVELS);
+    let span = max(n / width, n / 256.0);
+    let low = max(u * n - span * 0.5, 0.0);
+    let high = min(u * n + span * 0.5, n);
+    var sum = 0.0;
+    for (var i = i32(low); f32(i) < high; i++) { sum += f32(bins[u32(i) * 4u + k]) * part(i, low, high); }
+    return sum / (high - low) * n / 256.0;
 }
 
 fn glow(count: f32, scale: f32) -> f32 { return 1.0 - exp(-count * scale / max(G.pixels, 1.0)); }
 
 // uv.y rises from the bottom.
-fn scope(kind: u32, uv: vec2<f32>, gain: f32) -> vec4<f32> {
+fn scope(kind: u32, uv: vec2<f32>, size: vec2<f32>, gain: f32) -> vec4<f32> {
     let red = vec3<f32>(1.0, 0.28, 0.24);
     let green = vec3<f32>(0.3, 1.0, 0.42);
     let blue = vec3<f32>(0.3, 0.52, 1.0);
     switch kind {
         case 0u: { // overlaid waveform
             let k = 30000.0 * gain;
-            let c = red * glow(wave(uv.x, uv.y, 0u), k) + green * glow(wave(uv.x, uv.y, 1u), k) + blue * glow(wave(uv.x, uv.y, 2u), k);
+            let c = red * glow(wave(uv, size, 0u), k) + green * glow(wave(uv, size, 1u), k) + blue * glow(wave(uv, size, 2u), k);
             return vec4<f32>(c * 0.75, 1.0);
         }
         case 1u: { // parade
             let c = min(u32(uv.x * 3.0), 2u);
-            let v = glow(wave(fract(uv.x * 3.0), uv.y, c), 30000.0 * gain);
+            let v = glow(wave(vec2<f32>(fract(uv.x * 3.0), uv.y), size / vec2<f32>(3.0, 1.0), c), 30000.0 * gain);
             return vec4<f32>(array<vec3<f32>, 3>(red, green, blue)[c] * v, 1.0);
         }
         case 2u: { // luma waveform
-            return vec4<f32>(vec3<f32>(0.88, 0.92, 0.95) * glow(wave(uv.x, uv.y, 3u), 30000.0 * gain), 1.0);
+            return vec4<f32>(vec3<f32>(0.88, 0.92, 0.95) * glow(wave(uv, size, 3u), 30000.0 * gain), 1.0);
         }
         case 3u: { // vectorscope, magnified a little beyond the 75 % targets
             let p = (uv - 0.5) / 1.12 + 0.5;
-            let v = glow(plane(VECTOR, p), 60000.0 * gain);
+            let v = glow(plane(SCOPE_VECTOR, VECTORSCOPE_SIZE, p, size.x * 1.12), 60000.0 * gain);
             let d = p - 0.5;
-            let c = 0.62 + vec3<f32>(d.y * 1.5748, -d.x * 0.1873 - d.y * 0.4681, d.x * 1.8556) * 1.6;
+            let k = G.luma.xyz;
+            let red_blue = 2.0 * (1.0 - k.xz) * d.yx;
+            let green = -dot(k.xz, red_blue) / k.y;
+            let c = 0.62 + vec3<f32>(red_blue.x, green, red_blue.y) * 1.6;
             return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * v, 1.0);
         }
         case 4u: { // histogram
-            let b = min(u32(uv.x * 256.0), 255u);
             var c = vec3<f32>(0.0);
             for (var k = 0u; k < 3u; k++) {
-                let h = pow(f32(bins[b * 4u + k]) / max(G.pixels, 1.0) * 14.0 * gain, 0.6);
+                let h = pow(level(uv.x, size.x, k) / max(G.pixels, 1.0) * 14.0 * gain, 0.6);
                 if h > uv.y { c += array<vec3<f32>, 3>(red, green, blue)[k] * 0.55; }
             }
             return vec4<f32>(c, 1.0);
         }
         default: { // chromaticity
-            let v = glow(plane(CIE, uv), 60000.0 * gain);
+            let v = glow(plane(SCOPE_CIE, CIE_SIZE, uv, size.x), 60000.0 * gain);
             let xy = max(uv * 0.9, vec2<f32>(1e-3));
             let z = 1.0 - xy.x - xy.y;
             let rgb = vec3<f32>(
@@ -289,7 +308,7 @@ fn fragment(v: V) -> @location(0) vec4<f32> {
             c = vec4<f32>(select(tool_hue(uv.x, 0.72, 0.15), key_hue(uv.x), it.width > 0.0) * fade, it.color.a);
             a = shape;
         }
-        case 8u: { c = scope(u32(it.extra), vec2<f32>(uv.x, 1.0 - uv.y), it.width); a = shape; }
+        case 8u: { c = scope(u32(it.extra), vec2<f32>(uv.x, 1.0 - uv.y), it.rect.zw, it.width); a = shape; }
         case 9u: { // hue and saturation plane of the color warper
             let d = length(q) / half.x;
             let h = atan2(-q.y, q.x) / TAU;

@@ -1239,25 +1239,23 @@ fn bin(v: f32, size: u32) -> u32 { return u32(clamp(v, 0.0, 1.0) * f32(size - 1u
 fn scopes(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let c = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
-    let y = dot(LUMA, c);
+    let luma = p3(TF_LEN + 9u);
+    let y = dot(luma, c);
     let v = vec4<f32>(c, y);
-    let wave = SCOPE_LEVELS * 4u;
-    let vector = wave + WAVEFORM_COLUMNS * SCOPE_LEVELS * 4u;
-    let cie = vector + VECTORSCOPE_SIZE * VECTORSCOPE_SIZE;
     let column = id.x * WAVEFORM_COLUMNS / A.size.x;
     for (var k = 0u; k < 4u; k++) {
         let l = bin(v[k], SCOPE_LEVELS);
         atomicAdd(&bins[l * 4u + k], 1u);
-        atomicAdd(&bins[wave + (column * SCOPE_LEVELS + l) * 4u + k], 1u);
+        atomicAdd(&bins[SCOPE_WAVEFORM + (column * SCOPE_LEVELS + l) * 4u + k], 1u);
     }
-    let cb = bin((c.b - y) / 1.8556 + 0.5, VECTORSCOPE_SIZE);
-    let cr = bin((c.r - y) / 1.5748 + 0.5, VECTORSCOPE_SIZE);
-    atomicAdd(&bins[vector + cr * VECTORSCOPE_SIZE + cb], 1u);
+    let cb = bin((c.b - y) * 0.5 / (1.0 - luma.b) + 0.5, VECTORSCOPE_SIZE);
+    let cr = bin((c.r - y) * 0.5 / (1.0 - luma.r) + 0.5, VECTORSCOPE_SIZE);
+    atomicAdd(&bins[SCOPE_VECTOR + cr * VECTORSCOPE_SIZE + cb], 1u);
     let xyz = apply(TF_LEN, decode(tf(0u), c));
     let sum = xyz.x + xyz.y + xyz.z;
     if sum > 1e-4 {
         let q = xyz.xy / sum / CIE_EXTENT;
-        atomicAdd(&bins[cie + bin(q.y, CIE_SIZE) * CIE_SIZE + bin(q.x, CIE_SIZE)], 1u);
+        atomicAdd(&bins[SCOPE_CIE + bin(q.y, CIE_SIZE) * CIE_SIZE + bin(q.x, CIE_SIZE)], 1u);
     }
 }
 

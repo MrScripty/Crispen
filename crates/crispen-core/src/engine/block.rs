@@ -249,14 +249,9 @@ pub fn wgsl_constants() -> String {
         ("A2_FROM_CONE", aces2::FROM_CONE),
         ("A2_TABLE", aces2::TABLE),
         ("A2_HUES", crate::color::aces2::HUES),
-        ("SCOPE_LEVELS", scopes::LEVELS),
-        ("WAVEFORM_COLUMNS", scopes::WAVEFORM_COLUMNS),
-        ("VECTORSCOPE_SIZE", scopes::VECTORSCOPE_SIZE),
-        ("CIE_SIZE", scopes::CIE_SIZE),
         ("ACES_TABLE", crate::color::render::ACES_TABLE_SIZE),
     ] {
         let _ = writeln!(s, "const {name}: u32 = {v}u;");
     }
-    let _ = writeln!(s, "const CIE_EXTENT: f32 = {};", scopes::CIE_EXTENT);
-    s
+    s + &scopes::wgsl_constants()
 }

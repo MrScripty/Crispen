@@ -297,11 +297,6 @@ pub struct ScopeData {
     pub pixels: u32,
 }
 
-const SCOPE_WORDS: usize = scopes::LEVELS * 4
-    + scopes::WAVEFORM_COLUMNS * scopes::LEVELS * 4
-    + scopes::VECTORSCOPE_SIZE * scopes::VECTORSCOPE_SIZE
-    + scopes::CIE_SIZE * scopes::CIE_SIZE;
-
 /// Buffer that is rewritten every frame and grows when needed.
 struct Upload {
     buffer: wgpu::Buffer,
@@ -696,13 +691,13 @@ impl Renderer {
         // New buffers start out zeroed.
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scopes"),
-            size: (SCOPE_WORDS * 4) as u64,
+            size: (scopes::WORDS * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scope params"),
-            contents: bytemuck::cast_slice(&scopes::cie_params(space)),
+            contents: bytemuck::cast_slice(&scopes::params(space)),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let uniform = self.uniform([frame.width, frame.height], [0; 8], [0.0; 8]);

@@ -28,6 +28,17 @@ macro_rules! gamuts {
     };
 }
 
+impl Gamut {
+    /// Weights of red, green and blue in the luma of video with these primaries: those
+    /// of ITU-R BT.2020, or of BT.709, whose matrix P3 and all others are sent with.
+    pub const fn luma(self) -> [f32; 3] {
+        match self {
+            Gamut::Rec2020 => [0.2627, 0.6780, 0.0593],
+            _ => [0.2126, 0.7152, 0.0722],
+        }
+    }
+}
+
 pub const D65: [f64; 2] = [0.3127, 0.3290];
 const D60: [f64; 2] = [0.32168, 0.33767];
 
