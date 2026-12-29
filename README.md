@@ -271,6 +271,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Matte: every slider, alone and combined | 0.0001 to 0.0004 | 0.004; with a strong blur 0.06 beside the frame's edge |
 | Windows: circle, polygon, gradient, their opacity, inversion and rotation, and two of them added or subtracted, with the settings converted | below 0.0001 | 0.0012 |
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
+| Object mask joined with a window, a qualifier, or both | below 0.0001 | below 0.0001 |
 | Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
@@ -282,6 +283,8 @@ Resolve's own differs from both by 0.0001 to 0.0006 on average.
 
 Crispen differs from Resolve on purpose here:
 
+- An object mask and a connected key limit each other, as all selections of a node do,
+  unless Add is on. Resolve adds them when the node has no window.
 - Temperature and tint work on linear light, as a filter on the lens would.
   Resolve scales the encoded signal. Tint also reaches about three times as far.
 - A positive hue angle turns red toward yellow, as in the other hue tools.

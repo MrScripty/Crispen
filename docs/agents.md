@@ -86,7 +86,8 @@ crispen-rpc call get_exports
 - To give several clips one adjustment that stays common, share a node:
   `update_node` or `add_node` with the same `shared` name. For a one-time copy use
   `copy_node`, or `copy_grade`, which with `append` keeps what is there.
-- Within a node, a window, the qualifier and a connected key limit each other. To
+- Within a node, a window, the qualifier, an object, a matte, depth and a connected key
+  limit each other. To
   add one to the selection instead, set `key.qualifier_adds` or `key.input_adds`. To
   use the keys of several nodes, repeat `connect_nodes` with `key` and `add` true.
 - For a cut-out, `connect_nodes` with `to` 0 and `key` true makes a node's key the

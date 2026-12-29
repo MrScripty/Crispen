@@ -1006,11 +1006,14 @@ pub fn adjust_key(k: f32, gain: f32, offset: f32, invert: bool) -> f32 {
 }
 
 /// The keys `a` and `b` as one. `mode` 0 multiplies them, 1 adds the second to the
-/// first, and 2 does so where `a` is the first of a key mixer.
+/// first, 2 does so where `a` is the first of a key mixer, 3 keeps what they share, and
+/// 4 adds the first to the second, where that is the only connected key.
 pub fn mix_keys(mode: u32, a: f32, b: f32) -> f32 {
     match mode {
         0 => a * b,
         1 => join_masks(a, b).clamp(0.0, 1.0),
+        3 => limit_mask(a, b).clamp(0.0, 1.0),
+        4 => join_masks(join_masks(b, 0.0), a).clamp(0.0, 1.0),
         _ => join_masks(join_masks(a, 0.0), b).clamp(0.0, 1.0),
     }
 }
@@ -1050,7 +1053,9 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
         adjust_key(k, gain, offset, invert != 0.0)
     };
     let windowed = q.u(b + node::WINDOW_COUNT) > 0;
-    let linked = flags & flag::LINKED != 0;
+    let masked = flags & flag::MASKED != 0;
+    // The node's own mask joins the others as a connected key does.
+    let linked = flags & flag::LINKED != 0 || masked && (windowed || flags & flag::QUALIFIER != 0);
     let qualified = flags & flag::QUALIFIER != 0;
     let mut k = windows(q, b, s);
     if qualified || linked {
@@ -1061,7 +1066,11 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
         } else {
             0.0
         };
-        let input = adjusted(external, node::KEY_INPUT);
+        let input = if masked {
+            external
+        } else {
+            adjusted(external, node::KEY_INPUT)
+        };
         // The first selection is joined with nothing, which bends it a little. Only a
         // qualifier alone, as it comes, is taken without that.
         let first = if windowed {
@@ -1081,7 +1090,7 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
         let matte_left = qualified && (windowed || linked);
         let input_left = linked && windowed;
         let matte_adds = q.f(b + node::KEY_QUALIFIER + 3) != 0.0;
-        let input_adds = q.f(b + node::KEY_INPUT + 3) != 0.0;
+        let input_adds = !masked && q.f(b + node::KEY_INPUT + 3) != 0.0;
         if matte_left && matte_adds {
             k = join_masks(k, matte);
         }
@@ -1422,4 +1431,62 @@ pub fn output_transform(q: Params, b: usize, c: Rgb) -> Rgb {
         v = v.map(|x| x.clamp(0.0, q.f(b + output::PEAK)));
     }
     encode_rgb(&q.tf(b + output::TF), v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Places of a mask of DaVinci Resolve's Magic Mask, a window and a qualifier, and
+    /// what Resolve makes of them in one node: the mask with the window, with the
+    /// qualifier, and with both.
+    #[test]
+    fn masks_join_as_in_resolve() {
+        const PLACES: [[f32; 6]; 8] = [
+            [0.7901, 0.6049, 0.9127, 0.5886, 0.7997, 0.6435],
+            [0.8713, 0.6273, 0.9505, 0.6326, 0.8822, 0.6963],
+            [0.4201, 0.6386, 0.5776, 0.4167, 0.3500, 0.3898],
+            [0.3797, 0.3346, 0.7010, 0.2111, 0.3366, 0.2352],
+            [0.9099, 0.3667, 0.9324, 0.3273, 0.9018, 0.3740],
+            [0.7898, 0.6587, 0.8068, 0.6385, 0.7510, 0.6647],
+            [0.8748, 0.6546, 0.9357, 0.6614, 0.8779, 0.7201],
+            [0.7050, 0.3527, 0.6109, 0.3090, 0.5834, 0.3342],
+        ];
+        let site = Site {
+            x: 50.0,
+            y: 50.0,
+            height: 100.0,
+        };
+        for [mask, window, matte, with_window, with_matte, with_both] in PLACES {
+            let joined = |windowed: bool, qualified: bool| {
+                let mut p = vec![0.0; node::LEN + window::LEN];
+                let mut flags = flag::KEYED | flag::MASKED;
+                if qualified {
+                    flags |= flag::QUALIFIER;
+                }
+                p[node::FLAGS] = flags as f32;
+                p[node::KEY_QUALIFIER] = 1.0;
+                p[node::KEY_OUTPUT] = 1.0;
+                // Those of a connected key say nothing of the node's own mask.
+                p[node::KEY_INPUT + 1] = 0.7;
+                (p[node::WINDOWS], p[node::WINDOW_COUNT]) =
+                    (node::LEN as f32, windowed as u8 as f32);
+                // A circle over the whole frame, as strong as the window is here.
+                let w = &mut p[node::LEN..];
+                (w[window::KIND], w[window::OPACITY], w[window::COS]) = (1.0, window, 1.0);
+                (w[window::CENTER], w[window::CENTER + 1]) = (0.5, 0.5);
+                (w[window::SIZE], w[window::SIZE + 1]) = (9.0, 9.0);
+                let q = Params { p: &p, luts: &[] };
+                key(q, 0, [0.4; 3], site, Some(matte), mask)
+            };
+            for (got, want) in [
+                (joined(false, false), mask),
+                (joined(true, false), with_window),
+                (joined(false, true), with_matte),
+                (joined(true, true), with_both),
+            ] {
+                assert!((got - want).abs() < 2e-4, "{got} {want}");
+            }
+        }
+    }
 }

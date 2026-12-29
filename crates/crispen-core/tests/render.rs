@@ -1985,3 +1985,32 @@ fn depth_selects_and_relights() {
     let o = render(&lit(LightKind::Lamp, [0.1, 0.1], 1.0), 0);
     assert!(level(&o, 10, 10) > level(&o, 90, 10) + 0.1);
 }
+
+#[test]
+fn a_connected_key_leaves_the_color_space_of_a_node_alone() {
+    let picture = Image::from_fn(16, 16, |x, y| {
+        [0.2 + x as f32 * 0.03, 0.4, 0.3 + y as f32 * 0.02, 1.0]
+    });
+    let make = |linked: bool| {
+        let mut graph = NodeGraph::empty();
+        // Its key is 1 everywhere.
+        let all = graph.append(Corrector::default());
+        let mut c = Corrector {
+            color_space: Some("acescct".parse().unwrap()),
+            ..Default::default()
+        };
+        c.primaries.gain.r = 1.2;
+        let node = graph.append(c);
+        if linked {
+            graph.add_key(all, node).unwrap();
+        }
+        working(&graph, &picture)
+    };
+    let (plain, linked) = (make(false), make(true));
+    for (a, b) in plain.pixels.iter().zip(&linked.pixels) {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5),
+            "{a:?} {b:?}"
+        );
+    }
+}

@@ -501,6 +501,32 @@ fn every_tool_matches_the_reference() {
     let mut plain = Case::new("object", object);
     plain.tolerance = 2e-3;
     cases.push(plain);
+    // An object with a window, a qualifier and a connected key.
+    for i in 1..16u32 {
+        let mut joined = Case::new("object with others", |c| c.windows.push(Window::default()));
+        let first = 1;
+        let last = joined.graph.append(Corrector::default());
+        if i & 4 != 0 {
+            joined.graph.add_key(first, last).unwrap();
+        }
+        let c = joined.graph.corrector_mut(last).unwrap();
+        object(c);
+        c.object.blur = 0.05;
+        if i & 1 != 0 {
+            c.windows.push(Window {
+                shape: WindowShape::Circle { softness: 0.4 },
+                ..Default::default()
+            });
+        }
+        if i & 2 != 0 {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Luma;
+            (c.qualifier.luminance.low, c.qualifier.luminance.low_soft) = (0.4, 0.6);
+        }
+        (c.key.input_adds, c.key.input_gain) = (i & 8 != 0, 0.9);
+        joined.tolerance = 2e-3;
+        cases.push(joined);
+    }
     let mut cut = Case::new("object cleanup", |c| {
         object(c);
         (c.object.invert, c.object.blur, c.object.shrink_grow) = (true, 0.01, 0.02);

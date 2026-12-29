@@ -1795,13 +1795,13 @@ impl<'a> Builder<'a> {
                     (Some(own), Some(linked)) => {
                         let k = &corrector.key;
                         let f = [k.input_gain, k.input_offset, k.input_invert as u32 as f32];
-                        let mode = k.input_adds as u32;
+                        let mode = if k.input_adds { 4 } else { 3 };
                         Some(self.pass(Op::KeyMix, &[own, linked], size, &[mode], &f))
                     }
                     _ => own.or(linked),
                 };
                 let keyed = match (own, linked) {
-                    (Some(_), _) => flag::KEYED,
+                    (Some(_), _) => flag::KEYED | flag::MASKED,
                     (None, Some(_)) => flag::KEYED | flag::LINKED,
                     _ => 0,
                 };

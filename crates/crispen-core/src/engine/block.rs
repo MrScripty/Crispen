@@ -130,18 +130,22 @@ block! {
     }
 }
 
-/// Bits of `node::FLAGS`.
+/// Bits of `node::FLAGS`. Parameters are `f32`, which hold 24 bits exactly.
 pub mod flag {
     pub const CONVERT: u32 = 1 << 0;
     pub const WHITE: u32 = 1 << 1;
     pub const HDR: u32 = 1 << 2;
     pub const PRIMARY: u32 = 1 << 3;
+    /// The external key is a connected node's.
+    pub const LINKED: u32 = 1 << 4;
     pub const BOOST: u32 = 1 << 5;
     pub const CONTRAST: u32 = 1 << 6;
     pub const S_CURVE: u32 = 1 << 7;
     pub const LOG_WHEELS: u32 = 1 << 8;
     pub const TONE: u32 = 1 << 9;
     pub const SATURATION: u32 = 1 << 10;
+    /// The external key is a mask of the node itself, such as an object.
+    pub const MASKED: u32 = 1 << 11;
     pub const MIXER: u32 = 1 << 12;
     pub const PRESERVE_LUM: u32 = 1 << 13;
     pub const CURVES: u32 = 1 << 14;
@@ -156,8 +160,6 @@ pub mod flag {
     pub const JOIN: u32 = 1 << 21;
     pub const DESPILL: u32 = 1 << 22;
     pub const SLICE: u32 = 1 << 23;
-    /// The external key is a connected node's, not a mask of the node itself.
-    pub const LINKED: u32 = 1 << 24;
 
     pub const ALL: &[(&str, u32)] = &[
         ("CONVERT", CONVERT),
@@ -183,7 +185,18 @@ pub mod flag {
         ("DESPILL", DESPILL),
         ("SLICE", SLICE),
         ("LINKED", LINKED),
+        ("MASKED", MASKED),
     ];
+
+    const _: () = {
+        let (mut i, mut seen) = (0, 0);
+        while i < ALL.len() {
+            let bit = ALL[i].1;
+            assert!(bit.is_power_of_two() && bit < 1 << 24 && seen & bit == 0);
+            seen |= bit;
+            i += 1;
+        }
+    };
 }
 
 /// WGSL declarations for every offset and flag above.
