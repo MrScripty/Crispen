@@ -5,8 +5,11 @@ use crate::color::transfer::decode_rgb;
 use crate::color::white;
 use crate::engine::cpu;
 use crate::engine::plan::plan;
+use crate::engine::point::LUMA;
 use crate::grade::tools::Primaries;
 use crate::image::Image;
+use crate::matching::meaning_of;
+use crate::math::dot;
 use crate::{Lens, LutLibrary, NoMasks, NodeGraph, OutputTransform, RenderRequest, Sizing, View};
 
 /// Value below which `fraction` of the samples lie.
@@ -36,7 +39,9 @@ fn set_levels(p: &mut Primaries, from: [[f32; 2]; 3], to: [f32; 2]) {
     p.lum_mix = 0.0;
 }
 
-/// Neutralize the average of the least saturated half of the picture.
+/// Neutralize the average of the least saturated half of the picture. Where colors vary
+/// much from place to place, as under stage lights, that says less of the camera, and
+/// less is changed.
 pub fn auto_balance(image: &Image, space: ColorSpace, p: &mut Primaries) {
     let tf = space.transfer.params();
     let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
@@ -54,6 +59,8 @@ pub fn auto_balance(image: &Image, space: ColorSpace, p: &mut Primaries) {
         }
     }
     let mean = decode_rgb(&tf, sum.map(|s| (s / n.max(1.0)) as f32));
+    let (y, part) = (dot(LUMA, mean).max(1e-6), meaning_of(image));
+    let mean = mean.map(|v| y * (v.max(1e-6) / y).powf(part));
     if let Some((t, tint)) = white::neutralize(space.gamut, mean.map(f64::from)) {
         p.temperature = t as f32;
         p.tint = tint as f32;
@@ -184,6 +191,32 @@ pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balance_removes_a_cast_but_not_stage_lights() {
+        let space = ColorSpace::DAVINCI;
+        let wanted = |colors: [[f32; 3]; 4]| {
+            let img = Image::from_fn(80, 40, |x, y| {
+                let [r, g, b] = colors[(x / 20) as usize].map(|v| v + y as f32 * 0.002);
+                [r, g, b, 1.0]
+            });
+            let mut p = Primaries::default();
+            auto_balance(&img, space, &mut p);
+            let grey = graded([0.36, 0.33, 0.31], space, &p);
+            grey.iter().fold(f32::MIN, |a, v| a.max(*v))
+                - grey.iter().fold(f32::MAX, |a, v| a.min(*v))
+        };
+        let grey = [0.36, 0.33, 0.31];
+        assert!(wanted([grey, grey.map(|v| v - 0.05), grey.map(|v| v + 0.05), grey]) < 2e-3);
+        // Red, blue and green lights, and a wall that shows no more than a mixture.
+        let lights = [
+            [0.55, 0.30, 0.31],
+            [0.30, 0.30, 0.55],
+            [0.25, 0.50, 0.30],
+            grey,
+        ];
+        assert!((wanted(lights) - 0.05).abs() < 0.02, "{}", wanted(lights));
+    }
 
     #[test]
     fn picked_levels_become_neutral_black_and_white() {

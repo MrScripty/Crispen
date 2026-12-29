@@ -44,7 +44,8 @@ pub fn match_reference(image: &Image, reference: &Image, p: &mut Primaries) {
     let [have, want] = &small;
     let levels = by_levels(image, reference);
     let unlike = unlikeness(have, want, &levels);
-    let change = by_evidence(have, want).toward(&levels, trust(unlike));
+    let meaning = meaning(have, want);
+    let change = by_evidence(have, want, meaning).toward(&levels, trust(unlike, meaning));
 
     let d = Primaries::default();
     (p.lift, p.gamma, p.gain, p.offset) = (d.lift, d.gamma, d.gain, d.offset);
@@ -116,8 +117,31 @@ fn unlikeness(have: &[[f32; 3]], want: &[[f32; 3]], change: &Change) -> f32 {
     MIXTURES.map(one).iter().sum::<f32>() / MIXTURES.len() as f32
 }
 
+/// How much differences between the pictures mean, 0 to 1.
+fn meaning(have: &[[f32; 3]], want: &[[f32; 3]]) -> f32 {
+    meaning_of_color(have).min(meaning_of_color(want))
+}
+
+/// How much the colors of a picture tell of the camera. The more they vary from place to
+/// place, as under stage lights, the less it is.
+fn meaning_of_color(colors: &[[f32; 3]]) -> f32 {
+    let of = |k: usize| spread(&colors.iter().map(|c| tint(c)[k]).collect::<Vec<_>>());
+    1.0 / (1.0 + (of(0).hypot(of(1)) / 0.06).powi(2))
+}
+
+/// The same for a whole picture.
+pub(crate) fn meaning_of(image: &Image) -> f32 {
+    meaning_of_color(&colors(&image.fit_within(SMALL, SMALL)))
+}
+
 /// How much to trust [`by_levels`]. Measured on shots with a known answer.
-fn trust(unlike: f32) -> f32 {
+fn trust(unlike: f32, meaning: f32) -> f32 {
+    // The same view has the same colors, however much they vary.
+    let same = ((0.09 - unlike) / 0.03).clamp(0.0, 1.0);
+    usual_trust(unlike) * (meaning + (1.0 - meaning) * same)
+}
+
+fn usual_trust(unlike: f32) -> f32 {
     const POINTS: [[f32; 2]; 5] = [
         [0.06, 1.0],
         [0.09, 0.75],
@@ -163,12 +187,12 @@ const EVIDENCE: [[f32; 5]; 21] = [
     [0.269, -0.153, -0.207, 0.787, 4.277],
 ];
 
-fn by_evidence(have: &[[f32; 3]], want: &[[f32; 3]]) -> Change {
+fn by_evidence(have: &[[f32; 3]], want: &[[f32; 3]], meaning: f32) -> Change {
     let (a, b) = (traits(have), traits(want));
     let mut sum = [0.0; 5];
     for (row, (a, b)) in EVIDENCE.iter().zip(a.iter().zip(&b)) {
         for (s, w) in sum.iter_mut().zip(row) {
-            *s += w * (b - a);
+            *s += w * (b - a) * meaning;
         }
     }
     let [exposure, red, blue, contrast, saturation] = sum;
@@ -192,7 +216,6 @@ fn by_evidence(have: &[[f32; 3]], want: &[[f32; 3]]) -> Change {
 /// Numbers that describe a picture's levels and colors.
 fn traits(colors: &[[f32; 3]]) -> [f32; 21] {
     let light = |c: &[f32; 3]| dot(LUMA, *c);
-    let tint = |c: &[f32; 3]| [c[0] - light(c), c[2] - light(c)];
     let strength = |c: &[f32; 3]| tint(c)[0].hypot(tint(c)[1]);
     let of = |f: &dyn Fn(&[f32; 3]) -> f32| sorted(colors.iter().map(f));
     let (lights, strengths) = (of(&light), of(&strength));
@@ -235,6 +258,12 @@ fn traits(colors: &[[f32; 3]]) -> [f32; 21] {
         spread(&tints[0]),
         spread(&tints[1]),
     ]
+}
+
+/// Red and blue above or below luminance.
+fn tint(c: &[f32; 3]) -> [f32; 2] {
+    let y = dot(LUMA, *c);
+    [c[0] - y, c[2] - y]
 }
 
 fn sorted(values: impl Iterator<Item = f32>) -> Vec<f32> {
@@ -289,6 +318,27 @@ mod tests {
         match_reference(&img, &img, &mut p);
         assert!((p.gain.r - 1.0).abs() < 1e-3 && p.offset.g.abs() < 1e-3);
         assert!((p.saturation - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn under_colored_lights_little_changes() {
+        // One light from the left, one from the right, and the camera turns.
+        let lit = |turn: u32| {
+            Image::from_fn(128, 72, |x, y| {
+                let v = 0.3 + (y % 9) as f32 * 0.01;
+                match (x + turn) / 32 % 3 {
+                    0 => [v + 0.2, v - 0.05, v, 1.0],
+                    1 => [v, v - 0.05, v + 0.2, 1.0],
+                    _ => [v - 0.05, v + 0.15, v, 1.0],
+                }
+            })
+        };
+        let mut p = Primaries::default();
+        match_reference(&lit(0), &lit(40), &mut p);
+        for v in [p.offset.r, p.offset.g, p.offset.b, p.gain.r - 1.0] {
+            assert!(v.abs() < 0.03, "{p:?}");
+        }
+        assert!((p.saturation - 1.0).abs() < 0.1, "{p:?}");
     }
 
     #[test]

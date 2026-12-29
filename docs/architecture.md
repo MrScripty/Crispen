@@ -170,9 +170,9 @@ Sony's timecode, from the notes that Sony and Panasonic cameras add.
 
 Shot match (`crispen-core/src/matching.rs`) was measured on shots of seven shoots,
 each changed by random camera settings and matched to another part of the same shot.
-On shoots left out of its regression the mean error in OKLab (×100) was 5.7; it was
-7.4 without a match and 8.8 with levels alone, the method before. It is weakest under
-colored stage light, where no match is often better.
+On shoots left out of its regression the mean error in OKLab (×100) was 5.4; it was
+7.4 without a match and 8.8 with levels alone, the method before. Where colors vary much
+from place to place, as under stage lights, it changes less.
 
 Progressive ProRes, 422 and 4444, skips FFmpeg's codec. `crispen-io/src/mov.rs` reads the
 coded frames from the file, `crispen-core/src/prores.rs` finds their slices, and
