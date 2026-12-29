@@ -56,9 +56,14 @@ pub(crate) enum Kind {
     FewKeys,
     ManyKeys,
     Compare,
+    Weigh,
+    Collect,
+    Blend,
+    Turn,
+    AroundEach,
 }
 
-const ENTRIES: [&str; 14] = [
+const ENTRIES: [&str; 19] = [
     "patches",
     "norm",
     "linear",
@@ -73,7 +78,17 @@ const ENTRIES: [&str; 14] = [
     "few_keys",
     "many_keys",
     "compare",
+    "weigh",
+    "collect",
+    "blend",
+    "turn",
+    "around_each",
 ];
+
+/// Parts of a grid of keys that are looked at by themselves, and groups that every eight
+/// queries keep of one.
+pub(crate) const PARTS: u32 = 4;
+pub(crate) const PART: u32 = 8 + 8 * 64;
 
 /// Workgroups along the three axes.
 fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
@@ -85,7 +100,19 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
         | Kind::Join
         | Kind::Conv
         | Kind::Enlarge
+        | Kind::AroundEach
         | Kind::Stretch => [w, h, s.groups_out],
+        Kind::Weigh => {
+            let eights = (s.size[0] * s.size[1]).div_ceil(64);
+            [eights, eights, 1]
+        }
+        Kind::Collect => [(s.size[0] * s.size[1]).div_ceil(64), 64 / 2 / 8, PARTS],
+        Kind::Blend => [(s.size[0] * s.size[1]).div_ceil(8), 64 / 8, 1],
+        Kind::Turn => [
+            (s.size[0] * s.size[1]).div_ceil(8),
+            s.groups_out.div_ceil(8),
+            1,
+        ],
         Kind::Norm | Kind::Compare => [w, h, 1],
         Kind::ManyKeys => [s.size[0] * s.size[1], s.heads, 1],
         Kind::FewKeys => [(s.size[0] * s.size[1]).div_ceil(8), s.heads.div_ceil(8), 1],
@@ -308,6 +335,31 @@ impl<'a> Layers<'a> {
         })
     }
 
+    /// From a safetensors file.
+    pub fn of_safetensors(file: &'a [u8]) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            dtype: String,
+            data_offsets: [usize; 2],
+        }
+        let (length, rest) = file.split_first_chunk()?;
+        let (header, data) =
+            rest.split_at_checked(usize::try_from(u64::from_le_bytes(*length)).ok()?)?;
+        let list: HashMap<&str, serde_json::Value> = serde_json::from_slice(header).ok()?;
+        let named = list.into_iter().filter(|(name, _)| *name != "__metadata__");
+        let named = named.map(|(name, entry)| {
+            let entry: Entry = serde_json::from_value(entry).ok()?;
+            let [start, end] = entry.data_offsets;
+            (entry.dtype == "F32").then_some((name, data.get(start..end)?))
+        });
+        Some(Self {
+            nameless: Vec::new().into_iter(),
+            named: named.collect::<Option<_>>()?,
+            weights: Vec::new(),
+            steps: Vec::new(),
+        })
+    }
+
     /// The weights and the steps, if every weight was used.
     pub fn finish(mut self) -> Option<(Vec<f32>, Vec<(Kind, Step)>)> {
         let all = self.nameless.next().is_none();
@@ -424,6 +476,49 @@ impl<'a> Layers<'a> {
         places: [u32; 2],
     ) -> Option<()> {
         self.taps(Kind::Linear, name, [size; 2], channels, 1, places)
+    }
+
+    /// The same, with results that are multiplied by named numbers.
+    pub fn scaled_linear(
+        &mut self,
+        name: &str,
+        scale: &str,
+        size: [u32; 2],
+        [from, to]: [u32; 2],
+        places: [u32; 2],
+    ) -> Option<()> {
+        let (from, to) = (from as usize, to as usize);
+        let scale = self.named(scale, to)?;
+        let w = self.named(&format!("{name}.weight"), from * to)?;
+        let mut offsets = self.named(&format!("{name}.bias"), to)?;
+        offsets.iter_mut().zip(&scale).for_each(|(o, s)| *o *= s);
+        let weights = self.blocks(to, from, 1, |o, i, _| w[o * from + i] * scale[o]);
+        let offsets = self.vectors(&offsets);
+        let s = Self::layer(size, size, [from, to], [weights, offsets], places);
+        self.steps.push((Kind::Linear, s));
+        Some(())
+    }
+
+    /// A layer that looks at 7×7 places around each, every channel by itself.
+    pub fn around_each(
+        &mut self,
+        name: &str,
+        size: [u32; 2],
+        channels: u32,
+        places: [u32; 2],
+    ) -> Option<()> {
+        const TAPS: usize = 49;
+        let count = channels as usize;
+        let w = self.named(&format!("{name}.weight"), count * TAPS)?;
+        // Four channels together, tap by tap.
+        let w: Vec<f32> = (0..w.len())
+            .map(|i| w[(i / (4 * TAPS) * 4 + i % 4) * TAPS + i / 4 % TAPS])
+            .collect();
+        let weights = self.vectors(&w) / 4;
+        let offsets = self.offsets(&format!("{name}.bias"), count)?;
+        let s = Self::layer(size, size, [count; 2], [weights, offsets], places);
+        self.steps.push((Kind::AroundEach, s));
+        Some(())
     }
 
     /// A layer that looks at 3×3 places around every `stride`th.

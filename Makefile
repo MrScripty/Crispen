@@ -7,6 +7,7 @@ FEATURES := crispen-rpc/ocio,crispen-rpc/oiio,crispen-ui/ocio,crispen-ui/oiio
 # The networks that select objects, judge depth and find faces. The commits fix which files
 # are fetched.
 MODEL_SOURCE := https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx
+MEMORY_SOURCE := https://huggingface.co/facebook/sam2.1-hiera-small/resolve/ee5bba1d82bb8749febdf90f45e84b687142ba03/model.safetensors
 DEPTH_SOURCE := https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx
 FACE_SOURCE := https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx
 MODEL_FOLDER := $(or $(CRISPEN_MODELS),$(or $(XDG_DATA_HOME),$(HOME)/.local/share)/crispen/models)
@@ -17,6 +18,7 @@ models:
 	for file in {vision_encoder,prompt_encoder_mask_decoder}.onnx{,_data}; do \
 		curl --fail --location --output "sam2.1_small/$$file" "$(MODEL_SOURCE)/$$file" || exit 1; \
 	done && \
+	curl --fail --location --output sam2.1_small/model.safetensors "$(MEMORY_SOURCE)" && \
 	curl --fail --location --output depth_anything_v2_small.onnx "$(DEPTH_SOURCE)" && \
 	curl --fail --location --remote-name "$(FACE_SOURCE)" && \
 	printf '%s  %s\n' \
@@ -26,6 +28,7 @@ models:
 		260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456 sam2.1_small/vision_encoder.onnx_data \
 		079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f sam2.1_small/prompt_encoder_mask_decoder.onnx \
 		f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864 sam2.1_small/prompt_encoder_mask_decoder.onnx_data \
+		0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60 sam2.1_small/model.safetensors \
 		| sha256sum --check
 
 # The network for AI noise reduction, which is optional.

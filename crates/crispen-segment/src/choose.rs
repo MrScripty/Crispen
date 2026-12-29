@@ -203,7 +203,7 @@ pub(crate) fn without_specks(mut outline: Vec<f32>, points: &[[f32; 2]]) -> Vec<
 }
 
 /// Shared part of two outlines relative to both together.
-fn overlap(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn overlap(a: &[f32], b: &[f32]) -> f32 {
     let (mut both, mut any) = (0.0, 0.0);
     for (x, y) in a.iter().zip(b) {
         both += x.min(*y);

@@ -12,6 +12,7 @@ mod depth;
 mod face;
 mod memory;
 mod model;
+mod recall;
 
 use std::path::PathBuf;
 
@@ -19,7 +20,10 @@ pub use choose::{Point, select};
 pub use depth::{DepthModel, SeeDepth};
 pub use face::{FACE_SIDE, Face, FaceModel, FacePart, FindFaces};
 pub use memory::{Follower, Looks};
-pub use model::{Candidate, Elsewhere, Encode, Model, Outline, Prompt, Segment, View};
+pub use model::{
+    Candidate, Drawn, Elsewhere, Encode, Files, Model, Outline, Prompt, Segment, View,
+};
+pub use recall::{Kept, Memory, Recall, Tracker};
 
 /// Rows and columns of an outline. It spans the whole picture, whatever its shape.
 pub const GRID: usize = 256;

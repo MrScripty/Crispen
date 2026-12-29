@@ -244,6 +244,57 @@ fn an_object_is_found_again_after_it_was_out_of_sight() {
     assert_eq!(status.reached, 7);
 }
 
+/// With the real network and its memory, on the graphics card.
+#[cfg(feature = "gpu")]
+#[test]
+fn the_same_ball_is_found_again_among_others() {
+    let Some(folder) = std::env::var_os("CRISPEN_MODELS").map(PathBuf::from) else {
+        eprintln!("skipped: CRISPEN_MODELS is not set");
+        return;
+    };
+    if !folder.join("sam2.1_small/model.safetensors").exists() {
+        eprintln!("skipped: the file for the memory is not there");
+        return;
+    }
+    let real = |c: gpu::Context| c.adapter.get_info().device_type != gpu::wgpu::DeviceType::Cpu;
+    if !gpu::Context::headless().is_ok_and(real) {
+        eprintln!("skipped: there is no graphics card");
+        return;
+    }
+    // Red with a white stripe. One with a blue stripe is there all the time.
+    let red = |n: u32, x: f32, y: f32| {
+        let at = match n {
+            0..5 => 60.0 + 6.0 * n as f32,
+            9.. => 250.0,
+            _ => return None,
+        };
+        ((x - at).hypot(y - 60.0) < 30.0).then_some((y - 60.0).abs() < 6.0)
+    };
+    let scene = Scene::paint("memory", 14, |n, x, y| {
+        let other = ((x - 150.0).hypot(y - 130.0) < 30.0).then_some((y - 130.0).abs() < 6.0);
+        let stripe = red(n, x, y).map(|s| (s, [0.9; 3]));
+        let (stripe, color) = stripe.or(other.map(|s| (s, [0.1, 0.2, 0.8])))?;
+        Some(if stripe { color } else { [0.7, 0.2, 0.2] })
+    });
+    let mut s = Session::new();
+    let clip = s.import(&scene.folder.join("src.####.png"), None).unwrap();
+    let t = Target::clip(clip);
+    let on = |y: f32| click(60.0 / 320.0, y / 180.0)[0];
+    let at = [on(60.0), on(40.0), on(80.0)];
+    finish(s.select_object(t, 1, 0, &at, false).unwrap());
+    let status = finish(s.track_object(t, 1, 0, 13).unwrap());
+    assert_eq!((status.lost, status.missed), (false, 0));
+    for f in 0..14 {
+        let m = matte(&mut s, t, f);
+        if (5..9).contains(&f) {
+            assert!(m.pixels.iter().all(|p| p[0] == 0.0), "frame {f}");
+        } else {
+            let e = error(&m, |x, y| red(f, x, y).is_some());
+            assert!(e < 0.15, "frame {f}: {e}");
+        }
+    }
+}
+
 #[test]
 fn points_are_on_the_framed_picture_and_refine_a_selection() {
     let scene = Scene::new("points");
