@@ -1,4 +1,4 @@
-//! The second half of SAM 2.1 (small): draws the outline of what someone points at,
+//! The second half of SAM 2.1: draws the outline of what someone points at,
 //! from what the encoder made of the picture.
 //!
 //! A few tokens stand for the points and for the answers. In two rounds they look at
@@ -82,26 +82,23 @@ pub struct Outlines {
 }
 
 impl OutlineNetwork {
-    /// From the decoder's ONNX file and the one with its weights. `None` if they are
-    /// not of the network that this was written for, or the GPU cannot hold it.
-    pub fn new(ctx: &Context, structure: &[u8], weights: &[u8]) -> Option<Self> {
-        Self::with_numbers(ctx, Numbers::of(&ctx.device), structure, weights)
+    /// From the safetensors file of the whole network. `None` if it is not one of those
+    /// that this was written for, or the GPU cannot hold it.
+    pub fn new(ctx: &Context, file: &[u8]) -> Option<Self> {
+        Self::with_numbers(ctx, Numbers::of(&ctx.device), file)
     }
 
-    pub(crate) fn with_numbers(
-        ctx: &Context,
-        numbers: Numbers,
-        structure: &[u8],
-        weights: &[u8],
-    ) -> Option<Self> {
+    pub(crate) fn with_numbers(ctx: &Context, numbers: Numbers, file: &[u8]) -> Option<Self> {
         if !Machine::fits(ctx, numbers, TOTAL) {
             return None;
         }
-        let mut l = Layers::new(structure, weights)?;
-        l.in_order_of_numbers();
+        let mut l = Layers::of_safetensors(file)?;
         network(&mut l)?;
         let count = CHANNELS as usize;
-        let own = l.named("/mask_decoder/Expand_output_0", OWN * count)?;
+        let mut own = Vec::new();
+        for (name, tokens) in [("obj_score_token", 1), ("iou_token", 1), ("mask_tokens", 4)] {
+            own.extend(l.named(&format!("mask_decoder.{name}.weight"), tokens * count)?);
+        }
         let prompt = "prompt_encoder";
         let waves = l.named(
             &format!("{prompt}.shared_embedding.positional_embedding"),
@@ -131,14 +128,9 @@ impl OutlineNetwork {
         }
         let mut tokens = self.own.clone();
         for (at, kind) in points {
-            let at = at.map(|v| (v + 0.5) / PICTURE_SIDE as f32 * 2.0 - 1.0);
-            let half = CHANNELS as usize / 2;
-            let angle = |i: usize| (at[0] * self.waves[i] + at[1] * self.waves[half + i]) * TAU;
-            let place = (0..half)
-                .map(|i| angle(i).sin())
-                .chain((0..half).map(|i| angle(i).cos()));
+            let place = wave(&self.waves, at.map(|v| (v + 0.5) / PICTURE_SIDE as f32));
             let kind = &self.kinds[*kind as usize * CHANNELS as usize..];
-            tokens.extend(place.zip(kind).map(|(p, k)| p + k));
+            tokens.extend(place.iter().zip(kind).map(|(p, k)| p + k));
         }
         // The network was trained with one that means nothing at the end, and with another
         // one where nobody asks and it goes by its memory.
@@ -176,17 +168,28 @@ impl OutlineNetwork {
     }
 }
 
+/// Describes a place in the picture, given as shares of its sides, to the network.
+fn wave(waves: &[f32], at: [f32; 2]) -> Vec<f32> {
+    let (across, down) = waves.split_at(waves.len() / 2);
+    let [x, y] = at.map(|v| v * 2.0 - 1.0);
+    let angles = across.iter().zip(down).map(|(a, d)| (x * a + y * d) * TAU);
+    let angles: Vec<f32> = angles.collect();
+    let sines = angles.iter().map(|a| a.sin());
+    sines.chain(angles.iter().map(|a| a.cos())).collect()
+}
+
 fn network(l: &mut Layers) -> Option<()> {
     const DECODER: &str = "mask_decoder";
     let cells = (SIDE * SIDE) as usize;
     let count = CHANNELS as usize;
-    let nothing_drawn = l.named("onnx::Expand_2049", count)?;
+    let nothing_drawn = l.named("prompt_encoder.no_mask_embed.weight", count)?;
     let nothing_drawn = l.vectors(&nothing_drawn.repeat(cells));
-    let places = l.named("/Expand_22_output_0", cells * count)?;
-    let places: Vec<f32> = (0..cells * count)
-        .map(|i| places[i % count * cells + i / count])
-        .collect();
-    let places = l.vectors(&places);
+    let waves = l.named("shared_image_embedding.positional_embedding", count)?;
+    let places = (0..cells).flat_map(|i| {
+        let at = [i % SIDE as usize, i / SIDE as usize];
+        wave(&waves, at.map(|v| (v as f32 + 0.5) / SIDE as f32))
+    });
+    let places = l.vectors(&places.collect::<Vec<_>>());
     l.sum(WHOLE, CHANNELS, [PICTURE, NOTHING, nothing_drawn], PICTURE);
 
     let transformer = format!("{DECODER}.transformer");
@@ -236,11 +239,14 @@ fn network(l: &mut Layers) -> Option<()> {
         norm(l, 2, ALL_TOKENS, NOW)?;
 
         let wide = [CHANNELS, CHANNELS * 8];
-        let bias = part("mlp.proj_in.bias");
-        l.linear(&bias, None, ALL_TOKENS, wide, [NOW, BETWEEN])?;
+        l.named_linear(&part("mlp.proj_in"), ALL_TOKENS, wide, [NOW, BETWEEN])?;
         l.last().special = 2;
-        let bias = part("mlp.proj_out.bias");
-        l.linear(&bias, None, ALL_TOKENS, [wide[1], wide[0]], [BETWEEN, NOW])?;
+        l.named_linear(
+            &part("mlp.proj_out"),
+            ALL_TOKENS,
+            [wide[1], wide[0]],
+            [BETWEEN, NOW],
+        )?;
         l.last().plus = NOW;
         norm(l, 3, ALL_TOKENS, NOW)?;
 
@@ -290,14 +296,14 @@ fn network(l: &mut Layers) -> Option<()> {
 
     // Three layers for each answer.
     let mut answer = |name: &str, src: u32, to: u32, dst: u32| {
-        let bias = |p: &str| format!("{DECODER}.{name}.{p}.bias");
+        let part = |p: &str| format!("{DECODER}.{name}.{p}");
         let (four, same) = ([4, 1], [CHANNELS; 2]);
         let next = BETWEEN + 4 * 64;
-        l.linear(&bias("proj_in"), None, four, same, [src, BETWEEN])?;
+        l.named_linear(&part("proj_in"), four, same, [src, BETWEEN])?;
         l.last().special = 2;
-        l.linear(&bias("layers.0"), None, four, same, [BETWEEN, next])?;
+        l.named_linear(&part("layers.0"), four, same, [BETWEEN, next])?;
         l.last().special = 2;
-        l.linear(&bias("proj_out"), None, four, [CHANNELS, to], [next, dst])
+        l.named_linear(&part("proj_out"), four, [CHANNELS, to], [next, dst])
     };
     for i in 0..4 {
         let name = format!("output_hypernetworks_mlps.{i}");
@@ -314,8 +320,7 @@ fn network(l: &mut Layers) -> Option<()> {
     };
     l.steps.push((Kind::Compare, s));
     l.sum([8, 1], CHANNELS, [NOW, NOTHING, NOTHING], OWN_AT);
-    // Whether the object is there at all, which only the memory asks.
-    l.leave_out(3)
+    Some(())
 }
 
 /// One side of a look: tokens or the picture.
@@ -355,18 +360,12 @@ fn look(
     other: Side,
     dst: u32,
 ) -> Option<()> {
-    let bias = |p: &str| format!("{name}.{p}_proj.bias");
+    let part = |p: &str| format!("{name}.{p}_proj");
     let to = [CHANNELS, channels];
     let places = |src, dst| [src, dst];
-    l.linear(
-        &bias("q"),
-        None,
-        asking.size,
-        to,
-        places(asking.at, QUERIES),
-    )?;
-    l.linear(&bias("k"), None, other.size, to, places(keys, KEYS))?;
-    l.linear(&bias("v"), None, other.size, to, places(values, VALUES))?;
+    l.named_linear(&part("q"), asking.size, to, places(asking.at, QUERIES))?;
+    l.named_linear(&part("k"), other.size, to, places(keys, KEYS))?;
+    l.named_linear(&part("v"), other.size, to, places(values, VALUES))?;
     let s = Step {
         size: asking.size,
         groups_in: channels / 4 / HEADS,
@@ -384,18 +383,12 @@ fn look(
         _ => Kind::FewKeys,
     };
     l.steps.push((kind, s));
-    l.linear(
-        &bias("o"),
-        None,
-        asking.size,
-        [channels, CHANNELS],
-        [FOUND, dst],
-    )
+    l.named_linear(&part("o"), asking.size, [channels, CHANNELS], [FOUND, dst])
 }
 
 #[cfg(test)]
 mod tests {
-    use crispen_segment::{Drawn, Elsewhere, GRID, Model, Prompt, SIDE, Segment};
+    use crispen_segment::{Drawn, Elsewhere, GRID, Model, Network, Prompt, SIDE, Segment};
 
     use super::*;
     use crate::encoder::ObjectEncoder;
@@ -433,13 +426,12 @@ mod tests {
             questions.each_ref().map(|q| m.outlines(&view, q).unwrap())
         };
         let ctx = Context::headless().unwrap();
-        assert!(OutlineNetwork::new(&ctx, &[], &[]).is_none());
+        assert!(OutlineNetwork::new(&ctx, &[]).is_none());
         let on_cpu = answers(&Model::open(folder).unwrap());
         for numbers in [Numbers::of(&ctx.device), Numbers::Single] {
-            let model = Model::open_with(folder, |f| {
-                let ([a, b], [c, d]) = (f.study, f.outline);
-                let study = ObjectEncoder::new(&ctx, a, b).unwrap();
-                let outline = OutlineNetwork::with_numbers(&ctx, numbers, c, d).unwrap();
+            let model = Model::open_with(folder, Network::Small, |f| {
+                let study = ObjectEncoder::new(&ctx, f).unwrap();
+                let outline = OutlineNetwork::with_numbers(&ctx, numbers, f).unwrap();
                 let bad = outline.run(&[0.0; 8], &[]);
                 assert!(matches!(bad, Err(GpuError::BadPixels)));
                 Some(Elsewhere {

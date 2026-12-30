@@ -101,6 +101,32 @@ const ENTRIES: [&str; 25] = [
     "mix_keys",
 ];
 
+/// Channels of each head, and the room for them.
+#[derive(Clone, Copy)]
+pub(crate) struct Pad {
+    pub own: u32,
+    pub room: u32,
+}
+
+impl From<u32> for Pad {
+    fn from(own: u32) -> Self {
+        Self { own, room: own }
+    }
+}
+
+impl Pad {
+    /// Which of the channels is at a place in the room, if any.
+    fn channel(self, place: usize) -> Option<usize> {
+        let (own, room) = (self.own as usize, self.room as usize);
+        (place % room < own).then_some(place / room * own + place % room)
+    }
+
+    /// How many channels all heads have room for.
+    pub fn all(self, channels: u32) -> u32 {
+        channels / self.own * self.room
+    }
+}
+
 /// Parts of a grid of keys that are looked at by themselves, and groups that every query
 /// keeps of one.
 pub(crate) const PARTS: u32 = 4;
@@ -192,9 +218,10 @@ impl Machine {
         ctx: &Context,
         numbers: Numbers,
         (mut weights, mut steps): (Vec<f32>, Vec<(Kind, Step)>),
-        head: u32,
+        head: impl Into<Pad>,
         mut values: u32,
     ) -> Option<Self> {
+        let Pad { own, room: head } = head.into();
         let watch = ctx.watch();
         let device = &ctx.device;
         let units = ctx.matrix_units().filter(|_| numbers == Numbers::Half);
@@ -231,7 +258,7 @@ impl Machine {
         let common = format!(
             "const HEAD: u32 = {}u;\nconst SCALE: f32 = {:?};\n{common}",
             head / 4,
-            1.0 / (head as f32).sqrt()
+            1.0 / (own as f32).sqrt()
         );
         let source = [&common, include_str!("../shaders/layers.wgsl")].concat();
         let module = |source: String| {
@@ -554,29 +581,6 @@ impl<'a> Layers<'a> {
         all.then_some((self.weights, self.steps))
     }
 
-    /// Weights without a name have a number instead. Use them in this order, where the
-    /// file has another.
-    pub fn in_order_of_numbers(&mut self) {
-        let nameless = self.named.iter().filter_map(|(name, data)| {
-            let number = name.strip_prefix("onnx::MatMul_")?;
-            Some((number.parse::<u32>().ok()?, *data))
-        });
-        let mut nameless: Vec<_> = nameless.collect();
-        nameless.sort_unstable_by_key(|n| n.0);
-        let nameless: Vec<_> = nameless.into_iter().map(|n| n.1).collect();
-        self.nameless = nameless.into_iter();
-    }
-
-    /// Pass over weights without a name that are not needed.
-    pub fn leave_out(&mut self, count: usize) -> Option<()> {
-        self.nameless
-            .by_ref()
-            .take(count)
-            .count()
-            .eq(&count)
-            .then_some(())
-    }
-
     /// Add up two places for values and one for weights, any of which but the first may
     /// be [`NOTHING`].
     pub fn sum(&mut self, size: [u32; 2], channels: u32, [src, plus, offsets]: [u32; 3], dst: u32) {
@@ -664,6 +668,50 @@ impl<'a> Layers<'a> {
         places: [u32; 2],
     ) -> Option<()> {
         self.taps(Kind::Linear, name, [size; 2], channels, 1, places)
+    }
+
+    /// The same, with results that are spread over heads with room to spare.
+    pub fn linear_to_heads(
+        &mut self,
+        name: &str,
+        pad: Pad,
+        size: [u32; 2],
+        [from, to]: [u32; 2],
+        places: [u32; 2],
+    ) -> Option<()> {
+        let (from, room) = (from as usize, pad.all(to) as usize);
+        let w = self.named(&format!("{name}.weight"), from * to as usize)?;
+        let b = self.named(&format!("{name}.bias"), to as usize)?;
+        let weights = self.blocks(room, from, 1, |o, i, _| {
+            pad.channel(o).map_or(0.0, |o| w[o * from + i])
+        });
+        let b: Vec<f32> = (0..room)
+            .map(|o| pad.channel(o).map_or(0.0, |o| b[o]))
+            .collect();
+        let offsets = self.vectors(&b);
+        let s = Self::layer(size, size, [from, room], [weights, offsets], places);
+        self.steps.push((Kind::Linear, s));
+        Some(())
+    }
+
+    /// The other way round.
+    pub fn linear_from_heads(
+        &mut self,
+        name: &str,
+        pad: Pad,
+        size: [u32; 2],
+        [from, to]: [u32; 2],
+        places: [u32; 2],
+    ) -> Option<()> {
+        let (room, from, to) = (pad.all(from) as usize, from as usize, to as usize);
+        let w = self.named(&format!("{name}.weight"), from * to)?;
+        let weights = self.blocks(to, room, 1, |o, i, _| {
+            pad.channel(i).map_or(0.0, |i| w[o * from + i])
+        });
+        let offsets = self.offsets(&format!("{name}.bias"), to)?;
+        let s = Self::layer(size, size, [room, to], [weights, offsets], places);
+        self.steps.push((Kind::Linear, s));
+        Some(())
     }
 
     /// The same, with results that are multiplied by named numbers.

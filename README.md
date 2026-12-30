@@ -153,10 +153,18 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 part of this repository. `make models` downloads all of these to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
 set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
 
+**Better** in the Object tab selects and follows with
+[SAM 2.1 Large](https://huggingface.co/facebook/sam2.1-hiera-large) (Apache 2.0, 898 MB),
+which is optional: `make better-model` downloads it. It needs a graphics card. Of 48
+people selected with the same clicks, about three were outlined badly, against six with
+the small one. It is slower, and finds hidden people again about as well as the small one,
+so it can pay to select with it and turn it off to follow.
+
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
 same one a few hundredths. Following went through 13 to 18 frames of a UHD clip per second,
+or 6 with the larger network,
 while Resolve's Magic Mask did 24 to 25, or 21 to 22 when set to Better. Depth took a
 twentieth of a second a frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
@@ -204,11 +212,9 @@ Linux; `CRISPEN_BRAW` names another one.
 - Other camera raw means what LibRaw reads (DNG, CR2, NEF, ARW …), one file per
   frame, in builds with the `oiio` feature.
 - An object that goes out of sight is looked for in the frames after that, and gets no
-  outline until it is back. In a test with 32 people in real shots of 40 frames, a wall
-  moved in front of each, and 27 came into view again. With the network's memory 26 of
-  them were found, without it 18, and nobody was taken for the five who had left. The
-  outline of a head can grow to the whole person who comes near. Where one goes
-  wrong, click again there and continue. The memory needs a graphics card.
+  outline until it is back. That works well with the network's memory, which needs a
+  graphics card, and less well without. The outline of a head can grow to the whole
+  person who comes near. Where one goes wrong, click again there and continue.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
   the picture. They hold while both eyes can be seen. Retouching smooths skin,
   brightens eyes and colors lips; it does not reshape a face or remove single marks,
@@ -455,13 +461,15 @@ right answer to measure against. On the same shots:
 
 - Three or four clicks select a whole person in both, and the selections overlap by
   69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
-- 32 people in 1.3-second clips were selected with one to three clicks and followed while
-  a wall passed in front of them; Magic Mask was set to Better. Of the 25 who are in
-  view in the last frames, Crispen finds all 25 and Resolve 22: it misses one and takes
-  somebody else twice. In 4 of the 22 it goes on with another part of the person than
-  without the wall, such as the face alone. Both know that 6 others have left by then.
-  The last person is the head below.
-  Resolve is better at staying with a part: one head that came near the camera grew
+- 80 people in 1.3-second clips were selected with one to three clicks and followed while
+  a wall passed in front of them; Magic Mask was set to Better, Crispen was not. Of the 68
+  who are in view in the last frames, Crispen finds all 68 and Resolve 62: it misses two
+  and takes somebody else four times. Of 11 others who have left by then, Resolve takes
+  somebody else for one, and Crispen for none. The last person is the head below. Crispen
+  was developed with 32 of these people; the other 48 came afterwards, and there it is 43 of
+  43 against 40. Whether a person was found was judged by comparison with the same clip
+  without the wall, and by eye where that was unclear.
+- Resolve is better at staying with a part: one head that came near the camera grew
   into the whole person in Crispen.
 - Both order the picture by depth nearly alike, with a rank correlation of 0.97 to
   0.98, and 0.94 in a shot with a large blurred head in front. Edges lie in nearly

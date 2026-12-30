@@ -1,4 +1,4 @@
-//! Runs the two halves of SAM 2.1 (small).
+//! Runs the two halves of SAM 2.1.
 
 use std::path::Path;
 
@@ -9,7 +9,8 @@ use tract_onnx::prelude::*;
 
 use crate::{GRID, Looks, Memory, Recall, SIDE, SegmentError};
 
-/// Each half is a file with its structure, which names the one with its numbers.
+/// For the CPU. Each half is a file with its structure, which names the one with its
+/// numbers.
 const ENCODER: [(&str, &str); 2] = [
     (
         "sam2.1_small/vision_encoder.onnx",
@@ -31,11 +32,30 @@ const DECODER: [(&str, &str); 2] = [
     ),
 ];
 
-/// The whole network once more, of which only the memory is used. It may be missing.
-const MEMORY: (&str, &str) = (
-    "sam2.1_small/model.safetensors",
-    "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
-);
+/// The sizes of the network.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Network {
+    #[default]
+    Small,
+    /// Slower, outlines more things correctly, and needs a GPU.
+    Large,
+}
+
+impl Network {
+    /// The file with the whole network, for the GPU.
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Small => (
+                "sam2.1_small/model.safetensors",
+                "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
+            ),
+            Self::Large => (
+                "sam2.1_large/model.safetensors",
+                "dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230",
+            ),
+        }
+    }
+}
 
 const STEEPNESS: f32 = 4.0;
 
@@ -79,14 +99,6 @@ pub struct Elsewhere {
     pub study: Encode,
     pub outline: Outline,
     pub memory: Option<Box<dyn Memory>>,
-}
-
-/// Files of the model: the structure and the weights of the half that studies pictures,
-/// the same of the half that outlines objects, and the memory if it is there.
-pub struct Files<'a> {
-    pub study: [&'a [u8]; 2],
-    pub outline: [&'a [u8]; 2],
-    pub memory: Option<&'a [u8]>,
 }
 
 enum Way {
@@ -209,34 +221,12 @@ pub(crate) fn share(sharing: usize) -> Executor {
 }
 
 impl Model {
+    /// Open the small network and run it on the CPU, without its memory.
     pub fn open(folder: &Path) -> Result<Self, SegmentError> {
-        Self::open_with(folder, |_| None)
-    }
-
-    /// Open the model, and run it with what `other` makes of its files. `None` runs it on
-    /// the CPU, without the memory.
-    pub fn open_with(
-        folder: &Path,
-        other: impl FnOnce(Files) -> Option<Elsewhere>,
-    ) -> Result<Self, SegmentError> {
-        let names = [ENCODER[0], ENCODER[1], DECODER[0], DECODER[1], MEMORY];
-        let mut files: Vec<_> = names.into_par_iter().map(|n| read(folder, n)).collect();
-        let memory = match files.pop().transpose() {
-            Err(SegmentError::Missing(_)) => None,
-            other => other?,
-        };
+        let files = [ENCODER[0], ENCODER[1], DECODER[0], DECODER[1]];
+        let files: Vec<_> = files.into_par_iter().map(|n| read(folder, n)).collect();
         // Of several problems, the first in this order is reported.
-        let files = files.into_iter().collect::<Result<Vec<_>, _>>()?;
-        let file = |i: usize| files[i].as_slice();
-        let all = Files {
-            study: [file(0), file(1)],
-            outline: [file(2), file(3)],
-            memory: memory.as_deref(),
-        };
-        if let Some(o) = other(all) {
-            return Ok(Self(Way::Other(o)));
-        }
-        drop((files, memory));
+        files.into_iter().collect::<Result<Vec<_>, _>>()?;
         let model = |half: [(&str, &str); 2]| reader().model_for_path(folder.join(half[0].0));
         let fact = |shape: &[usize]| f32::fact(shape).into();
         let decoder = model(DECODER)?;
@@ -253,6 +243,20 @@ impl Model {
             decoder: prepare(decoder, inputs)?,
             threads: Executor::multithread(cores().div_ceil(2)),
         }))
+    }
+
+    /// Open a network and run it with `run`, which gets its safetensors file. If that is
+    /// impossible, the small one runs on the CPU.
+    pub fn open_with(
+        folder: &Path,
+        network: Network,
+        run: impl FnOnce(&[u8]) -> Option<Elsewhere>,
+    ) -> Result<Self, SegmentError> {
+        match (run(&read(folder, network.file())?), network) {
+            (Some(o), _) => Ok(Self(Way::Other(o))),
+            (None, Network::Small) => Self::open(folder),
+            (None, Network::Large) => Err(SegmentError::NoRoom),
+        }
     }
 }
 

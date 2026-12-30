@@ -2,7 +2,7 @@ SHELL := /usr/bin/env bash
 
 FEATURES := crispen-rpc/ocio,crispen-rpc/oiio,crispen-ui/ocio,crispen-ui/oiio
 
-.PHONY: ci-lint ci-build models denoise-model
+.PHONY: ci-lint ci-build models better-model denoise-model
 
 # The networks that select objects, judge depth and find faces. The commits fix which files
 # are fetched.
@@ -29,6 +29,17 @@ models:
 		079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f sam2.1_small/prompt_encoder_mask_decoder.onnx \
 		f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864 sam2.1_small/prompt_encoder_mask_decoder.onnx_data \
 		0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60 sam2.1_small/model.safetensors \
+		| sha256sum --check
+
+# A larger network that selects objects, which is optional.
+BETTER_SOURCE := https://huggingface.co/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/model.safetensors
+
+better-model:
+	mkdir -p "$(MODEL_FOLDER)/sam2.1_large"
+	cd "$(MODEL_FOLDER)" && \
+	curl --fail --location --output sam2.1_large/model.safetensors "$(BETTER_SOURCE)" && \
+	printf '%s  %s\n' \
+		dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230 sam2.1_large/model.safetensors \
 		| sha256sum --check
 
 # The network for AI noise reduction, which is optional.

@@ -1,4 +1,4 @@
-//! The memory of SAM 2.1 (small): keeps what an object looked like and where it was in
+//! The memory of SAM 2.1: keeps what an object looked like and where it was in
 //! some pictures, and shows a new picture to the network that draws outlines in the
 //! light of that.
 //!

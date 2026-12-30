@@ -16,6 +16,10 @@ fn files_are_required_and_checked() {
     std::fs::create_dir_all(&folder).unwrap();
     let missing = Model::open(&folder).err().unwrap();
     assert!(matches!(missing, SegmentError::Missing(_)), "{missing}");
+    for network in [Network::Small, Network::Large] {
+        let e = Model::open_with(&folder, network, |_| panic!("there is no file"));
+        assert!(matches!(e.err(), Some(SegmentError::Missing(_))));
+    }
     std::fs::create_dir(folder.join("sam2.1_small")).unwrap();
     std::fs::write(
         folder.join("sam2.1_small/vision_encoder.onnx"),

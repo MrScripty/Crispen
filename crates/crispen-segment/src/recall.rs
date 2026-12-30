@@ -15,6 +15,9 @@ use crate::{Drawn, GRID, Prompt, SegmentError, View};
 /// remembered what the object was like.
 const PICTURES: usize = 6;
 const POINTERS: usize = 15;
+/// Frames between the pictures before the latest one. They show more of what an object can
+/// look like than neighbors would.
+const APART: u32 = 5;
 
 /// What a memory keeps of an object in a picture. Only the memory can read it.
 pub type Kept = Arc<dyn Any + Send + Sync>;
@@ -25,13 +28,12 @@ pub trait Memory: Send + Sync {
     fn presence(&self, notes: &[f32]) -> f32;
 
     /// Keep a picture and the outline of the object in it, positive on the object. `note`
-    /// is the one about this outline; without one, the object is out of sight. `given`
-    /// outlines come from the user.
+    /// is the one about this outline. `given` outlines come from the user.
     fn remember(
         &self,
         view: &View,
         outline: &[f32],
-        note: Option<&[f32]>,
+        note: &[f32],
         given: bool,
     ) -> Result<Kept, String>;
 
@@ -56,8 +58,11 @@ pub struct Recall<'a> {
 pub struct Tracker<'a> {
     model: Recall<'a>,
     first: (u32, Kept),
-    /// Most recent last.
+    /// Frames on which the object was seen, most recent last. Those without it would only
+    /// push out what it looks like.
     later: VecDeque<(u32, Kept)>,
+    /// Some of them that are [`APART`], also from the first one.
+    apart: VecDeque<(u32, Kept)>,
     /// Frames without the object since it was last seen.
     missed: Vec<u32>,
 }
@@ -105,11 +110,12 @@ impl<'a> Tracker<'a> {
         }
         let (_, note) = best.ok_or_else(|| failed("unexpected output".into()))?;
         let sides: Vec<f32> = outline.iter().map(|v| v - 0.5).collect();
-        let kept = model.memory.remember(view, &sides, Some(&note), true);
+        let kept = model.memory.remember(view, &sides, &note, true);
         Ok(Self {
             first: (frame, kept.map_err(failed)?),
             model,
             later: VecDeque::new(),
+            apart: VecDeque::new(),
             missed: Vec::new(),
         })
     }
@@ -123,15 +129,16 @@ impl<'a> Tracker<'a> {
     /// Those of frames without it are empty, and follow when it is back.
     pub fn next(&mut self, frame: u32, view: &View) -> Result<Vec<(u32, Vec<f32>)>, SegmentError> {
         let memory = self.model.memory;
-        let pictures = self.later.iter().map(|k| &k.1);
-        let pictures: Vec<_> = pictures
-            .skip(self.later.len().saturating_sub(PICTURES))
-            .collect();
+        let latest = self.later.back();
+        let before = self.apart.iter();
+        let before = before.filter(|k| latest.is_some_and(|l| l.0 != k.0));
+        let pictures: Vec<_> = before.chain(latest).map(|k| &k.1).collect();
+        let pictures = &pictures[pictures.len().saturating_sub(PICTURES)..];
         let age = |f: u32| frame.abs_diff(f);
         let pointers = self.later.iter().rev().map(|(f, k)| (k, age(*f)));
         let pointers: Vec<_> = pointers.collect();
         let first = (&self.first.1, age(self.first.0));
-        let seen = memory.recall(view, first, &pictures, &pointers);
+        let seen = memory.recall(view, first, pictures, &pointers);
         let drawn = (self.model.draw)(&seen.map_err(failed)?, &Prompt::default())?;
         let scores = drawn.scores.iter().enumerate();
         let best = scores.max_by(|a, b| a.1.total_cmp(b.1)).map(|b| b.0);
@@ -140,15 +147,21 @@ impl<'a> Tracker<'a> {
             return Err(failed("unexpected output".into()));
         };
         let there = memory.presence(&drawn.notes) > 0.0;
-        let note = note(&drawn.notes, best).filter(|_| there);
-        let kept = memory.remember(view, outline, note, false);
-        self.later.push_back((frame, kept.map_err(failed)?));
-        if self.later.len() > POINTERS {
-            self.later.pop_front();
-        }
-        if !there {
+        let Some(note) = note(&drawn.notes, best).filter(|_| there) else {
             self.missed.push(frame);
             return Ok(Vec::new());
+        };
+        let kept = memory.remember(view, outline, note, false);
+        let kept = (frame, kept.map_err(failed)?);
+        let last = self.apart.back().unwrap_or(&self.first).0;
+        if age(last) >= APART {
+            self.apart.push_back(kept.clone());
+        }
+        self.later.push_back(kept);
+        for (list, most) in [(&mut self.later, POINTERS), (&mut self.apart, PICTURES)] {
+            if list.len() > most {
+                list.pop_front();
+            }
         }
         let missed = self.missed.drain(..);
         let mut found: Vec<_> = missed.map(|f| (f, vec![0.0; GRID * GRID])).collect();
@@ -193,12 +206,11 @@ mod tests {
             &self,
             view: &View,
             outline: &[f32],
-            note: Option<&[f32]>,
+            note: &[f32],
             given: bool,
         ) -> Result<Kept, String> {
             let on = outline[100 * GRID + 60] > 0.0;
-            let note = note.map(|n| n[0]);
-            let line = format!("{} {on} {note:?} {given}", view.0[0]);
+            let line = format!("{} {on} {} {given}", view.0[0], note[0]);
             self.0.lock().unwrap().push(line);
             Ok(Arc::new(view.0[0]))
         }
@@ -243,14 +255,17 @@ mod tests {
             t.next(f, &View(vec![f as f32 + 40.0])).unwrap();
         }
         let log = log.0.into_inner().unwrap();
-        assert_eq!(log[0], "60 true Some(2.0) true");
+        assert_eq!(log[0], "60 true 2 true");
         assert_eq!(log[1], "60 1 [] 0 [None, None]");
-        assert_eq!(log[2], "61 true Some(2.0) false");
+        assert_eq!(log[2], "61 true 2 false");
         assert_eq!(log[3], "60 2 [61.0] 1 [Some((61.0, 1)), Some((61.0, 1))]");
-        assert_eq!(log[4], "-1 false None false");
+        // Frames without the object are not remembered.
+        assert_eq!(log[4], "60 3 [61.0] 1 [Some((61.0, 2)), Some((61.0, 2))]");
+        assert_eq!(log[5], "60 4 [61.0] 1 [Some((61.0, 3)), Some((61.0, 3))]");
+        assert_eq!(log[6], "64 true 2 false");
         assert_eq!(
             log[log.len() - 2],
-            "60 30 [46.0, 45.0, 44.0, 43.0, 42.0, 41.0] 15 [Some((41.0, 1)), Some((55.0, 15))]"
+            "60 30 [65.0, 60.0, 55.0, 50.0, 45.0, 41.0] 15 [Some((41.0, 1)), Some((55.0, 15))]"
         );
     }
 }

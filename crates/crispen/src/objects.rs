@@ -6,12 +6,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crispen_core::color::OutputTransform;
-use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
+use crispen_core::grade::{INPUT, NodeId, ObjectMask, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
-    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, Files, FindFaces, Follower, GRID, Looks,
-    Model, Point, Recall, SIDE, SeeDepth, Segment, SegmentError, Tracker, View, select,
+    DepthModel, FACE_SIDE, Face, FaceModel, FacePart, FindFaces, Follower, GRID, Looks, Model,
+    Network, Point, Recall, SIDE, SeeDepth, Segment, SegmentError, Tracker, View, select,
 };
 use serde::Serialize;
 
@@ -36,7 +36,9 @@ fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The model and what it has seen, shared by all jobs of a session.
 #[derive(Default)]
 pub(crate) struct Finder {
-    model: Mutex<Option<Arc<dyn Segment>>>,
+    /// One size at a time, since both would take up a lot of the graphics card. Without a
+    /// size it is a stand-in for all.
+    model: Mutex<Option<(Option<Network>, Arc<dyn Segment>)>>,
     depth: Mutex<Option<Arc<dyn SeeDepth>>>,
     faces: Mutex<Option<Arc<dyn FindFaces>>>,
     /// Most recent last.
@@ -57,19 +59,38 @@ fn opened<T: ?Sized>(
 /// Everything about a clip that changes what the model sees.
 #[derive(Clone, PartialEq)]
 struct ViewKey {
+    network: Network,
     /// Without grades.
     clip: Arc<Clip>,
     frame: u32,
 }
 
 impl Finder {
-    /// Reads the model files the first time. Pictures are then studied where
-    /// `engine` renders.
-    fn model(&self, engine: &Engine) -> Result<Arc<dyn Segment>> {
-        opened(&self.model, || {
-            let other = |files: Files<'_>| engine.object_network(files);
-            Ok(Arc::new(Model::open_with(&crate::model_folder(), other)?))
-        })
+    /// Reads the model files the first time, and again after the other size was used.
+    /// Pictures are then studied where `engine` renders.
+    fn model(&self, engine: &Engine, network: Network) -> Result<Arc<dyn Segment>> {
+        let mut slot = guard(&self.model);
+        if let Some((size, model)) = &*slot
+            && size.is_none_or(|s| s == network)
+        {
+            return Ok(model.clone());
+        }
+        let folder = crate::model_folder();
+        let model = match (engine.runs_networks(), network) {
+            (true, _) => {
+                // The other one makes room, but stays if this one's file is missing.
+                let run = |file: &[u8]| {
+                    *slot = None;
+                    engine.object_network(file)
+                };
+                Model::open_with(&folder, network, run)?
+            }
+            (false, Network::Small) => Model::open(&folder)?,
+            (false, Network::Large) => return Err(SegmentError::NoRoom.into()),
+        };
+        let model: Arc<dyn Segment> = Arc::new(model);
+        *slot = Some((Some(network), model.clone()));
+        Ok(model)
     }
 
     fn face_model(&self) -> Result<Arc<dyn FindFaces>> {
@@ -92,13 +113,13 @@ impl Finder {
     /// the same time.
     fn view(
         &self,
-        model: &dyn Segment,
+        (network, model): (Network, &dyn Segment),
         sharing: usize,
         clip: &Arc<Clip>,
         frame: u32,
         picture: &Image,
     ) -> Result<Arc<View>> {
-        let is_it = |k: &ViewKey| k.frame == frame && k.clip == *clip;
+        let is_it = |k: &ViewKey| (k.network, k.frame) == (network, frame) && k.clip == *clip;
         let known = {
             let views = guard(&self.views);
             views.iter().find(|(k, _)| is_it(k)).map(|v| v.1.clone())
@@ -110,7 +131,12 @@ impl Finder {
         let mut views = guard(&self.views);
         views.retain(|(k, _)| !is_it(k));
         let clip = clip.clone();
-        views.push((ViewKey { clip, frame }, view.clone()));
+        let key = ViewKey {
+            network,
+            clip,
+            frame,
+        };
+        views.push((key, view.clone()));
         let extra = views.len().saturating_sub(KEPT);
         views.drain(..extra);
         Ok(view)
@@ -533,10 +559,10 @@ impl Work {
         Ok(())
     }
 
-    fn select(&mut self, frame: u32, points: &[Point]) -> Result<()> {
+    fn select(&mut self, network: Network, frame: u32, points: &[Point]) -> Result<()> {
         let picture = self.picture(frame)?;
-        let model = self.finder.model(&self.engine)?;
-        let view = self.finder.view(&*model, 1, &self.clip, frame, &picture)?;
+        let model = self.finder.model(&self.engine, network)?;
+        let view = (self.finder).view((network, &*model), 1, &self.clip, frame, &picture)?;
         let outline = select(points, &mut |p| model.outlines(&view, p))?;
         let mask = Mask::new(&outline);
         if mask.coverage() == 0.0 {
@@ -549,21 +575,21 @@ impl Work {
         Ok(())
     }
 
-    fn follow(&mut self, from: u32, frames: &[u32]) -> Result<()> {
-        let model = self.finder.model(&self.engine)?;
+    fn follow(&mut self, network: Network, from: u32, frames: &[u32]) -> Result<()> {
+        let model = self.finder.model(&self.engine, network)?;
         let start = self.masks.get(self.clip.id, &self.mask, from);
         let outline = start.ok_or_else(|| no_outline(from))?.values();
         let mut last = self.picture(from)?;
         let mut done = Ok(());
         let mut remember = |recall: Recall| {
-            done = self.recall(&*model, recall, from, frames, &outline);
+            done = self.recall((network, &*model), recall, from, frames, &outline);
         };
         if model.recall(&mut remember) {
             return done;
         }
         let look = |sharing, frame, picture: &Image| {
             let (finder, clip) = (&self.finder, &self.clip);
-            let view = finder.view(&*model, sharing, clip, frame, picture)?;
+            let view = finder.view((network, &*model), sharing, clip, frame, picture)?;
             Ok((model.looks(&view), view))
         };
         let (looks, _) = look(1, from, &last)?;
@@ -596,7 +622,7 @@ impl Work {
     /// Follow with the model's own memory.
     fn recall(
         &self,
-        model: &dyn Segment,
+        model: (Network, &dyn Segment),
         recall: Recall,
         from: u32,
         frames: &[u32],
@@ -641,6 +667,15 @@ impl Work {
 /// Frames in a row on which a face may be out of sight.
 const MISSES: usize = 12;
 
+/// The network that a node's object is found with.
+fn network(o: &ObjectMask) -> Network {
+    if o.better {
+        Network::Large
+    } else {
+        Network::Small
+    }
+}
+
 fn no_outline(frame: u32) -> Error {
     Error::Invalid(format!("the node has no object outline at frame {frame}"))
 }
@@ -648,7 +683,7 @@ fn no_outline(frame: u32) -> Error {
 impl Session {
     /// Use another model than the published one read from the model folder.
     pub fn with_object_model(self, model: Arc<dyn Segment>) -> Self {
-        *guard(&self.finder.model) = Some(model);
+        *guard(&self.finder.model) = Some((None, model));
         self
     }
 
@@ -718,6 +753,7 @@ impl Session {
             .corrector(node)?
             .object
             .clone();
+        let network = network(&before);
         let refines = add && !before.mask.is_empty();
         let mut all = if refines && before.frame == frame {
             before.points
@@ -735,7 +771,7 @@ impl Session {
         if all.iter().all(|p| p.exclude) {
             return Err(Error::Invalid("give a point on the object".into()));
         }
-        self.finder.model(&self.engine)?;
+        self.finder.model(&self.engine, network)?;
         let mask = self
             .masks
             .fork(t.clip, refines.then_some(before.mask.as_str()));
@@ -758,7 +794,7 @@ impl Session {
             }
         }
         self.start(Search::Object, t, node, mask, 1, frame, move |w| {
-            w.select(frame, &points)
+            w.select(network, frame, &points)
         })
     }
 
@@ -877,14 +913,15 @@ impl Session {
     ) -> Result<Arc<ObjectJob>> {
         let info = self.media_info(t.clip)?;
         self.check_frame(&info, from.max(to))?;
-        let old = &self.project().grade(t)?.graph.corrector(node)?.object.mask;
+        let object = &self.project().grade(t)?.graph.corrector(node)?.object;
+        let (old, network) = (&object.mask, network(object));
         let start = self.masks.get(t.clip, old, from);
         if start.ok_or_else(|| no_outline(from))?.coverage() == 0.0 {
             return Err(Error::Invalid(format!(
                 "the object is out of sight at frame {from}"
             )));
         }
-        self.finder.model(&self.engine)?;
+        self.finder.model(&self.engine, network)?;
         let mask = self.masks.fork(t.clip, Some(old));
         self.edit_node(t, node, None, |c| c.object.mask = mask.clone())?;
         let frames: Vec<u32> = if to >= from {
@@ -894,7 +931,7 @@ impl Session {
         };
         let total = frames.len() as u32;
         self.start(Search::Object, t, node, mask, total, from, move |w| {
-            w.follow(from, &frames)
+            w.follow(network, from, &frames)
         })
     }
 

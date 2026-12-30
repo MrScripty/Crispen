@@ -21,7 +21,7 @@ pub use depth::{DepthModel, SeeDepth};
 pub use face::{FACE_SIDE, Face, FaceModel, FacePart, FindFaces};
 pub use memory::{Follower, Looks};
 pub use model::{
-    Candidate, Drawn, Elsewhere, Encode, Files, Model, Outline, Prompt, Segment, View,
+    Candidate, Drawn, Elsewhere, Encode, Model, Network, Outline, Prompt, Segment, View,
 };
 pub use recall::{Kept, Memory, Recall, Tracker};
 
@@ -38,6 +38,8 @@ pub enum SegmentError {
     Missing(PathBuf),
     #[error("{} is not the expected model file", .0.display())]
     WrongFile(PathBuf),
+    #[error("the larger network needs a graphics card with room for it")]
+    NoRoom,
     #[error("the model failed: {0}")]
     Model(String),
 }
