@@ -57,6 +57,10 @@ crispen-rpc call get_exports
   things; where they differ much it changes little, so finish by eye. For a look over
   several shots, put them in a group (`update_clip`) and grade with `scope`
   `group_post`; a group's grade starts without nodes, so call `add_node` first.
+- A film print LUT wants Cineon. In one node set `transform` to `{"to": "cineon"}` and
+  the `lut`; in the next one `{"from": "rec709"}`, or what the LUT gives, returns to the
+  timeline's space. The print has its own highlights, so call `set_color_management`
+  with `tone_map` `none`.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
 - `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a

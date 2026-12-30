@@ -95,6 +95,8 @@ block! {
         BLEND: 1, CHANNELS: 3,
         GRAIN: 1, GRAIN_SIZE: 1, GRAIN_SAT: 1, GRAIN_SEED: 1,
         LUT: 1, LUT_KIND: 1, LUT_SIZE: 1, LUT_MIX: 1, LUT_MIN: 3, LUT_SCALE: 3,
+        // The block of a color space transform, or 0.
+        TRANSFORM: 1,
     }
 }
 

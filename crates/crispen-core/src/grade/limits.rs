@@ -146,6 +146,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("grain.amount", 0.0, 2.0),
     ("grain.saturation", 0.0, 1.0),
     ("lut.intensity", 0.0, 1.0),
+    ("transform.peak_nits", 100.0, 10_000.0),
 ];
 
 /// For numbers without a limit of their own, such as frame numbers.
@@ -236,6 +237,7 @@ mod tests {
         let c = Corrector {
             windows: vec![Window::default()],
             lut: Some(Default::default()),
+            transform: Some(Default::default()),
             ..Default::default()
         };
         check_all(&serde_json::to_value(c).unwrap()).unwrap();
@@ -264,6 +266,7 @@ mod tests {
             let list = [
                 "windows",
                 "lut",
+                "transform",
                 "warper.points",
                 "warper.pins",
                 "warper.chroma_luma",

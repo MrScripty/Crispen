@@ -1229,15 +1229,23 @@ fn node_lut(q: Params, b: usize, x: Rgb) -> Rgb {
     mix3(x, y, q.f(b + node::LUT_MIX))
 }
 
-/// Grain, LUT and the return to the timeline's space.
+/// Grain, color space transform and LUT, and without a transform the return to the
+/// timeline's space.
 fn finish(q: Params, b: usize, graded: Rgb, s: Site) -> Rgb {
     let flags = q.u(b + node::FLAGS);
     let mut o = graded;
     if flags & flag::GRAIN != 0 {
         o = grain(q, b, o, s);
     }
+    let transform = q.u(b + node::TRANSFORM) as usize;
+    if transform != 0 {
+        o = output_transform(q, transform, o);
+    }
     if flags & flag::LUT != 0 {
         o = node_lut(q, b, o);
+    }
+    if transform != 0 {
+        return o;
     }
     from_node_space(q, b, o)
 }
@@ -1427,7 +1435,7 @@ fn aces_table(q: Params, at: usize, x: f32) -> f32 {
     mix(q.f(at + i), q.f(at + i + 1), p - i as f32)
 }
 
-/// Timeline signal to display code values.
+/// Timeline signal to display code values, or the color space transform of a node.
 pub fn output_transform(q: Params, b: usize, c: Rgb) -> Rgb {
     if q.f(b + output::BYPASS) != 0.0 {
         return c;

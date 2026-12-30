@@ -1,7 +1,7 @@
 //! Behavior of the reference renderer through the public API.
 
 use crispen_core::color::perceptual::{describe, describe_key};
-use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
+use crispen_core::color::{Aces1Peak, Aces2Limit, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{
     EffectCall, EffectError, EffectHost, EffectInput, NoEffects, plan,
@@ -2114,4 +2114,73 @@ fn curved_outlines_are_as_exact_as_the_picture_is_large() {
         }
         assert!(lines.len() < 220, "{radius}: {}", lines.len());
     }
+}
+
+#[test]
+fn a_node_leaves_the_picture_in_another_space() {
+    let src = ramp();
+    let to = |space: &str| SpaceTransform {
+        to: Some(space.parse().unwrap()),
+        ..Default::default()
+    };
+    let changed = |t: SpaceTransform| edited(|c| c.transform = Some(t));
+    // The same as the output's transform, with every kind of rendering.
+    let aces = ToneMap::Aces1 {
+        peak: Aces1Peak::SdrVideo,
+    };
+    let log: ColorSpace = "arri-logc3".parse().unwrap();
+    for (space, tone_map) in [
+        ("srgb", ToneMap::Auto),
+        ("rec709", aces),
+        (
+            "rec2100-pq",
+            ToneMap::Aces2 {
+                limit: Aces2Limit::Output,
+            },
+        ),
+        ("s-log3", ToneMap::Auto),
+    ] {
+        let out = OutputTransform {
+            space: space.parse().unwrap(),
+            tone_map,
+            ..Default::default()
+        };
+        let plain = NodeGraph::default();
+        let shown = render_with(&plain, &src, log, &out, View::Final);
+        let g = changed(SpaceTransform {
+            tone_map,
+            ..to(space)
+        });
+        let own = render_to(&g, &src, log, None, View::Final);
+        let e = max_error(&shown, &own);
+        assert!(e < 5e-6, "{space}: {e}");
+    }
+    // There and back, also for what is brighter than white.
+    // PQ holds neither more than 10,000 nits nor colors beyond Rec.2020.
+    let bright = Image::from_fn(16, 4, |x, _| [x as f32 / 15.0, 0.4, 0.2, 1.0]);
+    let mild = Image::from_fn(16, 4, |x, _| [0.3 + x as f32 / 50.0, 0.45, 0.4, 1.0]);
+    for (space, src) in [
+        ("cineon", &bright),
+        ("rec709", &bright),
+        ("acescg", &bright),
+        ("rec2100-pq", &mild),
+    ] {
+        let plain = working(&NodeGraph::default(), src);
+        let mut g = changed(SpaceTransform {
+            tone_map: ToneMap::None,
+            gamut_compress: false,
+            ..to(space)
+        });
+        let back = g.append(Corrector::default());
+        g.corrector_mut(back).unwrap().transform = Some(SpaceTransform {
+            from: Some(space.parse().unwrap()),
+            tone_map: ToneMap::None,
+            ..Default::default()
+        });
+        let e = max_error(&plain, &working(&g, src));
+        assert!(e < 2e-4, "{space}: {e}");
+    }
+    // One without settings does nothing.
+    let same = working(&changed(SpaceTransform::default()), &src);
+    assert_eq!(same, working(&NodeGraph::default(), &src));
 }

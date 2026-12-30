@@ -199,6 +199,12 @@ fn compare(r: &mut Renderer, c: &Case, luts: &LutLibrary) -> Option<String> {
     })
 }
 
+/// Look at what the nodes give, not at how a display shows it.
+fn as_it_is(mut c: Case) -> Case {
+    c.output.space = ColorSpace::DAVINCI;
+    c
+}
+
 #[test]
 fn every_tool_matches_the_reference() {
     let Some(mut r) = renderer() else { return };
@@ -451,6 +457,35 @@ fn every_tool_matches_the_reference() {
                 intensity: 1.0,
             })
         }),
+        as_it_is(Case::new("transform to film log and a table", |c| {
+            c.transform = Some(SpaceTransform {
+                to: Some("cineon".parse().unwrap()),
+                ..Default::default()
+            });
+            c.lut = Some(LutRef {
+                name: "cube".into(),
+                intensity: 0.7,
+            });
+        })),
+        as_it_is(Case::new("transform to a display", |c| {
+            c.primaries.gain.master = 1.5;
+            c.transform = Some(SpaceTransform {
+                from: Some("s-log3".parse().unwrap()),
+                to: Some(ColorSpace::SRGB),
+                ..Default::default()
+            });
+        })),
+        as_it_is(Case::new("transform with ACES 2", |c| {
+            c.color_space = Some(ColorSpace::ACESCG);
+            c.blur.blur = [0.01; 3];
+            c.transform = Some(SpaceTransform {
+                to: Some("rec2100-pq".parse().unwrap()),
+                tone_map: ToneMap::Aces2 {
+                    limit: Aces2Limit::P3D65,
+                },
+                ..Default::default()
+            });
+        })),
         Case::new("node space", |c| {
             c.color_space = Some(ColorSpace::ACESCG);
             c.primaries.gain.r = 1.2;
