@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crispen_core::grade::animate::{Animation, ParamError};
-use crispen_core::grade::{Effect, NodeId, NodeKind};
+use crispen_core::grade::{CompoundId, Effect, GraphError, NodeGraph, NodeId, NodeKind};
 use crispen_ofx::{OfxError, ParamInfo, ParamKind, Registry};
 use serde_json::Value;
 
@@ -34,6 +34,33 @@ impl Session {
 
     /// Add a plug-in as a node after `after`, by default at the end.
     pub fn add_effect(&mut self, t: Target, after: Option<NodeId>, plugin: &str) -> Result<NodeId> {
+        let g = &self.project().grade(t)?.graph;
+        let last = g.node(g.output).ok().and_then(|n| n.compound);
+        if let Some(c) = last.filter(|_| after.is_none()) {
+            return self.add_effect_behind_compound(t, c, plugin);
+        }
+        self.insert_effect(t, plugin, |g, e| {
+            g.insert_effect(after.unwrap_or(g.output), e)
+        })
+    }
+
+    pub fn add_effect_behind_compound(
+        &mut self,
+        t: Target,
+        compound: CompoundId,
+        plugin: &str,
+    ) -> Result<NodeId> {
+        self.insert_effect(t, plugin, |g, e| {
+            g.beside_compound(compound, |g, end| g.insert_effect(end, e))
+        })
+    }
+
+    fn insert_effect(
+        &mut self,
+        t: Target,
+        plugin: &str,
+        insert: impl FnOnce(&mut NodeGraph, Effect) -> std::result::Result<NodeId, GraphError>,
+    ) -> Result<NodeId> {
         let label = self.plugins().info(plugin)?.label;
         let effect = Effect {
             plugin: plugin.to_owned(),
@@ -41,8 +68,7 @@ impl Session {
         };
         self.edit(None, |p| {
             let g = &mut p.grade_mut(t)?.graph;
-            let after = after.unwrap_or(g.output);
-            let node = g.insert_effect(after, effect)?;
+            let node = insert(g, effect)?;
             g.node_mut(node)?.label = label;
             Ok(node)
         })

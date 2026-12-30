@@ -1884,7 +1884,7 @@ impl<'a> Builder<'a> {
         match &n.kind {
             NodeKind::Corrector { corrector } => {
                 let linked = n.key_input.map(|k| values[&k].source);
-                if !n.enabled {
+                if !g.is_on(n) {
                     let block = self.pack_node(&Corrector::default(), 0)?;
                     return Ok(first.clone().then(block));
                 }
@@ -1953,7 +1953,7 @@ impl<'a> Builder<'a> {
                 }
                 Ok(first.clone().then(block))
             }
-            _ if !n.enabled
+            _ if !g.is_on(n)
                 || (n.kind.is_mixer() && n.inputs.len() < 2 && n.kind != NodeKind::Combiner) =>
             {
                 Ok(first.clone())

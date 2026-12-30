@@ -40,6 +40,35 @@ pub enum NodePlacement {
     SplitterCombiner,
 }
 
+fn place(
+    g: &mut NodeGraph,
+    beside: NodeId,
+    at: NodePlacement,
+) -> std::result::Result<NodeId, GraphError> {
+    if beside == INPUT {
+        return Ok(g.append(Corrector::default()));
+    }
+    match at {
+        NodePlacement::After => g.insert_after(beside, Corrector::default()),
+        NodePlacement::Before => g.insert_before(beside, Corrector::default()),
+        NodePlacement::Parallel => g.add_parallel(beside),
+        NodePlacement::Layer => g.add_layer(beside),
+        NodePlacement::Outside => g.add_outside(beside),
+        NodePlacement::SplitterCombiner => Ok(g.add_splitter_combiner(beside)?[0]),
+    }
+}
+
+fn around(
+    g: &mut NodeGraph,
+    compound: CompoundId,
+    at: NodePlacement,
+) -> std::result::Result<NodeId, GraphError> {
+    match at {
+        NodePlacement::Before => g.insert_before_compound(compound, Corrector::default()),
+        _ => g.beside_compound(compound, |g, end| place(g, end, at)),
+    }
+}
+
 /// The project file: the project plus its lookup tables as `.cube` text.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -479,19 +508,26 @@ impl Session {
     ) -> Result<NodeId> {
         self.edit(None, |p| {
             let g = &mut p.grade_mut(t)?.graph;
-            let beside = beside.unwrap_or(g.output);
-            if beside == INPUT {
-                return Ok(g.append(Corrector::default()));
-            }
-            Ok(match at {
-                NodePlacement::After => g.insert_after(beside, Corrector::default())?,
-                NodePlacement::Before => g.insert_before(beside, Corrector::default())?,
-                NodePlacement::Parallel => g.add_parallel(beside)?,
-                NodePlacement::Layer => g.add_layer(beside)?,
-                NodePlacement::Outside => g.add_outside(beside)?,
-                NodePlacement::SplitterCombiner => g.add_splitter_combiner(beside)?[0],
-            })
+            let Some(beside) = beside else {
+                // The end of the graph is behind a compound, not in it.
+                if let Some(c) = g.node(g.output).ok().and_then(|n| n.compound) {
+                    return Ok(around(g, c, at)?);
+                }
+                let last = g.output;
+                return Ok(place(g, last, at)?);
+            };
+            Ok(place(g, beside, at)?)
         })
+    }
+
+    /// Add a corrector beside a compound as if that were a single node.
+    pub fn add_node_beside_compound(
+        &mut self,
+        t: Target,
+        compound: CompoundId,
+        at: NodePlacement,
+    ) -> Result<NodeId> {
+        self.edit_graph(t, |g| around(g, compound, at))
     }
 
     /// Edit a graph's structure directly.

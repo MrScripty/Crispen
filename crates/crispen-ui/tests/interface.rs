@@ -579,6 +579,62 @@ fn nodes_are_copied_and_shared() {
 }
 
 #[test]
+fn nodes_are_folded_into_a_compound() {
+    let Some(mut d) = Desk::new("compound") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    let clip = lock(&d.session).project().clips[0].id;
+    let t = Target::clip(clip);
+    {
+        let mut s = lock(&d.session);
+        for (label, r) in [("Warm", 1.2), ("Print", 0.9)] {
+            let n = s.add_node(t, None, crispen::NodePlacement::After).unwrap();
+            s.edit_graph(t, |g| {
+                g.node_mut(n)?.label = label.into();
+                g.corrector_mut(n)?.primaries.gain.r = r;
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    d.settle();
+    d.shot("28-nodes");
+    let graph = |d: &Desk| lock(&d.session).project().grade(t).unwrap().graph.clone();
+    // Shift adds the node before it.
+    d.click(1590.0, 290.0);
+    d.input.mods.shift = true;
+    d.click(1463.0, 290.0);
+    d.input.mods.shift = false;
+    d.shot("28-picked");
+    d.key(Key::Char('g'), ctrl());
+    d.settle();
+    assert_eq!(
+        graph(&d).members(1).map(|n| n.id).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    d.shot("29-compound");
+    d.click(115.0, 712.0);
+    d.shot("30-open-compound");
+    // Open, a node of it is graded; closed, the compound is selected.
+    assert!(d.shell.app.node == 3);
+    d.click(1618.0, 251.0);
+    // Off and on again as a whole.
+    d.key(Key::Char('d'), ctrl());
+    assert!(!graph(&d).compounds[0].enabled && graph(&d).nodes.iter().all(|n| n.enabled));
+    d.key(Key::Char('d'), ctrl());
+    // A new node goes behind it, not into it.
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    d.key(Key::Char('s'), alt);
+    assert_eq!(graph(&d).nodes[3].compound, None);
+    assert_eq!(graph(&d).nodes[3].inputs, [3]);
+}
+
+#[test]
 fn a_grade_is_kept_for_other_projects() {
     let Some(mut d) = Desk::new("grades") else {
         return;

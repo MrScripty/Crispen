@@ -8,5 +8,7 @@ pub mod tools;
 
 pub use animate::{Animation, Interpolation, Keyframe};
 pub use curve::Curve;
-pub use graph::{BlendMode, Effect, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind};
+pub use graph::{
+    BlendMode, Compound, CompoundId, Effect, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
+};
 pub use tools::*;

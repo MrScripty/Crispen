@@ -167,9 +167,26 @@ pub struct Node {
     /// Correctors of this name have the same settings throughout a project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    /// The compound it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound: Option<CompoundId>,
     /// Position in the node editor.
     #[serde(default)]
     pub position: [f32; 2],
+}
+
+pub type CompoundId = u32;
+
+/// Nodes that are handled as one. They stay part of the graph like any others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compound {
+    pub id: CompoundId,
+    #[serde(default)]
+    pub label: String,
+    /// While it is off, the image passes by all of its nodes.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
 }
 
 fn enabled() -> bool {
@@ -216,6 +233,18 @@ pub enum GraphError {
     NotAnEffect(NodeId),
     #[error("node {0} needs at least one input")]
     NoInput(NodeId),
+    #[error("compound {0} does not exist")]
+    UnknownCompound(CompoundId),
+    #[error("node {0} is in a compound already")]
+    InCompound(NodeId),
+    #[error("a compound needs at least one node")]
+    EmptyCompound,
+    #[error("these nodes cannot be a compound: node {0} lies between them")]
+    Between(NodeId),
+    #[error(
+        "these nodes cannot be a compound: more than one of their images is used outside. Add the node that joins them"
+    )]
+    ManyImages,
 }
 
 /// Nodes and the one whose image leaves the graph.
@@ -228,6 +257,8 @@ pub struct NodeGraph {
     /// Node whose key makes the finished picture transparent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compounds: Vec<Compound>,
 }
 
 impl Default for NodeGraph {
@@ -247,6 +278,7 @@ impl NodeGraph {
             nodes: Vec::new(),
             output: INPUT,
             alpha: None,
+            compounds: Vec::new(),
         }
     }
 
@@ -300,6 +332,7 @@ impl NodeGraph {
             inputs,
             key_input: None,
             shared: None,
+            compound: None,
             position,
         });
         id
@@ -319,8 +352,10 @@ impl NodeGraph {
     /// Add a corrector at the end of the graph.
     pub fn append(&mut self, corrector: Corrector) -> NodeId {
         let after = self.output;
-        self.insert_after(after, corrector)
-            .expect("the output node exists")
+        let id = self.insert_after(after, corrector);
+        let id = id.expect("the output node exists");
+        self.leave_compound(id);
+        id
     }
 
     /// Add all nodes of another graph behind this one. Returns the new ids by
@@ -336,8 +371,14 @@ impl NodeGraph {
             .map(|(id, n)| (n.id, id))
             .collect();
         let place = |id: NodeId| ids.get(&id).copied().unwrap_or(after);
+        let compounds = self.next_compound();
+        self.compounds.extend(other.compounds.iter().map(|c| {
+            let id = c.id + compounds;
+            Compound { id, ..c.clone() }
+        }));
         for n in &other.nodes {
             let mut n = n.clone();
+            n.compound = n.compound.map(|c| c + compounds);
             n.id = place(n.id);
             n.inputs.iter_mut().for_each(|i| *i = place(*i));
             n.key_input = n.key_input.map(place);
@@ -376,6 +417,7 @@ impl NodeGraph {
         }
         let id = self.push(kind, vec![after], [x + NODE_SPACING, y]);
         self.redirect(after, id, &[id]);
+        self.join_compound_of(after, &[id]);
         Ok(id)
     }
 
@@ -395,6 +437,7 @@ impl NodeGraph {
         };
         let id = self.push(kind, vec![source], [x, y]);
         self.node_mut(before)?.inputs[0] = id;
+        self.join_compound_of(before, &[id]);
         Ok(id)
     }
 
@@ -435,6 +478,10 @@ impl NodeGraph {
         m.inputs.push(id);
         if let NodeKind::Layer { modes } = &mut m.kind {
             modes.resize(m.inputs.len(), BlendMode::Normal);
+        }
+        self.join_compound_of(beside, &[id]);
+        if existing.is_none() {
+            self.join_compound_of(beside, &[mixer_id]);
         }
         Ok(id)
     }
@@ -485,7 +532,215 @@ impl NodeGraph {
             [x + 2.0 * NODE_SPACING, y],
         );
         self.redirect(after, c, &[ids[0], ids[1], ids[2], c]);
+        self.join_compound_of(after, &[ids[0], ids[1], ids[2], c]);
         Ok(ids)
+    }
+
+    fn next_compound(&self) -> CompoundId {
+        self.compounds.iter().map(|c| c.id).max().unwrap_or(0) + 1
+    }
+
+    fn join_compound_of(&mut self, id: NodeId, new: &[NodeId]) {
+        let compound = self.node(id).ok().and_then(|n| n.compound);
+        let new = self.nodes.iter_mut().filter(|n| new.contains(&n.id));
+        new.for_each(|n| n.compound = compound);
+    }
+
+    fn leave_compound(&mut self, id: NodeId) {
+        if let Ok(n) = self.node_mut(id) {
+            n.compound = None;
+        }
+    }
+
+    /// Whether neither the node nor its compound is turned off.
+    pub fn is_on(&self, n: &Node) -> bool {
+        let off = |id| self.compounds.iter().any(|c| c.id == id && !c.enabled);
+        n.enabled && !n.compound.is_some_and(off)
+    }
+
+    pub fn compound(&self, id: CompoundId) -> Result<&Compound, GraphError> {
+        let found = self.compounds.iter().find(|c| c.id == id);
+        found.ok_or(GraphError::UnknownCompound(id))
+    }
+
+    pub fn compound_mut(&mut self, id: CompoundId) -> Result<&mut Compound, GraphError> {
+        let found = self.compounds.iter_mut().find(|c| c.id == id);
+        found.ok_or(GraphError::UnknownCompound(id))
+    }
+
+    pub fn members(&self, id: CompoundId) -> impl Iterator<Item = &Node> + Clone {
+        self.nodes.iter().filter(move |n| n.compound == Some(id))
+    }
+
+    /// Handle these nodes as one from now on. Only one of their images may be used by
+    /// others, and no other node may lie between them.
+    pub fn make_compound(
+        &mut self,
+        nodes: &[NodeId],
+        label: &str,
+    ) -> Result<CompoundId, GraphError> {
+        if nodes.is_empty() {
+            return Err(GraphError::EmptyCompound);
+        }
+        for &id in nodes {
+            if self.node(id)?.compound.is_some() {
+                return Err(GraphError::InCompound(id));
+            }
+        }
+        for n in self.nodes.iter().filter(|n| !nodes.contains(&n.id)) {
+            let after = nodes.iter().any(|&m| self.depends_on(n.id, m));
+            if after && nodes.iter().any(|&m| self.depends_on(m, n.id)) {
+                return Err(GraphError::Between(n.id));
+            }
+        }
+        if self.used_outside(nodes).count() > 1 {
+            return Err(GraphError::ManyImages);
+        }
+        let id = self.next_compound();
+        self.compounds.push(Compound {
+            id,
+            label: label.to_owned(),
+            enabled: true,
+        });
+        let members = self.nodes.iter_mut().filter(|n| nodes.contains(&n.id));
+        members.for_each(|n| n.compound = Some(id));
+        Ok(id)
+    }
+
+    /// Those of the nodes whose image other nodes or the output use.
+    fn used_outside<'a>(&'a self, nodes: &'a [NodeId]) -> impl Iterator<Item = NodeId> + 'a {
+        let others = self.nodes.iter().filter(|n| !nodes.contains(&n.id));
+        // A key mixer reads keys.
+        let others = others.filter(|n| n.kind != NodeKind::KeyMixer);
+        let read: HashSet<NodeId> = others.flat_map(|n| n.inputs.iter().copied()).collect();
+        let used = move |id: &NodeId| *id == self.output || read.contains(id);
+        nodes.iter().copied().filter(used)
+    }
+
+    /// The node whose image leaves a compound.
+    pub fn compound_end(&self, id: CompoundId) -> Result<NodeId, GraphError> {
+        self.compound(id)?;
+        let nodes: Vec<NodeId> = self.members(id).map(|n| n.id).collect();
+        if let Some(end) = self.used_outside(&nodes).last() {
+            return Ok(end);
+        }
+        // Not connected to anything yet: the one that no other of them builds on.
+        let inner = |node: &NodeId| self.members(id).any(|n| n.inputs.contains(node));
+        let last = nodes.iter().copied().rfind(|n| !inner(n));
+        last.or(nodes.last().copied())
+            .ok_or(GraphError::EmptyCompound)
+    }
+
+    /// The nodes whose images a compound works on. The first is what it passes on
+    /// while it is off.
+    pub fn compound_inputs(&self, id: CompoundId) -> Result<Vec<NodeId>, GraphError> {
+        let mut at = self.compound_end(id)?;
+        let inside = |n: NodeId| self.node(n).is_ok_and(|n| n.compound == Some(id));
+        while inside(at) {
+            at = *self
+                .node(at)?
+                .inputs
+                .first()
+                .ok_or(GraphError::NoInput(at))?;
+        }
+        let mut all = vec![at];
+        let images = self.members(id).filter(|n| n.kind != NodeKind::KeyMixer);
+        for &i in images.flat_map(|n| &n.inputs) {
+            if !inside(i) && !all.contains(&i) {
+                all.push(i);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Connect the image output of `from` to one of [`Self::compound_inputs`].
+    pub fn connect_compound(
+        &mut self,
+        from: NodeId,
+        id: CompoundId,
+        slot: usize,
+    ) -> Result<(), GraphError> {
+        if from != INPUT {
+            self.node(from)?;
+        }
+        let inputs = self.compound_inputs(id)?;
+        let was = inputs[slot.min(inputs.len() - 1)];
+        if self.members(id).any(|n| self.depends_on(from, n.id)) {
+            return Err(GraphError::Loop);
+        }
+        let members = self.nodes.iter_mut().filter(|n| n.compound == Some(id));
+        for n in members.filter(|n| n.kind != NodeKind::KeyMixer) {
+            let same = n.inputs.iter_mut().filter(|i| **i == was);
+            same.for_each(|i| *i = from);
+        }
+        Ok(())
+    }
+
+    /// Add nodes around a compound as if it were a single node. `add` gets the node
+    /// whose image leaves it, and returns a new one.
+    pub fn beside_compound(
+        &mut self,
+        id: CompoundId,
+        add: impl FnOnce(&mut Self, NodeId) -> Result<NodeId, GraphError>,
+    ) -> Result<NodeId, GraphError> {
+        let (end, first) = (self.compound_end(id)?, self.next_id());
+        let (own, source) = (self.node(end)?.inputs[0], self.compound_inputs(id)?[0]);
+        let new = add(self, end)?;
+        for n in self.nodes.iter_mut().filter(|n| n.id >= first) {
+            n.compound = None;
+            // A branch beside it starts from what goes into it.
+            let same = n.inputs.iter_mut().filter(|i| **i == own && own != end);
+            same.for_each(|i| *i = source);
+        }
+        Ok(new)
+    }
+
+    /// Insert a serial corrector in front of a compound.
+    pub fn insert_before_compound(
+        &mut self,
+        id: CompoundId,
+        corrector: Corrector,
+    ) -> Result<NodeId, GraphError> {
+        let source = self.compound_inputs(id)?[0];
+        let left = self.members(id).map(|n| n.position);
+        let [x, y] = left
+            .min_by(|a, b| a[0].total_cmp(&b[0]))
+            .unwrap_or_default();
+        for n in self.nodes.iter_mut().filter(|n| n.position[0] >= x) {
+            n.position[0] += NODE_SPACING;
+        }
+        let kind = NodeKind::Corrector {
+            corrector: Box::new(corrector),
+        };
+        let new = self.push(kind, vec![source], [x, y]);
+        self.connect_compound(new, id, 0)?;
+        Ok(new)
+    }
+
+    /// Make the nodes of a compound separate nodes again.
+    pub fn dissolve_compound(&mut self, id: CompoundId) -> Result<(), GraphError> {
+        self.compound(id)?;
+        let members = self.nodes.iter_mut().filter(|n| n.compound == Some(id));
+        members.for_each(|n| n.compound = None);
+        self.compounds.retain(|c| c.id != id);
+        Ok(())
+    }
+
+    /// Delete a compound with its nodes, joining what goes in to what it fed.
+    pub fn remove_compound(&mut self, id: CompoundId) -> Result<(), GraphError> {
+        let (end, source) = (self.compound_end(id)?, self.compound_inputs(id)?[0]);
+        self.redirect(end, source, &[]);
+        while let Some(n) = self.members(id).last().map(|n| n.id) {
+            self.remove(n)?;
+        }
+        self.compounds.retain(|c| c.id != id);
+        Ok(())
+    }
+
+    /// Forget compounds that have no nodes left.
+    pub fn tidy(&mut self) {
+        let used: HashSet<_> = self.nodes.iter().filter_map(|n| n.compound).collect();
+        self.compounds.retain(|c| used.contains(&c.id));
     }
 
     /// Remove a node, joining its first input to everything it fed.
@@ -695,7 +950,16 @@ impl NodeGraph {
                 return Err(GraphError::NoInput(n.id));
             }
         }
+        let mut compounds = HashSet::new();
+        for c in &self.compounds {
+            if !compounds.insert(c.id) {
+                return Err(GraphError::UnknownCompound(c.id));
+            }
+        }
         for n in &self.nodes {
+            if let Some(c) = n.compound.filter(|c| !compounds.contains(c)) {
+                return Err(GraphError::UnknownCompound(c));
+            }
             for s in n.sources() {
                 if s != INPUT && !seen.contains(&s) {
                     return Err(GraphError::UnknownNode(s));
@@ -717,6 +981,69 @@ mod tests {
 
     fn ids(v: Vec<&Node>) -> Vec<NodeId> {
         v.iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn a_compound_is_handled_like_one_node() {
+        // 1 → (2 ∥ 3 → mixer 4) → 5
+        let mut g = NodeGraph::default();
+        let two = g.append(Corrector::default());
+        let three = g.add_parallel(two).unwrap();
+        let mixer = g.output;
+        let last = g.append(Corrector::default());
+        assert_eq!(g.make_compound(&[], ""), Err(GraphError::EmptyCompound));
+        let between = GraphError::Between(two);
+        assert_eq!(g.make_compound(&[1, last, mixer, three], ""), Err(between));
+        let many = g.make_compound(&[two, three], "");
+        assert_eq!(many, Err(GraphError::ManyImages));
+        let c = g.make_compound(&[two, three, mixer], "Skin").unwrap();
+        let again = g.make_compound(&[two], "");
+        assert_eq!(again, Err(GraphError::InCompound(two)));
+        assert_eq!(g.compound_end(c).unwrap(), mixer);
+        assert_eq!(g.compound_inputs(c).unwrap(), [1]);
+        g.validate().unwrap();
+
+        // Off as a whole, whatever its nodes are.
+        g.compound_mut(c).unwrap().enabled = false;
+        assert!(!g.is_on(g.node(two).unwrap()) && g.is_on(g.node(last).unwrap()));
+
+        // Beside a node of it means inside, beside itself outside.
+        let inside = g.insert_after(two, Corrector::default()).unwrap();
+        assert_eq!(g.node(inside).unwrap().compound, Some(c));
+        let mut around = g.clone();
+        let before = around.insert_before_compound(c, Corrector::default());
+        let before = before.unwrap();
+        assert_eq!(around.compound_inputs(c).unwrap(), [before]);
+        let after = around.beside_compound(c, |g, end| g.insert_after(end, Corrector::default()));
+        let after = after.unwrap();
+        assert_eq!(around.node(after).unwrap().inputs, [mixer]);
+        assert_eq!(around.node(last).unwrap().inputs, [after]);
+        let beside = around.beside_compound(c, |g, end| g.add_parallel(end));
+        let beside = around.node(beside.unwrap()).unwrap();
+        assert_eq!((&beside.inputs[..], beside.compound), (&[before][..], None));
+        let joined = around.node(after).unwrap().inputs[0];
+        assert_eq!(around.node(joined).unwrap().inputs, [mixer, beside.id]);
+        assert_eq!(around.members(c).count(), 4);
+        around.validate().unwrap();
+        let back = around.connect_compound(last, c, 0);
+        assert_eq!(back, Err(GraphError::Loop));
+
+        // Behind another grade it stays a compound of its own.
+        let mut two_of_them = g.clone();
+        two_of_them.append_graph(&g);
+        assert_eq!(two_of_them.compounds.len(), 2);
+        two_of_them.validate().unwrap();
+        let other = two_of_them.compounds[1].id;
+        assert_eq!(two_of_them.members(other).count(), 4);
+
+        let mut apart = g.clone();
+        apart.dissolve_compound(c).unwrap();
+        assert!(apart.compounds.is_empty() && apart.nodes.len() == 6);
+        apart.validate().unwrap();
+        g.remove_compound(c).unwrap();
+        assert_eq!(ids(g.order_to(g.output).unwrap()), [1, last]);
+        assert_eq!(g.nodes.len(), 2);
+        g.validate().unwrap();
     }
 
     #[test]

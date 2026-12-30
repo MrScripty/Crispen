@@ -57,6 +57,8 @@ crispen-rpc call get_exports
   things; where they differ much it changes little, so finish by eye. For a look over
   several shots, put them in a group (`update_clip`) and grade with `scope`
   `group_post`; a group's grade starts without nodes, so call `add_node` first.
+- `make_compound` folds nodes that belong together, such as all for the skin, into
+  one with a name. `update_compound` turns all of them off to compare.
 - `save_grade` keeps a look under a name for every project, `list_grades` and
   `view_grade` show what there is, and `load_grade` gives it to a clip. Check the
   exposure and balance of the new shot first: a saved look expects a similar picture.

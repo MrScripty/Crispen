@@ -4,8 +4,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crispen::Scope;
 use crispen::core::grade::animate::at_frame;
-use crispen::core::grade::{BlendMode, Corrector, INPUT, NodeId, NodeKind};
-use crispen::{NodePlacement, Session};
+use crispen::core::grade::{
+    BlendMode, CompoundId, Corrector, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
+};
+use crispen::{NodePlacement, Session, Target};
 
 use crate::app::App;
 use crate::gfx::{Align, Rect, rect};
@@ -20,12 +22,126 @@ pub(crate) struct Canvas {
     zoom: f32,
     /// The output being dragged, and whether it is the key.
     link: Option<(NodeId, bool)>,
+    /// Nodes picked to do something with all of them.
+    picked: Vec<NodeId>,
+    /// Compounds that show their nodes.
+    open: Vec<(Target, CompoundId)>,
 }
 
 const SIZE: [f32; 2] = [104.0, 80.0];
 const KEY_COLOR: [f32; 4] = BLUE;
 
+/// The graph as it is drawn: each closed compound is one node, known by the node that
+/// its image comes from.
+fn folded(g: &NodeGraph, is_open: impl Fn(CompoundId) -> bool) -> NodeGraph {
+    let mut out = g.clone();
+    for c in g.compounds.iter().filter(|c| !is_open(c.id)) {
+        let (Ok(end), Ok(inputs)) = (g.compound_end(c.id), g.compound_inputs(c.id)) else {
+            continue;
+        };
+        let inside = |n: NodeId| g.node(n).is_ok_and(|n| n.compound == Some(c.id));
+        let count = g.members(c.id).count().max(1) as f32;
+        let sum = |i: usize| g.members(c.id).map(|n| n.position[i]).sum::<f32>();
+        out.nodes.retain(|n| n.compound != Some(c.id));
+        for n in &mut out.nodes {
+            // Keys may leave from any of its nodes.
+            for i in n.inputs.iter_mut().chain(&mut n.key_input) {
+                if inside(*i) {
+                    *i = end;
+                }
+            }
+        }
+        out.alpha = out.alpha.map(|a| if inside(a) { end } else { a });
+        out.nodes.push(Node {
+            id: end,
+            label: c.label.clone(),
+            enabled: c.enabled,
+            kind: NodeKind::Corrector {
+                corrector: Box::default(),
+            },
+            inputs,
+            key_input: g
+                .members(c.id)
+                .filter_map(|n| n.key_input)
+                .find(|k| !inside(*k)),
+            shared: None,
+            compound: Some(c.id),
+            position: [sum(0) / count, sum(1) / count],
+        });
+    }
+    // Inputs of closed compounds may lie in other closed compounds.
+    let ends: Vec<_> = g
+        .compounds
+        .iter()
+        .filter(|c| !is_open(c.id))
+        .filter_map(|c| Some((c.id, g.compound_end(c.id).ok()?)))
+        .collect();
+    let end_of = |id: NodeId| {
+        let c = g.node(id).ok().and_then(|n| n.compound);
+        ends.iter().find(|e| Some(e.0) == c).map_or(id, |e| e.1)
+    };
+    for n in &mut out.nodes {
+        n.inputs.iter_mut().for_each(|i| *i = end_of(*i));
+        n.key_input = n.key_input.map(end_of);
+    }
+    out
+}
+
+fn compound_name(id: CompoundId, label: &str) -> String {
+    match label {
+        "" => format!("Compound {id}"),
+        name => name.to_owned(),
+    }
+}
+
 impl App {
+    /// The compound that is selected. The nodes of one that is open are selected
+    /// one by one.
+    pub(crate) fn compound(&self, g: &NodeGraph) -> Option<CompoundId> {
+        let c = g.node(self.node).ok()?.compound?;
+        (!self.nodes.open.contains(&(self.target()?, c))).then_some(c)
+    }
+
+    /// The selected node, for what cannot be done to a compound.
+    pub(crate) fn single(&self, s: &Session) -> crispen::Result<NodeId> {
+        let g = self.target().and_then(|t| s.project().grade(t).ok());
+        if g.is_some_and(|g| self.compound(&g.graph).is_some()) {
+            let why = "Open the compound and select one of its nodes first";
+            return Err(crispen::Error::Invalid(why.into()));
+        }
+        Ok(self.node)
+    }
+
+    /// Select a node, wherever it is.
+    pub(crate) fn reveal(&mut self, s: &Session, t: Target, node: NodeId) {
+        let g = s.project().grade(t).ok();
+        if let Some(c) = g.and_then(|g| g.graph.node(node).ok()?.compound) {
+            self.open_compound(t, c, true);
+        }
+        self.node = node;
+    }
+
+    fn open_compound(&mut self, t: Target, c: CompoundId, open: bool) {
+        self.nodes.open.retain(|o| *o != (t, c));
+        if open {
+            self.nodes.open.push((t, c));
+        }
+    }
+
+    pub(crate) fn make_compound(&mut self) {
+        self.act(|a, s| {
+            let Some(t) = a.target() else { return Ok(()) };
+            let mut nodes = std::mem::take(&mut a.nodes.picked);
+            if !nodes.contains(&a.node) {
+                nodes.push(a.node);
+            }
+            let c = s.edit_graph(t, |g| g.make_compound(&nodes, ""))?;
+            // The panel shows its name next, ready to be changed.
+            a.node = s.project().grade(t)?.graph.compound_end(c)?;
+            Ok(())
+        });
+    }
+
     pub(crate) fn nodes_panel(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         let mut r = r;
         ui.d.fill(r, 0.0, BASE);
@@ -93,7 +209,19 @@ impl App {
             }
         }
         let Ok(grade) = p.grade(t) else { return };
-        let g = &grade.graph;
+        let whole = &grade.graph;
+        let open = |c| self.nodes.open.contains(&(t, c));
+        let g = &folded(whole, open);
+        let opened: Vec<_> = g
+            .compounds
+            .iter()
+            .map(|c| c.id)
+            .filter(|c| open(*c))
+            .collect();
+        let closed = |n: &Node| n.compound.filter(|c| !opened.contains(c));
+        let shows = |id: &NodeId| g.node(*id).is_ok_and(|n| closed(n).is_none());
+        let picked = std::mem::take(&mut self.nodes.picked);
+        self.nodes.picked = picked.into_iter().filter(shows).collect();
         ui.d.push_clip(r);
         if g.nodes.is_empty() {
             // Above the wire from the input to the output.
@@ -146,6 +274,40 @@ impl App {
                     },
             ]
         };
+
+        // Open compounds lie behind their nodes.
+        for c in g.compounds.iter().filter(|c| opened.contains(&c.id)) {
+            let boxes = g.members(c.id).map(|n| body(n.position));
+            let around = boxes.reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                rect(
+                    x,
+                    y,
+                    a.right().max(b.right()) - x,
+                    a.bottom().max(b.bottom()) - y,
+                )
+            });
+            let Some(b) = around.map(|b| b.inset(-12.0)) else {
+                continue;
+            };
+            let b = rect(b.x, b.y - 14.0, b.w, b.h + 14.0);
+            ui.d.fill(b, 6.0, HEADER);
+            ui.d.stroke(b, 6.0, 1.0, if c.enabled { DIM } else { LINE });
+            let mut head = rect(b.x + 8.0, b.y + 2.0, b.w - 12.0, 20.0);
+            let close = head.take_right(46.0);
+            let color = if c.enabled { TEXT } else { DIM };
+            let name = compound_name(c.id, &c.label);
+            ui.d.text(head, &name, SMALL, color, Align::Left);
+            if ui.button(close, "Close") {
+                self.open_compound(t, c.id, false);
+                if whole
+                    .node(self.node)
+                    .is_ok_and(|n| n.compound == Some(c.id))
+                {
+                    self.node = whole.compound_end(c.id).unwrap_or(self.node);
+                }
+            }
+        }
 
         let wire = |ui: &mut Ui, a: [f32; 2], b: [f32; 2], color| {
             let d = ((b[0] - a[0]).abs() * 0.5).clamp(12.0, 60.0);
@@ -213,22 +375,68 @@ impl App {
                 }
             }
             let res = ui.interact(id(("node", n.id)), b);
+            let compound = closed(n);
             if res.pressed {
+                if ui.i.mods.shift || ui.i.mods.ctrl {
+                    // The node that was selected goes with the others.
+                    let was = self.node;
+                    let picked = &mut self.nodes.picked;
+                    if picked.is_empty() && was != n.id && shows(&was) {
+                        picked.push(was);
+                    }
+                    match picked.iter().position(|p| *p == n.id) {
+                        Some(i) => drop(picked.remove(i)),
+                        None if compound.is_none() => picked.push(n.id),
+                        None => self.say("Take the compound apart to use its nodes in another"),
+                    }
+                } else if !self.nodes.picked.contains(&n.id) {
+                    self.nodes.picked.clear();
+                }
                 self.node = n.id;
+                if let Some(last) = self.nodes.picked.last()
+                    && !self.nodes.picked.contains(&n.id)
+                {
+                    self.node = *last;
+                }
+            }
+            if res.double
+                && let Some(c) = compound
+            {
+                self.open_compound(t, c, true);
             }
             if res.held && res.drag != [0.0; 2] && ui.i.mouse != [0.0; 2] {
-                let (id, d) = (n.id, res.drag.map(|v| v / k));
+                let d = res.drag.map(|v| v / k);
+                let ids: Vec<NodeId> = match compound {
+                    Some(c) => whole.members(c).map(|n| n.id).collect(),
+                    None if self.nodes.picked.contains(&n.id) => self.nodes.picked.clone(),
+                    None => vec![n.id],
+                };
                 let merge = App::merge_key(ui);
                 self.act(move |_, s| {
                     s.edit(merge.as_deref(), |p| {
-                        let n = p.grade_mut(t)?.graph.node_mut(id)?;
-                        n.position = [n.position[0] + d[0], n.position[1] + d[1]];
+                        let g = &mut p.grade_mut(t)?.graph;
+                        for id in ids {
+                            let n = g.node_mut(id)?;
+                            n.position = [n.position[0] + d[0], n.position[1] + d[1]];
+                        }
                         Ok(())
                     })
                 });
             }
-            self.node_menu(ui, n.id, res.right);
-            let on = self.node == n.id;
+            match compound {
+                Some(c) => self.compound_menu(ui, n.id, c, res.right),
+                None => self.node_menu(ui, n.id, res.right),
+            }
+            let on = self.node == n.id || self.nodes.picked.contains(&n.id);
+            if compound.is_some() {
+                // A stack of nodes.
+                for i in [2.0, 1.0] {
+                    let behind = rect(b.x + 4.0 * i, b.y - 4.0 * i, b.w, b.h);
+                    ui.d.fill(behind, 5.0, BASE);
+                    ui.d.stroke(behind, 5.0, 1.0, LINE);
+                }
+            }
+            let live = n.enabled && (compound.is_some() || whole.is_on(n));
             ui.d.fill(b, 5.0, if on { HOVER } else { FIELD });
             if !n.kind.is_mixer() {
                 let thumb = rect(b.x + 3.0, b.y + 3.0, b.w - 6.0, (b.w - 6.0) * 9.0 / 16.0);
@@ -236,7 +444,7 @@ impl App {
                 (s.revision(), self.frame).hash(&mut h);
                 let subject = Subject::Node(t.clip, t.scope, n.id);
                 if let Some(slot) = self.thumbs.get(subject, h.finish(), self.frame) {
-                    ui.d.thumb(thumb, 3.0, slot, if n.enabled { 1.0 } else { 0.25 });
+                    ui.d.thumb(thumb, 3.0, slot, if live { 1.0 } else { 0.25 });
                 }
             }
             let kind = match &n.kind {
@@ -260,6 +468,9 @@ impl App {
                 if let Some(text) = part.filter(|t| !t.is_empty()) {
                     label = format!("{label}  {text}");
                 }
+            }
+            if let Some(c) = compound {
+                label = compound_name(c, &n.label);
             }
             let foot = rect(b.x + 6.0, b.bottom() - 18.0 * k, b.w - 12.0, 17.0 * k);
             ui.d.text(
@@ -356,17 +567,25 @@ impl App {
                             Ok(())
                         })
                     }),
-                    Some((to, slot)) if to != from && to != INPUT => self.act(move |_, s| {
-                        s.edit_graph(t, |g| {
-                            if key && add {
-                                g.add_key(from, to)
-                            } else if key {
-                                g.connect_key(Some(from), to)
-                            } else {
-                                g.connect(from, to, slot)
-                            }
+                    Some((to, slot)) if to != from && to != INPUT => {
+                        let into = g.node(to).ok().and_then(closed);
+                        self.act(move |_, s| {
+                            s.edit_graph(t, |g| {
+                                if let Some(c) = into {
+                                    if key {
+                                        return Err(GraphError::InCompound(to));
+                                    }
+                                    g.connect_compound(from, c, slot)
+                                } else if key && add {
+                                    g.add_key(from, to)
+                                } else if key {
+                                    g.connect_key(Some(from), to)
+                                } else {
+                                    g.connect(from, to, slot)
+                                }
+                            })
                         })
-                    }),
+                    }
                     _ => {}
                 }
             }
@@ -376,8 +595,11 @@ impl App {
             if res.held {
                 self.nodes.pan = [pan[0] + res.drag[0], pan[1] + res.drag[1]];
             }
+            if res.clicked {
+                self.nodes.picked.clear();
+            }
             if res.double {
-                self.nodes = Canvas::default();
+                (self.nodes.pan, self.nodes.zoom) = Default::default();
             }
         }
         if ui.hovering(r) && !ui.typing() && ui.i.hit(Key::Delete) {
@@ -400,6 +622,7 @@ impl App {
                 "Paste settings (Ctrl+V)",
                 "Share with other clips",
                 "Stop sharing",
+                "Make compound (Ctrl+G)",
             ]);
             ui.open_menu(menu, &options);
         }
@@ -420,13 +643,76 @@ impl App {
                 let name = name.into_iter().find(|n| !known.contains(n));
                 s.share_node(t, node, name.as_deref())
             }),
-            _ => self.share(None),
+            13 => self.share(None),
+            _ => self.make_compound(),
         }
+    }
+
+    fn compound_menu(&mut self, ui: &mut Ui, end: NodeId, c: CompoundId, open: bool) {
+        let menu = id(("compound menu", c));
+        if open {
+            self.node = end;
+            let mut options: Vec<&str> = App::placement_hint().map(|h| h.0).to_vec();
+            options.extend([
+                "Open (double-click)",
+                "Turn on or off (Ctrl+D)",
+                "Take apart",
+                "Delete with its nodes",
+            ]);
+            ui.open_menu(menu, &options);
+        }
+        let Some(i) = ui.chosen(menu) else { return };
+        let Some(t) = self.target() else { return };
+        self.node = end;
+        match i {
+            0..=5 => self.add_node(App::placement_hint()[i].1),
+            6 => self.open_compound(t, c, true),
+            7 => self.toggle_node(),
+            8 => self.act(move |_, s| s.edit_graph(t, |g| g.dissolve_compound(c))),
+            _ => self.remove_node(),
+        }
+    }
+
+    /// Name and state of the selected compound.
+    fn compound_settings(&mut self, ui: &mut Ui, g: &NodeGraph, t: Target, c: CompoundId, r: Rect) {
+        let mut r = r.inset(4.0);
+        let Ok(compound) = g.compound(c) else { return };
+        let mut row = r.take_top(24.0);
+        ui.label(row.take_left(60.0), "Name");
+        let name = compound_name(c, &compound.label);
+        let field = row.take_left(200.0);
+        if let Some(new) = ui.text_field(field, ("compound", c), &name, Align::Left) {
+            self.act(move |_, s| {
+                s.edit_graph(t, |g| {
+                    g.compound_mut(c)?.label = new.trim().to_owned();
+                    Ok(())
+                })
+            });
+        }
+        r.take_top(8.0);
+        let mut row = r.take_top(24.0);
+        if ui.toggle(row.take_left(60.0), "On", compound.enabled) {
+            self.toggle_node();
+        }
+        row.take_left(6.0);
+        if ui.button(row.take_left(90.0), "Open") {
+            self.open_compound(t, c, true);
+        }
+        row.take_left(6.0);
+        if ui.button(row.take_left(90.0), "Take apart") {
+            self.act(move |_, s| s.edit_graph(t, |g| g.dissolve_compound(c)));
+        }
+        r.take_top(8.0);
+        let text = match g.members(c).count() {
+            1 => "One node. Open it to grade it.".to_owned(),
+            n => format!("{n} nodes. Open it to grade them one by one."),
+        };
+        ui.note(r.take_top(20.0), &text, Align::Left);
     }
 
     fn share(&mut self, name: Option<String>) {
         self.act(move |a, s| match a.target() {
-            Some(t) => s.share_node(t, a.node, name.as_deref()),
+            Some(t) => s.share_node(t, a.single(s)?, name.as_deref()),
             None => Ok(()),
         });
     }
@@ -434,7 +720,7 @@ impl App {
     pub(crate) fn copy_node(&mut self) {
         self.act(|a, s| {
             if let Some(t) = a.target() {
-                a.copied = Some(s.project().grade(t)?.graph.corrector(a.node)?.clone());
+                a.copied = Some(s.project().grade(t)?.graph.corrector(a.single(s)?)?.clone());
             }
             Ok(())
         });
@@ -442,7 +728,7 @@ impl App {
 
     pub(crate) fn paste_node(&mut self) {
         self.act(|a, s| match (a.target(), a.copied.clone()) {
-            (Some(t), Some(c)) => s.edit_node(t, a.node, None, |n| *n = c),
+            (Some(t), Some(c)) => s.edit_node(t, a.single(s)?, None, |n| *n = c),
             _ => Ok(()),
         });
     }
@@ -451,7 +737,13 @@ impl App {
         let (Some(t), node) = (self.target(), self.node) else {
             return;
         };
-        self.act(move |_, s| s.edit_graph(t, |g| g.remove(node)));
+        self.act(move |a, s| {
+            let compound = a.compound(&s.project().grade(t)?.graph);
+            s.edit_graph(t, |g| match compound {
+                Some(c) => g.remove_compound(c),
+                None => g.remove(node),
+            })
+        });
     }
 
     /// Settings of nodes other than correctors.
@@ -461,6 +753,9 @@ impl App {
             return;
         };
         let Ok(g) = p.grade(t) else { return };
+        if let Some(c) = self.compound(&g.graph) {
+            return self.compound_settings(ui, &g.graph, t, c, r);
+        }
         let g = at_frame(&g.graph, &g.animation, self.frame);
         let Ok(n) = g.node(node) else { return };
         #[cfg(feature = "ofx")]

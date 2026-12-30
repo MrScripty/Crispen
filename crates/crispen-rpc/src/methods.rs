@@ -11,8 +11,8 @@ use crispen::core::color::{Gamut, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Corrector, INPUT, Interpolation, NodeId, NodeKind, QualifierMode, StrokeUse,
-    limits::tool_limits, tool_docs,
+    Compound, Corrector, INPUT, Interpolation, NodeGraph, NodeId, NodeKind, QualifierMode,
+    StrokeUse, limits::tool_limits, tool_docs,
 };
 use crispen::core::{ColorSpace, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
@@ -389,7 +389,12 @@ methods! {
     read get_grade(GradeOnly) = |s, p| {
         let g = s.project().grade(target(p.clip, p.scope))?;
         let nodes: Vec<Value> = g.graph.nodes.iter().map(node_json).collect();
-        data(json!({"nodes": nodes, "output": g.graph.output, "alpha": g.graph.alpha, "animation": g.animation}))
+        let mut out = json!({"nodes": nodes, "output": g.graph.output, "alpha": g.graph.alpha, "animation": g.animation});
+        if !g.graph.compounds.is_empty() {
+            let all = g.graph.compounds.iter().map(|c| compound_json(&g.graph, c));
+            out["compounds"] = all.collect();
+        }
+        data(out)
     };
     /// Change parameters of a corrector or effect node. `params` is a partial object merged into the node, for example `{"primaries": {"contrast": 1.15, "gain": {"r": 1.05}}, "curves": {"master": [[0,0],[0.5,0.55],[1,1]]}}`. Lists are replaced whole. Unknown names and values out of range are refused and leave the node unchanged. With `frame`, changed parameters that have keyframes are keyed there; without it, keyframes go on hiding the new value.
     edit adjust_node(AdjustNode) = |s, p| {
@@ -405,10 +410,15 @@ methods! {
     read list_layers(LayersOf) = |s, p| data(json!({"layers": s.matte_layers(&p.path)?}));
     /// Return a node's tools to neutral: those named in `tools`, or all of them.
     edit reset_node(ResetNode) = reset_node;
-    /// Add a corrector node and return its id. `placement` relates it to node `beside` (default: the last node): `after`, `before`, `parallel`, `layer`, `outside` (affects what that node's key leaves out) or `splitter-combiner` (separate red, green and blue nodes; the red one is returned).
+    /// Add a corrector node and return its id. `placement` relates it to node `beside` (default: the last node): `after`, `before`, `parallel`, `layer`, `outside` (affects what that node's key leaves out) or `splitter-combiner` (separate red, green and blue nodes; the red one is returned). Beside a node of a compound, the new one joins the compound; with `compound` instead of `beside`, it goes around the compound as if that were one node.
     edit add_node(AddNode) = |s, p| {
         let t = target(p.clip, p.scope);
-        let node = s.add_node(t, p.beside, placement(p.placement))?;
+        let at = placement(p.placement);
+        let node = match (p.beside, p.compound) {
+            (_, None) => s.add_node(t, p.beside, at)?,
+            (None, Some(c)) => s.add_node_beside_compound(t, c, at)?,
+            _ => return Err(invalid("give either `beside` or `compound`")),
+        };
         if let Some(label) = p.label {
             s.edit_graph(t, |g| { g.node_mut(node)?.label = label; Ok(()) })?;
         }
@@ -428,6 +438,33 @@ methods! {
         if let Some(name) = p.shared {
             s.share_node(target(p.clip, p.scope), p.node, Some(name.as_str()).filter(|n| !n.is_empty()))?;
         }
+        ok()
+    };
+    /// Handle several nodes as one: a compound with a `label` that can be turned off as a whole. The nodes stay in the graph and are adjusted as before. Only one of their images may be used by other nodes, and no other node may lie between them.
+    edit make_compound(MakeCompound) = |s, p| {
+        let t = target(p.clip, p.scope);
+        let label = p.label.unwrap_or_default();
+        let id = s.edit_graph(t, |g| g.make_compound(&p.nodes, &label))?;
+        let g = &s.project().grade(t)?.graph;
+        data(compound_json(g, g.compound(id).map_err(crispen::Error::from)?))
+    };
+    /// Rename a compound, or turn all of it off or on.
+    edit update_compound(UpdateCompound) = |s, p| {
+        s.edit_graph(target(p.clip, p.scope), |g| {
+            let c = g.compound_mut(p.compound)?;
+            c.label = p.label.unwrap_or_else(|| std::mem::take(&mut c.label));
+            c.enabled = p.enabled.unwrap_or(c.enabled);
+            Ok(())
+        })?;
+        ok()
+    };
+    /// Take a compound apart into separate nodes or, with `delete_nodes`, delete it with its nodes.
+    edit remove_compound(RemoveCompound) = |s, p| {
+        s.edit_graph(target(p.clip, p.scope), |g| if p.delete_nodes {
+            g.remove_compound(p.compound)
+        } else {
+            g.dissolve_compound(p.compound)
+        })?;
         ok()
     };
     /// Give a node all settings of another node, of the same or another clip.
@@ -983,7 +1020,7 @@ params! {
     AddNode {
         clip: u32,
         #[serde(default)] scope: GradeScope,
-        beside: Option<u32>,
+        beside: Option<u32>, compound: Option<u32>,
         #[serde(default)] placement: Placement,
         label: Option<String>,
         /// Share the node under this name; see `update_node`.
@@ -994,6 +1031,17 @@ params! {
         label: Option<String>, enabled: Option<bool>,
         /// A name to share the node under; an empty string stops sharing.
         shared: Option<String>,
+    }
+    MakeCompound {
+        clip: u32, #[serde(default)] scope: GradeScope, nodes: Vec<u32>, label: Option<String>,
+    }
+    UpdateCompound {
+        clip: u32, #[serde(default)] scope: GradeScope, compound: u32,
+        label: Option<String>, enabled: Option<bool>,
+    }
+    RemoveCompound {
+        clip: u32, #[serde(default)] scope: GradeScope, compound: u32,
+        #[serde(default)] delete_nodes: bool,
     }
     ConnectNodes {
         clip: u32, #[serde(default)] scope: GradeScope, from: u32, to: u32,
@@ -1530,10 +1578,18 @@ fn difference(v: &Value, neutral: &Value) -> Option<Value> {
     }
 }
 
+fn compound_json(g: &NodeGraph, c: &Compound) -> Value {
+    let nodes: Vec<_> = g.members(c.id).map(|n| n.id).collect();
+    json!({"compound": c.id, "label": c.label, "enabled": c.enabled, "nodes": nodes})
+}
+
 fn node_json(n: &crispen::core::grade::Node) -> Value {
     let mut v = json!({"node": n.id, "label": n.label, "enabled": n.enabled, "inputs": n.inputs});
     if let Some(k) = n.key_input {
         v["key_input"] = k.into();
+    }
+    if let Some(c) = n.compound {
+        v["compound"] = c.into();
     }
     if let Some(name) = &n.shared {
         v["shared"] = name.as_str().into();

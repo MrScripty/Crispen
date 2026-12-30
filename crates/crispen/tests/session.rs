@@ -198,6 +198,62 @@ fn stills_reproduce_a_look_after_the_grade_moves_on() {
 }
 
 #[test]
+fn a_compound_is_turned_off_as_a_whole() {
+    let d = Dir::new("compound");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(1, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    let set = |s: &mut Session, node, patch| s.set_params(t, node, &patch, None).unwrap();
+    set(&mut s, 1, json!({"primaries": {"contrast": 1.2}}));
+    let first = render(&mut s, clip, 0);
+    let warm = s.add_node(t, None, NodePlacement::After).unwrap();
+    set(&mut s, warm, json!({"primaries": {"gain": {"r": 1.3}}}));
+    let soft = s.add_node(t, Some(warm), NodePlacement::Parallel).unwrap();
+    // One that needs neighbouring pixels.
+    set(&mut s, soft, json!({"blur": {"blur": [0.02, 0.02, 0.02]}}));
+    let mixer = s.project().grade(t).unwrap().graph.output;
+    let look = render(&mut s, clip, 0);
+    assert!(difference(&first, &look) > 0.05);
+
+    let nodes = [warm, soft, mixer];
+    let c = s
+        .edit_graph(t, |g| g.make_compound(&nodes, "Glow"))
+        .unwrap();
+    assert_eq!(difference(&look, &render(&mut s, clip, 0)), 0.0);
+    let on = |s: &mut Session, on| {
+        let set = |g: &mut NodeGraph| {
+            g.compound_mut(c)?.enabled = on;
+            Ok(())
+        };
+        s.edit_graph(t, set).unwrap();
+    };
+    on(&mut s, false);
+    assert!(difference(&first, &render(&mut s, clip, 0)) < 1e-5);
+    on(&mut s, true);
+    assert_eq!(difference(&look, &render(&mut s, clip, 0)), 0.0);
+
+    // At the end of the graph means behind it.
+    let last = s.add_node(t, None, NodePlacement::After).unwrap();
+    let g = &s.project().grade(t).unwrap().graph;
+    assert_eq!(g.node(last).unwrap().compound, None);
+    let file = d.0.join("p.crispen");
+    s.save(&file).unwrap();
+    let mut again = Session::new();
+    again.open(&file).unwrap();
+    assert_eq!(again.project().grade(t).unwrap().graph, *g_of(&s, t));
+    // One without nodes is forgotten.
+    let left = |s: &Session| g_of(s, t).members(c).next().map(|n| n.id);
+    while let Some(n) = left(&s) {
+        s.edit_graph(t, |g| g.remove(n)).unwrap();
+    }
+    assert!(g_of(&s, t).compounds.is_empty());
+}
+
+fn g_of(s: &Session, t: Target) -> &NodeGraph {
+    &s.project().grade(t).unwrap().graph
+}
+
+#[test]
 fn a_saved_grade_looks_the_same_in_another_project() {
     let d = Dir::new("grades");
     let film = d.sequence(3, gradient);

@@ -757,7 +757,8 @@ impl Engine {
                 fps,
             };
             let graphs = graphs.iter().map(|(_, g)| g).filter(|_| graded);
-            self.reach(graphs.flat_map(|g| &g.nodes), &job)
+            let on = graphs.flat_map(|g| g.nodes.iter().filter(|n| g.is_on(n)));
+            self.reach(on, &job)
         };
         #[cfg(not(feature = "ofx"))]
         let reach = Vec::new();
@@ -815,7 +816,7 @@ impl Engine {
         job: &crispen_ofx::Job,
     ) -> Vec<EffectReach> {
         let mut all = Vec::new();
-        for n in nodes.filter(|n| n.enabled) {
+        for n in nodes {
             let Some(effect) = n.effect() else { continue };
             let keyed = n.key_input.is_some();
             let frames = self.effects.frames(effect, job, keyed);

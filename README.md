@@ -95,7 +95,7 @@ and everything runs on the CPU.
 - **Lightbox** all clips at once, graded or not, next to the live viewer
 - **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
   recovery; DNG and other stills
-- **Nodes** serial, parallel, layer, outside, splitter-combiner and OpenFX
+- **Nodes** serial, parallel, layer, outside, splitter-combiner, compound and OpenFX
   plug-ins; per-node channels and 26 blend modes; nodes shared between clips; groups
   and a timeline grade; versions, stills, keyframes; grades saved for every project
 - **Analysis** waveform, parade, vectorscope, histogram, CIE, with 1024 levels and
