@@ -97,7 +97,7 @@ and everything runs on the CPU.
   recovery; DNG and other stills
 - **Nodes** serial, parallel, layer, outside, splitter-combiner and OpenFX
   plug-ins; per-node channels and 26 blend modes; nodes shared between clips; groups
-  and a timeline grade; versions, stills, keyframes
+  and a timeline grade; versions, stills, keyframes; grades saved for every project
 - **Analysis** waveform, parade, vectorscope, histogram, CIE, with 1024 levels and
   the color matrix of the output (Rec.709 or Rec.2020); auto balance, auto
   color, black, white and neutral pickers, shot match, 24-patch color chart match

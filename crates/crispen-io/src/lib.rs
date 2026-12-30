@@ -28,7 +28,7 @@ pub use crispen_braw::{RawInfo, RawSettings};
 pub use find::{find_media, is_media};
 pub use media::{Media, MediaInfo, MediaKind};
 pub use sound::SoundPart;
-pub use still::{StillFormat, encode_rgba8, load, save};
+pub use still::{StillFormat, decode_rgba8, encode_rgba8, load, save};
 pub use video::{Audio, VideoFormat, VideoOptions, VideoWriter, code_points, ffmpeg_available};
 
 use crispen_core::Image;

@@ -21,6 +21,7 @@ ofx = ["dep:crispen-ofx"]
 objects = ["dep:crispen-segment"]
 
 [dependencies]
+base64.workspace = true
 bytemuck.workspace = true
 crispen-core.workspace = true
 crispen-gpu = { workspace = true, optional = true }

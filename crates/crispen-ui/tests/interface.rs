@@ -114,7 +114,8 @@ impl Desk {
             engine.with_plugins(Arc::new(registry))
         };
         let session: Shared = Arc::new(Mutex::new(Session::with_engine(engine)));
-        let shell = Shell::new(&ctx, format, session.clone());
+        let mut shell = Shell::new(&ctx, format, session.clone());
+        shell.app.grades = dir.join("grades");
         Self {
             shell,
             ctx,
@@ -575,6 +576,41 @@ fn nodes_are_copied_and_shared() {
     assert_eq!(pins.len(), 1, "{pins:?}");
     assert!(pins[0].dx > 0.0 && pins[0].dy > 0.0, "{pins:?}");
     d.shot("08-pins");
+}
+
+#[test]
+fn a_grade_is_kept_for_other_projects() {
+    let Some(mut d) = Desk::new("grades") else {
+        return;
+    };
+    let files = [("day.exr", 0.0), ("night.exr", 0.1)].map(|(n, shift)| exr(&d.dir, n, shift));
+    d.import(&files);
+    let clips: Vec<_> = lock(&d.session)
+        .project()
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let red = serde_json::json!({"primaries": {"gain": {"r": 1.6}}});
+    let t = Target::clip(clips[0]);
+    lock(&d.session).set_params(t, 1, &red, None).unwrap();
+    d.shell.app.select_clip(clips[0]);
+    d.shell.app.left_tab = 0;
+    d.settle();
+    // All projects, then Keep.
+    d.click(173.0, 82.0);
+    d.click(43.0, 112.0);
+    d.settle();
+    assert_eq!(crispen::saved_grades(&d.shell.app.grades), ["day.exr 1"]);
+    d.shell.app.select_clip(clips[1]);
+    d.shot("27-saved-grade");
+    d.click(118.0, 112.0);
+    assert_eq!(d.grade().primaries.gain.r, 1.6);
+    // Deleting a file takes two clicks.
+    d.click(193.0, 112.0);
+    assert_eq!(crispen::saved_grades(&d.shell.app.grades).len(), 1);
+    d.click(193.0, 112.0);
+    assert!(crispen::saved_grades(&d.shell.app.grades).is_empty());
 }
 
 #[test]

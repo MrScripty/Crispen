@@ -57,6 +57,9 @@ crispen-rpc call get_exports
   things; where they differ much it changes little, so finish by eye. For a look over
   several shots, put them in a group (`update_clip`) and grade with `scope`
   `group_post`; a group's grade starts without nodes, so call `add_node` first.
+- `save_grade` keeps a look under a name for every project, `list_grades` and
+  `view_grade` show what there is, and `load_grade` gives it to a clip. Check the
+  exposure and balance of the new shot first: a saved look expects a similar picture.
 - A film print LUT wants Cineon. In one node set `transform` to `{"to": "cineon"}` and
   the `lut`; in the next one `{"from": "rec709"}`, or what the LUT gives, returns to the
   timeline's space. The print has its own highlights, so call `set_color_management`
