@@ -795,6 +795,8 @@ fn finish(b: u32, graded: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> 
     let flags = pu(b + N_FLAGS);
     var o = graded;
     if (flags & F_GRAIN) != 0u { o = grain(b, o, site, height); }
+    let transform = pu(b + N_TRANSFORM);
+    if transform != 0u { o = output_transform(transform, o); }
     if (flags & F_LUT) != 0u {
         let p = (o - p3(b + N_LUT_MIN)) * p3(b + N_LUT_SCALE);
         let at = pu(b + N_LUT);
@@ -803,6 +805,7 @@ fn finish(b: u32, graded: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> 
         if pu(b + N_LUT_KIND) == 0u { y = lut_1d(at, n, p); } else { y = lut_3d(at, n, p); }
         o = mix(o, y, P[b + N_LUT_MIX]);
     }
+    if transform != 0u { return o; }
     return from_node_space(b, o);
 }
 

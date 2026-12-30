@@ -308,6 +308,8 @@ fn every_panel_draws_and_edits_reach_the_project() {
         d.shell.app.left_tab = i.min(3);
         d.shot(&format!("02-{i}-{name}"));
     }
+    d.shell.app.primary = 6;
+    d.shot("02-6-space");
     for i in 6..11 {
         d.shell.app.primary = 0;
         d.shell.app.secondary = i;

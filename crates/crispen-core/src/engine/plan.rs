@@ -2225,18 +2225,34 @@ impl<'a> Builder<'a> {
             self.put(at + output::LUT, &[offset as f32, lut.size as f32]);
             return Ok(at);
         }
-        let tone = out.resolve_tone_map(self.rq.source_space);
-        let gamut = render::rendering_gamut(tone, out.space.gamut);
-        let peak = out.effective_peak();
-        self.put_transfer(at + output::TL_TF, tl);
-        self.put_transfer(at + output::TF, out.space);
-        self.put_matrix(at + output::TO_RENDER, &tl.gamut.convert_to(gamut));
-        self.params[at + output::PEAK] = peak / 100.0;
-        self.params[at + output::CLAMP] = !out.space.transfer.is_scene_referred() as u32 as f32;
         // Media that is not being rendered may legitimately sit on the gamut
         // boundary, so only colors that arrive from a larger gamut are eased in.
-        let from_wider = tone != ToneMap::None || self.rq.source_space.gamut != out.space.gamut;
-        if out.gamut_compress && from_wider && !out.space.transfer.is_scene_referred() {
+        let tone = out.resolve_tone_map(self.rq.source_space);
+        let wider = tone != ToneMap::None || self.rq.source_space.gamut != out.space.gamut;
+        let clamp = !out.space.transfer.is_scene_referred();
+        self.pack_display(at, tl, tone, out, wider, clamp);
+        Ok(at)
+    }
+
+    /// Fill an output block at `at` with a conversion. `wider`: colors may lie outside
+    /// of the new gamut.
+    fn pack_display(
+        &mut self,
+        at: usize,
+        from: ColorSpace,
+        tone: ToneMap,
+        out: &OutputTransform,
+        wider: bool,
+        clamp: bool,
+    ) {
+        let gamut = render::rendering_gamut(tone, out.space.gamut);
+        let peak = out.effective_peak();
+        self.put_transfer(at + output::TL_TF, from);
+        self.put_transfer(at + output::TF, out.space);
+        self.put_matrix(at + output::TO_RENDER, &from.gamut.convert_to(gamut));
+        self.params[at + output::PEAK] = peak / 100.0;
+        self.params[at + output::CLAMP] = clamp as u32 as f32;
+        if out.gamut_compress && wider && !out.space.transfer.is_scene_referred() {
             self.params[at + output::COMPRESS] = render::compress_scale();
         }
         let mut to_display = gamut.convert_to(out.space.gamut);
@@ -2275,7 +2291,27 @@ impl<'a> Builder<'a> {
             ToneMap::Auto | ToneMap::None => {}
         }
         self.put_matrix(at + output::TO_DISPLAY, &to_display);
-        Ok(at)
+    }
+
+    /// The block of a node's color space transform, or 0 if it changes nothing.
+    fn pack_transform(&mut self, t: &SpaceTransform, node: ColorSpace) -> usize {
+        let from = t.from.unwrap_or(node);
+        let out = OutputTransform {
+            space: t.to.unwrap_or(self.rq.timeline),
+            tone_map: t.tone_map,
+            peak_nits: t.peak_nits,
+            gamut_compress: t.gamut_compress,
+        };
+        let tone = out.resolve_tone_map(from);
+        if from == out.space && tone == ToneMap::None {
+            return 0;
+        }
+        let at = self.block(output::LEN);
+        self.put(at + output::LUT, &[-1.0]);
+        let wider = tone != ToneMap::None || from.gamut != out.space.gamut;
+        // Without tone mapping, what is brighter than white stays for later nodes.
+        self.pack_display(at, from, tone, &out, wider, tone != ToneMap::None);
+        at
     }
 
     /// `keyed`: flags for a key that comes from outside the block.
@@ -2341,6 +2377,9 @@ impl<'a> Builder<'a> {
             let scale: [f32; 3] =
                 std::array::from_fn(|i| 1.0 / (lut.domain_max[i] - lut.domain_min[i]));
             self.put(at + node::LUT_SCALE, &scale);
+        }
+        if let Some(t) = &c.transform {
+            self.params[at + node::TRANSFORM] = self.pack_transform(t, space) as f32;
         }
         self.params[at + node::FLAGS] = flags as f32;
         Ok(at)

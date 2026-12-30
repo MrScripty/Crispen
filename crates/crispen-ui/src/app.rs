@@ -986,55 +986,7 @@ impl App {
         .map(|i| PRESETS[i].space)
     }
 
-    fn color(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, r: Rect) {
-        let mut r = r.inset(10.0);
-        let mut color = p.color.clone();
-        if let Some(c) = self.clip.and_then(|c| p.clip(c).ok()) {
-            let mut next = c.clone();
-            if let Some(v) = Self::space_menu(ui, r.take_top(50.0), "Clip input", c.source_space) {
-                next.source_space = v;
-            }
-            ui.note(r.take_top(18.0), "Clip name", Align::Left);
-            if let Some(n) =
-                ui.text_field(r.take_top(24.0), ("clip name", c.id), &c.name, Align::Left)
-            {
-                next.name = n;
-            }
-            r.take_top(6.0);
-            ui.note(
-                r.take_top(18.0),
-                "Clip group (clips in a group share grades)",
-                Align::Left,
-            );
-            let group = c.group.clone().unwrap_or_default();
-            if let Some(n) =
-                ui.text_field(r.take_top(24.0), ("clip group", c.id), &group, Align::Left)
-            {
-                let id = c.id;
-                self.act(move |_, s| s.set_group(id, Some(n.trim()).filter(|n| !n.is_empty())));
-            }
-            if next != *c {
-                self.act(move |_, s| {
-                    s.edit(None, |p| {
-                        let id = next.id;
-                        *p.clip_mut(id)? = next;
-                        Ok(())
-                    })
-                });
-            }
-            r.take_top(12.0);
-        }
-        if let Some(v) = Self::space_menu(
-            ui,
-            r.take_top(50.0),
-            "Timeline (tools work here)",
-            color.timeline,
-        ) {
-            color.timeline = v;
-        }
-        if let Some(v) = Self::space_menu(ui, r.take_top(50.0), "Output", color.output.space) {
-            color.output.space = v;
-        }
+    pub(crate) fn tone_menu(ui: &mut Ui, r: Rect, now: ToneMap) -> Option<ToneMap> {
         let maps = [
             ("Automatic", ToneMap::Auto),
             ("None", ToneMap::None),
@@ -1088,17 +1040,91 @@ impl App {
                 },
             ),
         ];
-        ui.note(r.take_top(18.0), "Tone mapping", Align::Left);
-        let current = maps.iter().position(|m| m.1 == color.output.tone_map);
+        ui.note(rect(r.x, r.y, r.w, 18.0), "Tone mapping", Align::Left);
+        let current = maps.iter().position(|m| m.1 == now);
         let options = || maps.iter().map(|m| m.0.to_owned()).collect();
-        if let Some(i) = ui.dropdown(
-            r.take_top(24.0),
+        ui.dropdown(
+            rect(r.x, r.y + 18.0, r.w, 24.0),
             "tone map",
             current.map_or("", |i| maps[i].0),
             options,
             current,
+        )
+        .map(|i| maps[i].1)
+    }
+
+    /// The same with a first entry for no choice.
+    pub(crate) fn space_choice(
+        ui: &mut Ui,
+        r: Rect,
+        (label, none): (&str, &str),
+        now: &mut Option<ColorSpace>,
+    ) {
+        ui.note(rect(r.x, r.y, r.w, 18.0), label, Align::Left);
+        let current = match *now {
+            None => Some(0),
+            Some(s) => PRESETS.iter().position(|p| p.space == s).map(|i| i + 1),
+        };
+        let shown = now.map_or_else(|| none.to_owned(), |s| s.label());
+        let all = std::iter::once(none).chain(PRESETS.iter().map(|p| p.label));
+        let options = || all.map(str::to_owned).collect();
+        let field = rect(r.x, r.y + 18.0, r.w, 24.0);
+        if let Some(i) = ui.dropdown(field, ("space", label), &shown, options, current) {
+            *now = i.checked_sub(1).map(|i| PRESETS[i].space);
+        }
+    }
+
+    fn color(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, r: Rect) {
+        let mut r = r.inset(10.0);
+        let mut color = p.color.clone();
+        if let Some(c) = self.clip.and_then(|c| p.clip(c).ok()) {
+            let mut next = c.clone();
+            if let Some(v) = Self::space_menu(ui, r.take_top(50.0), "Clip input", c.source_space) {
+                next.source_space = v;
+            }
+            ui.note(r.take_top(18.0), "Clip name", Align::Left);
+            if let Some(n) =
+                ui.text_field(r.take_top(24.0), ("clip name", c.id), &c.name, Align::Left)
+            {
+                next.name = n;
+            }
+            r.take_top(6.0);
+            ui.note(
+                r.take_top(18.0),
+                "Clip group (clips in a group share grades)",
+                Align::Left,
+            );
+            let group = c.group.clone().unwrap_or_default();
+            if let Some(n) =
+                ui.text_field(r.take_top(24.0), ("clip group", c.id), &group, Align::Left)
+            {
+                let id = c.id;
+                self.act(move |_, s| s.set_group(id, Some(n.trim()).filter(|n| !n.is_empty())));
+            }
+            if next != *c {
+                self.act(move |_, s| {
+                    s.edit(None, |p| {
+                        let id = next.id;
+                        *p.clip_mut(id)? = next;
+                        Ok(())
+                    })
+                });
+            }
+            r.take_top(12.0);
+        }
+        if let Some(v) = Self::space_menu(
+            ui,
+            r.take_top(50.0),
+            "Timeline (tools work here)",
+            color.timeline,
         ) {
-            color.output.tone_map = maps[i].1;
+            color.timeline = v;
+        }
+        if let Some(v) = Self::space_menu(ui, r.take_top(50.0), "Output", color.output.space) {
+            color.output.space = v;
+        }
+        if let Some(m) = Self::tone_menu(ui, r.take_top(42.0), color.output.tone_map) {
+            color.output.tone_map = m;
         }
         r.take_top(6.0);
         if color.output.space.transfer.is_hdr_display() {

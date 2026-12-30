@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::curve::Curve;
 use super::graph::BlendMode;
-use crate::color::ColorSpace;
+use crate::color::{ColorSpace, ToneMap};
 use crate::engine::point::{LUMA, segment_distance};
 use crate::math::{Mat3, dot, inverse, mul, mul_vec};
 
@@ -1564,6 +1564,26 @@ params! {
 }
 
 params! {
+    /// Leaves the picture in another color space, after the node's tools and before its
+    /// LUT. The nodes after it get it as it is, so set the project's output to match.
+    /// Among others it prepares a picture for a film print table, which wants Cineon.
+    SpaceTransform {
+        /// What the picture is in. By default the node's space.
+        from: Option<ColorSpace> = None,
+        /// What it becomes. By default the timeline's space.
+        to: Option<ColorSpace> = None,
+        /// How the range of a scene is fitted to a display. `{"kind": "auto"}`
+        /// does nothing between two camera spaces; others are `none`, `neutral`, and
+        /// `aces2` and `aces1` with their settings.
+        tone_map: ToneMap = ToneMap::Auto,
+        /// Peak of a PQ or HLG display in cd/m².
+        peak_nits: f32 = 1000.0,
+        /// Bring colors that the new space does not hold back inside. Only for displays.
+        gamut_compress: bool = true,
+    }
+}
+
+params! {
     /// A lookup table from the project's library, applied after the tools.
     LutRef {
         name: String = String::new(),
@@ -1609,6 +1629,7 @@ params! {
         glow: Glow = Glow::default(),
         mist: Mist = Mist::default(),
         grain: Grain = Grain::default(),
+        transform: Option<SpaceTransform> = None,
         lut: Option<LutRef> = None,
     }
 }
@@ -1760,6 +1781,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "glow": Glow,
         "mist": Mist,
         "grain": Grain,
+        "transform": SpaceTransform,
         "lut": LutRef,
     }
 }

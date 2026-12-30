@@ -7,7 +7,7 @@ use crispen::core::grade::{
     ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
     LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing,
     NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing, SoftClip,
-    WarpPin, Wheel, Window, WindowMode, WindowShape,
+    SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -25,7 +25,9 @@ use crate::theme::*;
 use crate::ui::{Cursor, Number, Ui, id, number};
 use crate::viewer::Picker;
 
-const PRIMARY: [&str; 7] = ["Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Raw"];
+const PRIMARY: [&str; 8] = [
+    "Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Space", "Raw",
+];
 const SECONDARY: [&str; 11] = [
     "Curves",
     "Hue",
@@ -261,6 +263,56 @@ fn primary_fields(ui: &mut Ui, top: Rect, bottom: Rect, p: &mut Primaries) {
     );
 }
 
+/// The color space that a node works in, and the one that it leaves the picture in.
+fn spaces(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut left = r.column(0, 2, 24.0);
+    if heading(ui, left.take_top(22.0), "Working space", "color space") {
+        c.color_space = None;
+    }
+    let names = ("The tools of this node work in", "The timeline's space");
+    App::space_choice(ui, left.take_top(48.0), names, &mut c.color_space);
+    ui.note(
+        left.take_top(20.0),
+        "The picture returns to the timeline's space.",
+        Align::Left,
+    );
+
+    let mut right = r.column(1, 2, 24.0);
+    if heading(
+        ui,
+        right.take_top(22.0),
+        "Color space transform",
+        "transform",
+    ) {
+        c.transform = None;
+    }
+    let mut t = c.transform.clone().unwrap_or_default();
+    let names = ("From", "The node's space");
+    App::space_choice(ui, right.take_top(48.0), names, &mut t.from);
+    let names = ("To, for the LUT and the next nodes", "The timeline's space");
+    App::space_choice(ui, right.take_top(48.0), names, &mut t.to);
+    if let Some(m) = App::tone_menu(ui, right.take_top(48.0), t.tone_map) {
+        t.tone_map = m;
+    }
+    if t.to.is_some_and(|s| s.transfer.is_hdr_display()) {
+        ui.field(
+            right.take_top(28.0),
+            "Display peak (nits)",
+            "transform.peak_nits",
+            &mut t.peak_nits,
+            &number(100.0, 10000.0, 1000.0).decimals(0),
+        );
+    }
+    ui.check(
+        right.take_top(26.0),
+        "Compress out-of-gamut colors",
+        &mut t.gamut_compress,
+    );
+    if c.transform.is_some() || t != SpaceTransform::default() {
+        c.transform = Some(t);
+    }
+}
+
 impl App {
     pub(crate) fn palettes(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         let mut r = r;
@@ -300,6 +352,7 @@ impl App {
             3 => hdr(ui, area, &mut c.hdr, &mut self.hdr_added),
             4 => mixer(ui, area, &mut c.mixer),
             5 => slice(ui, area, &mut c.slice),
+            6 => spaces(ui, area, &mut c),
             _ => self.raw(ui, s, area),
         }
         let area = body(r);

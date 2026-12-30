@@ -108,7 +108,8 @@ and everything runs on the CPU.
   cuts; export a clip, each clip as its own file, or all as one, in a queue
 - **Interchange** `.cube` import and export, ASC CDL (`.cc`, `.ccc`, `.cdl`, EDL)
 - **Color management** camera log spaces, ACES 2.0 and 1.3 output transforms for
-  SDR and HDR, or views from an OpenColorIO config
+  SDR and HDR, or views from an OpenColorIO config; nodes that work in another space, or
+  leave the picture in one, for instance in Cineon for a film print LUT
 - **HDR** PQ and HLG output and export, with HDR10 metadata: the mastering display,
   and MaxCLL and MaxFALL as measured from the finished pictures. The viewer shows them at their real
   brightness where the system gives windows an HDR (scRGB) surface: Windows, and
