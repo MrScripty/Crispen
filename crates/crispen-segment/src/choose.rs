@@ -73,7 +73,7 @@ pub fn select(points: &[Point], ask: Ask) -> Result<Vec<f32>, SegmentError> {
             }
         }
     }
-    Ok(without_specks(outline, &on))
+    Ok(without_holes(without_specks(outline, &on), &off))
 }
 
 fn best(on: &[[f32; 2]], off: &[[f32; 2]], ask: Ask) -> Result<Vec<f32>, SegmentError> {
@@ -151,37 +151,7 @@ pub(crate) fn suggestions(
 pub(crate) fn without_specks(mut outline: Vec<f32>, points: &[[f32; 2]]) -> Vec<f32> {
     const FAINT: f32 = 0.25;
     const SMALL: usize = 10;
-    let around = |i: usize| {
-        let (x, y) = (i % GRID, i / GRID);
-        [
-            (x > 0).then(|| i - 1),
-            (x + 1 < GRID).then_some(i + 1),
-            (y > 0).then(|| i - GRID),
-            (y + 1 < GRID).then_some(i + GRID),
-        ]
-        .into_iter()
-        .flatten()
-    };
-    let mut seen = vec![false; outline.len()];
-    let mut areas: Vec<Vec<usize>> = Vec::new();
-    for start in 0..outline.len() {
-        if seen[start] || outline[start] < FAINT {
-            continue;
-        }
-        seen[start] = true;
-        let mut cells = vec![start];
-        let mut next = 0;
-        while next < cells.len() {
-            for j in around(cells[next]) {
-                if !seen[j] && outline[j] >= FAINT {
-                    seen[j] = true;
-                    cells.push(j);
-                }
-            }
-            next += 1;
-        }
-        areas.push(cells);
-    }
+    let areas = areas(&outline, |v| v >= FAINT);
     let chosen = |cells: &[usize]| points.iter().any(|p| cells.contains(&cell(*p)));
     let main = areas.iter().filter(|a| chosen(a)).map(Vec::len).max();
     let Some(main) = main else {
@@ -200,6 +170,70 @@ pub(crate) fn without_specks(mut outline: Vec<f32>, points: &[[f32; 2]]) -> Vec<
         *v = if kept { *v } else { 0.0 };
     }
     outline
+}
+
+/// Fill holes that are tiny next to the object, or that the network is not sure of. It
+/// misses single cells of plain or dark things; true gaps, such as the one between an arm
+/// and the body, are larger and clearly empty. Holes with a point of `kept` stay.
+pub(crate) fn without_holes(mut outline: Vec<f32>, kept: &[[f32; 2]]) -> Vec<f32> {
+    /// Cells, and how often they fit into the object.
+    const TINY: (usize, usize) = (20, 300);
+    const UNSURE: f32 = 0.15;
+    let size = outline.iter().filter(|v| **v > 0.5).count();
+    for hole in areas(&outline, |v| v <= 0.5) {
+        let open = |i: &usize| {
+            let (x, y) = (i % GRID, i / GRID);
+            x == 0 || y == 0 || x + 1 == GRID || y + 1 == GRID
+        };
+        let sum: f32 = hole.iter().map(|i| outline[*i]).sum();
+        let tiny = hole.len() <= TINY.0 && hole.len() * TINY.1 <= size;
+        let unsure = sum >= UNSURE * hole.len() as f32;
+        if (tiny || unsure)
+            && !hole.iter().any(open)
+            && !kept.iter().any(|p| hole.contains(&cell(*p)))
+        {
+            hole.into_iter().for_each(|i| outline[i] = 1.0);
+        }
+    }
+    outline
+}
+
+/// Cells beside a cell.
+fn around(i: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % GRID, i / GRID);
+    [
+        (x > 0).then(|| i - 1),
+        (x + 1 < GRID).then_some(i + 1),
+        (y > 0).then(|| i - GRID),
+        (y + 1 < GRID).then_some(i + GRID),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Connected cells that pass a test.
+fn areas(outline: &[f32], test: impl Fn(f32) -> bool) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; outline.len()];
+    let mut areas = Vec::new();
+    for start in 0..outline.len() {
+        if seen[start] || !test(outline[start]) {
+            continue;
+        }
+        seen[start] = true;
+        let mut cells = vec![start];
+        let mut next = 0;
+        while next < cells.len() {
+            for j in around(cells[next]) {
+                if !seen[j] && test(outline[j]) {
+                    seen[j] = true;
+                    cells.push(j);
+                }
+            }
+            next += 1;
+        }
+        areas.push(cells);
+    }
+    areas
 }
 
 /// Shared part of two outlines relative to both together.
@@ -370,5 +404,28 @@ mod tests {
         for (a, b) in area.iter().zip([0.2, 0.2, 0.6, 0.6]) {
             assert!((a - b).abs() < 0.01, "{area:?}");
         }
+    }
+
+    #[test]
+    fn false_holes_are_filled_and_true_gaps_stay() {
+        let at = |x: usize, y: usize| y * GRID + x;
+        let mut outline = vec![0.0; GRID * GRID];
+        let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, v| {
+            for (x, y) in x.flat_map(|x| y.clone().map(move |y| (x, y))) {
+                outline[at(x, y)] = v;
+            }
+        };
+        fill(20..120, 20..120, 1.0);
+        // Tiny, vague, a gap, and one that is open to the outside.
+        fill(30..33, 30..33, 0.0);
+        fill(40..50, 40..50, 0.3);
+        fill(60..70, 60..70, 0.02);
+        fill(110..125, 80..83, 0.0);
+        let filled = without_holes(outline.clone(), &[]);
+        let values = [(31, 31), (45, 45), (65, 65), (112, 81)].map(|(x, y)| filled[at(x, y)]);
+        assert_eq!(values, [1.0, 1.0, 0.02, 0.0]);
+        // The user took this one out.
+        let place = [31.5 / GRID as f32; 2];
+        assert_eq!(without_holes(outline, &[place])[at(31, 31)], 0.0);
     }
 }

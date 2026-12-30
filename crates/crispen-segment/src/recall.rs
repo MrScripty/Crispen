@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::choose::{bounds, inner_points, overlap};
+use crate::choose::{bounds, inner_points, overlap, without_holes};
 use crate::model::strength;
 use crate::{Drawn, GRID, Prompt, SegmentError, View};
 
@@ -65,6 +65,8 @@ pub struct Tracker<'a> {
     apart: VecDeque<(u32, Kept)>,
     /// Frames without the object since it was last seen.
     missed: Vec<u32>,
+    /// Whether the object was chosen without small holes, so that later ones are mistakes.
+    solid: bool,
 }
 
 /// Numbers per note.
@@ -117,6 +119,7 @@ impl<'a> Tracker<'a> {
             later: VecDeque::new(),
             apart: VecDeque::new(),
             missed: Vec::new(),
+            solid: without_holes(outline.to_vec(), &[]) == outline,
         })
     }
 
@@ -168,7 +171,15 @@ impl<'a> Tracker<'a> {
         }
         let missed = self.missed.drain(..);
         let mut found: Vec<_> = missed.map(|f| (f, vec![0.0; GRID * GRID])).collect();
-        found.push((frame, outline.par_iter().map(strength).collect()));
+        let outline: Vec<f32> = outline.par_iter().map(strength).collect();
+        found.push((
+            frame,
+            if self.solid {
+                without_holes(outline, &[])
+            } else {
+                outline
+            },
+        ));
         Ok(found)
     }
 }
