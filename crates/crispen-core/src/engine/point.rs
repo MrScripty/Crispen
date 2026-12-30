@@ -5,7 +5,7 @@
 
 use super::block::{
     AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, PIN, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS,
-    flag, input, node, output, stroke, window,
+    film, flag, input, node, output, stroke, window,
 };
 use crate::color::aces2;
 use crate::color::perceptual::{SATURATION_SCALE, key_axes};
@@ -1166,7 +1166,7 @@ pub fn key(q: Params, b: usize, x: Rgb, s: Site, matte: Option<f32>, external: f
 // ── Node output ─────────────────────────────────────────────────────────────
 
 /// PCG hash of a lattice point; integer arithmetic so both renderers agree.
-fn hash3(x: i32, y: i32, seed: u32) -> Rgb {
+pub(super) fn hash3(x: i32, y: i32, seed: u32) -> Rgb {
     let (mut a, mut b, mut c) = (
         (x as u32)
             .wrapping_mul(1_664_525)
@@ -1229,11 +1229,64 @@ fn node_lut(q: Params, b: usize, x: Rgb) -> Rgb {
     mix3(x, y, q.f(b + node::LUT_MIX))
 }
 
-/// Grain, color space transform and LUT, and without a transform the return to the
+/// See [`crate::grade::FilmLook`]. `m` is its block.
+fn film_look(q: Params, b: usize, m: usize, x: Rgb, s: Site) -> Rgb {
+    let mut o = x;
+    let stops = q.f(m + film::VIGNETTE);
+    let mut light = q.f(m + film::LIGHT);
+    if stops != 0.0 {
+        // 1 in the corners, whatever the shape of the picture.
+        let u = 2.0 * s.x / (s.height * q.f(m + film::ASPECT)) - 1.0;
+        let v = 2.0 * s.y / s.height - 1.0;
+        let from = q.f(m + film::FROM);
+        let far = ((u * u + v * v) * 0.5).sqrt();
+        let t = ((far - from) / (1.0 - from)).clamp(0.0, 1.0);
+        light *= (-stops * t * t * (3.0 - 2.0 * t)).exp2();
+    }
+    if light != 1.0 {
+        let tf = q.tf(b + node::TF);
+        o = encode_rgb(&tf, decode_rgb(&tf, o).map(|v| v * light));
+    }
+    // More dye takes light from the weaker channels; strong colors have most of it.
+    let rich = q.f(m + film::RICHNESS);
+    let top = o[0].max(o[1]).max(o[2]);
+    o = o.map(|v| {
+        let gap = top - v;
+        top - gap * (1.0 + rich * (-3.0 * gap).exp())
+    });
+    let (black, pivot) = (q.f(m + film::BLACK), q.f(m + film::PIVOT));
+    let silver = q.f(m + film::BLEACH);
+    let y = dot(LUMA, o);
+    o = o.map(|v| mix(v, y, 0.6 * silver) + 0.5 * silver * (y - pivot));
+    let y = dot(LUMA, o);
+    let side = if y < pivot {
+        ((pivot - y) / (pivot - black)).min(1.0)
+    } else {
+        ((y - pivot) / (1.0 - pivot)).min(1.0)
+    };
+    let tint = q.v3(if y < pivot {
+        m + film::SHADOWS
+    } else {
+        m + film::HIGHLIGHTS
+    });
+    let share = side * (2.0 - side);
+    let fade = 0.6 * q.f(m + film::FADE) * (pivot - black);
+    std::array::from_fn(|c| {
+        let v = o[c] + tint[c] * share;
+        let low = 1.0 - ((v - black) / (pivot - black)).clamp(0.0, 1.0);
+        v + fade * low * low.sqrt()
+    })
+}
+
+/// Film look, grain, color space transform and LUT, and without a transform the return to the
 /// timeline's space.
 fn finish(q: Params, b: usize, graded: Rgb, s: Site) -> Rgb {
     let flags = q.u(b + node::FLAGS);
     let mut o = graded;
+    let look = q.u(b + node::FILM) as usize;
+    if look != 0 {
+        o = film_look(q, b, look, o, s);
+    }
     if flags & flag::GRAIN != 0 {
         o = grain(q, b, o, s);
     }

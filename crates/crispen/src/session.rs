@@ -1263,6 +1263,8 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("dirt removal", c.repair.dirt > 0.0);
     drop("flicker removal", c.repair.flicker > 0.0);
     drop("grain", c.grain.amount > 0.0);
+    drop("vignette", c.film.vignette != 0.0);
+    drop("film movement", c.film.flicker > 0.0 || c.film.weave > 0.0);
     drop("midtone detail", c.primaries.midtone_detail != 0.0);
     drop(
         "matte finesse between pixels",
@@ -1277,6 +1279,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.object, c.matte, c.sizing) = (d.object, d.matte, d.sizing);
     (c.depth, c.relight) = (d.depth, d.relight);
     (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);
+    (c.film.vignette, c.film.flicker, c.film.weave) = (0.0, 0.0, 0.0);
     (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
     (c.skin, c.dehaze, c.lens_blur) = (d.skin, d.dehaze, d.lens_blur);
     (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);

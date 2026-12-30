@@ -97,6 +97,21 @@ block! {
         LUT: 1, LUT_KIND: 1, LUT_SIZE: 1, LUT_MIX: 1, LUT_MIN: 3, LUT_SCALE: 3,
         // The block of a color space transform, or 0.
         TRANSFORM: 1,
+        // The block of a film look, or 0.
+        FILM: 1,
+    }
+}
+
+block! {
+    /// What film does to a picture.
+    film, "M" {
+        // Factor of the light in this frame; stops and start of the vignette; width by
+        // height of the picture.
+        LIGHT: 1, VIGNETTE: 1, FROM: 1, ASPECT: 1,
+        RICHNESS: 1, BLEACH: 1, FADE: 1,
+        // Signal of black and of mid grey.
+        BLACK: 1, PIVOT: 1,
+        SHADOWS: 3, HIGHLIGHTS: 3,
     }
 }
 
@@ -219,6 +234,7 @@ pub fn wgsl_constants() -> String {
     };
     emit(light::PREFIX, light::SLOTS, light::LEN);
     emit(node::PREFIX, node::SLOTS, node::LEN);
+    emit(film::PREFIX, film::SLOTS, film::LEN);
     emit(stroke::PREFIX, stroke::SLOTS, stroke::LEN);
     emit(window::PREFIX, window::SLOTS, window::LEN);
     emit(input::PREFIX, input::SLOTS, input::LEN);

@@ -1013,7 +1013,7 @@ params! {
     ResetNode {
         clip: u32,
         #[serde(default)] scope: GradeScope,
-        node: u32,
+        #[serde(default = "first_node")] node: u32,
         /// Tool names such as `primaries`; all tools when omitted.
         tools: Option<Vec<String>>,
     }

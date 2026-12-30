@@ -4,10 +4,10 @@
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
-    ExternalMatte, ExtraZone, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape,
-    LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing,
-    NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing, SoftClip,
-    SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput,
+    KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur,
+    NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing,
+    SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -25,8 +25,8 @@ use crate::theme::*;
 use crate::ui::{Cursor, Number, Ui, id, number};
 use crate::viewer::Picker;
 
-const PRIMARY: [&str; 8] = [
-    "Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Space", "Raw",
+const PRIMARY: [&str; 9] = [
+    "Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Space", "Raw", "Film",
 ];
 const SECONDARY: [&str; 11] = [
     "Curves",
@@ -44,6 +44,13 @@ const SECONDARY: [&str; 11] = [
 pub(crate) const WINDOWS: usize = 4;
 pub(crate) const OBJECT: usize = 5;
 pub(crate) const DEPTH: usize = 10;
+
+const HALATION: Glow = Glow {
+    amount: 0.35,
+    threshold: 1.5,
+    radius: 0.012,
+    tint: [1.0, 0.28, 0.06],
+};
 
 const LIFT: Number = number(-1.0, 1.0, 0.0).speed(0.0006);
 const UNIT: Number = number(0.0, 1.0, 0.0).speed(0.002);
@@ -313,6 +320,125 @@ fn spaces(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     }
 }
 
+/// Looks to start from: name, film, amounts of grain, halation and mist.
+fn film_looks() -> [(&'static str, FilmLook, [f32; 3]); 4] {
+    let base = FilmLook::default;
+    let print = FilmLook {
+        richness: 0.35,
+        split_tone: 0.35,
+        fade: 0.1,
+        ..base()
+    };
+    let silver = FilmLook {
+        bleach_bypass: 0.7,
+        split_tone: 0.1,
+        ..base()
+    };
+    let faded = FilmLook {
+        richness: -0.3,
+        fade: 0.6,
+        split_tone: 0.5,
+        vignette: 0.4,
+        ..base()
+    };
+    let old = FilmLook {
+        richness: 0.25,
+        fade: 0.4,
+        split_tone: 0.6,
+        vignette: 1.0,
+        flicker: 0.4,
+        weave: 0.5,
+        ..base()
+    };
+    [
+        ("Print", print, [0.05, 0.15, 0.1]),
+        ("Bleach bypass", silver, [0.08, 0.0, 0.0]),
+        ("Faded", faded, [0.06, 0.1, 0.2]),
+        ("Old projector", old, [0.12, 0.3, 0.15]),
+    ]
+}
+
+fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut r = r;
+    let row = r.take_top(24.0);
+    for (i, (name, look, [grain, halation, mist])) in film_looks().into_iter().enumerate() {
+        if ui.toggle(row.column(i, 5, 6.0), name, c.film == look) {
+            c.film = look;
+            c.grain = Grain {
+                amount: grain,
+                ..Default::default()
+            };
+            c.glow = Glow {
+                amount: halation,
+                ..HALATION
+            };
+            c.mist.amount = mist;
+        }
+    }
+    if ui.button(row.column(4, 5, 6.0), "Reset") {
+        c.film = FilmLook::default();
+        (c.grain, c.glow, c.mist) = Default::default();
+    }
+    r.take_top(10.0);
+    let mut left = r.take_left(r.w * 0.5 - 10.0);
+    r.take_left(20.0);
+    let mut right = r;
+    let f = &mut c.film;
+    for (label, path, v, n) in [
+        ("Richness", "film.richness", &mut f.richness, SIGNED),
+        ("Bleach", "film.bleach_bypass", &mut f.bleach_bypass, UNIT),
+        ("Fade", "film.fade", &mut f.fade, UNIT),
+        ("Split tone", "film.split_tone", &mut f.split_tone, UNIT),
+        (
+            "Shadows",
+            "film.shadow_hue",
+            &mut f.shadow_hue,
+            number(0.0, 1.0, 0.53),
+        ),
+        (
+            "Highlights",
+            "film.highlight_hue",
+            &mut f.highlight_hue,
+            number(0.0, 1.0, 0.12),
+        ),
+    ] {
+        ui.slider(left.take_top(26.0), label, path, v, &n);
+    }
+    for (label, path, v, n) in [
+        (
+            "Vignette",
+            "film.vignette",
+            &mut f.vignette,
+            number(-2.0, 4.0, 0.0),
+        ),
+        (
+            "Start",
+            "film.vignette_size",
+            &mut f.vignette_size,
+            number(0.0, 1.0, 0.3),
+        ),
+        ("Flicker", "film.flicker", &mut f.flicker, UNIT),
+        ("Weave", "film.weave", &mut f.weave, UNIT),
+        ("Grain", "grain.amount", &mut c.grain.amount, UNIT),
+        ("Mist", "mist.amount", &mut c.mist.amount, UNIT),
+        ("Halation", "glow.amount", &mut c.glow.amount, UNIT),
+    ] {
+        ui.slider(right.take_top(26.0), label, path, v, &n);
+    }
+    r = left;
+    r.take_top(8.0);
+    ui.note(
+        r.take_top(18.0),
+        "Grain, mist and glow have more",
+        Align::Left,
+    );
+    ui.note(
+        r.take_top(18.0),
+        "settings in the Effects tab.",
+        Align::Left,
+    );
+}
+
 impl App {
     pub(crate) fn palettes(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         let mut r = r;
@@ -353,7 +479,8 @@ impl App {
             4 => mixer(ui, area, &mut c.mixer),
             5 => slice(ui, area, &mut c.slice),
             6 => spaces(ui, area, &mut c),
-            _ => self.raw(ui, s, area),
+            7 => self.raw(ui, s, area),
+            _ => film(ui, area, &mut c),
         }
         let area = body(r);
         match self.secondary {
@@ -1279,12 +1406,7 @@ impl App {
         }
         left.take_top(8.0);
         if ui.button(left.take_top(24.0), "Halation preset") {
-            *g = Glow {
-                amount: 0.35,
-                threshold: 1.5,
-                radius: 0.012,
-                tint: [1.0, 0.28, 0.06],
-            };
+            *g = HALATION;
         }
         left.take_top(3.0);
         if heading(ui, left.take_top(22.0), "Mist", "mist") {

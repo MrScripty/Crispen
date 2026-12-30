@@ -178,6 +178,12 @@ fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
             Box::new(|c| (c.glow.amount, c.glow.threshold) = (0.5, 0.0)),
         ),
         ("grain", Box::new(|c| c.grain.amount = 0.1)),
+        ("richness", Box::new(|c| c.film.richness = 0.5)),
+        ("bleach bypass", Box::new(|c| c.film.bleach_bypass = 0.5)),
+        ("fade", Box::new(|c| c.film.fade = 0.5)),
+        ("split tone", Box::new(|c| c.film.split_tone = 0.5)),
+        ("vignette", Box::new(|c| c.film.vignette = 1.0)),
+        ("weave", Box::new(|c| c.film.weave = 1.0)),
         (
             "noise reduction",
             Box::new(|c| c.noise_reduction.luma = 0.8),
@@ -191,6 +197,50 @@ fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
         );
         assert!(max_error(&base, &out) > 2.0 / 255.0, "{name} did nothing");
     }
+}
+
+#[test]
+fn a_film_look_keeps_what_it_should() {
+    let tl = ColorSpace::DAVINCI;
+    let grade = |edit: &dyn Fn(&mut FilmLook), px: [f32; 3]| {
+        let src = Image::from_pixels(1, 1, vec![[px[0], px[1], px[2], 1.0]]).unwrap();
+        let out = OutputTransform {
+            space: tl,
+            ..Default::default()
+        };
+        let g = edited(|c| edit(&mut c.film));
+        let [r, g, b, _] = render_with(&g, &src, tl, &out, View::Final).at(0, 0);
+        [r, g, b]
+    };
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-5);
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let mid = tl.transfer.encode(0.18);
+    for grey in [0.0, 0.2, mid, 0.6, 0.9] {
+        // Color tools leave grey alone.
+        let rich = grade(&|f| f.richness = 1.0, [grey; 3]);
+        assert!(near(rich, [grey; 3]), "{grey}: {rich:?}");
+        // Tints do not change how bright it is.
+        let tinted = grade(&|f| f.split_tone = 1.0, [grey; 3]);
+        assert!((luma(tinted) - grey).abs() < 1e-4, "{grey}: {tinted:?}");
+    }
+    let all = |f: &mut FilmLook| (f.bleach_bypass, f.split_tone, f.fade) = (1.0, 1.0, 1.0);
+    assert!(near(grade(&all, [mid; 3]), [mid; 3]));
+    let warm = grade(&|f| f.split_tone = 1.0, [0.8; 3]);
+    let cold = grade(&|f| f.split_tone = 1.0, [0.12; 3]);
+    assert!(warm[0] > warm[2] && cold[0] < cold[2]);
+    // A richer color is darker, and its strongest channel stays.
+    let red = [0.6, 0.45, 0.4];
+    let rich = grade(&|f| f.richness = 1.0, red);
+    assert!((rich[0] - red[0]).abs() < 1e-5 && rich[1] < red[1] && rich[2] < red[2]);
+    // Tones keep their order, however strong it is.
+    let strong = |f: &mut FilmLook| {
+        all(f);
+        f.richness = 1.0;
+    };
+    let ramp: Vec<_> = (0..=100)
+        .map(|i| grade(&strong, [i as f32 / 100.0; 3])[1])
+        .collect();
+    assert!(ramp.windows(2).all(|w| w[1] >= w[0] - 1e-5), "{ramp:?}");
 }
 
 #[test]

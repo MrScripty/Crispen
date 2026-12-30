@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::block::{
-    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, flag,
-    input, light, node, output, stroke, window,
+    self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, film,
+    flag, input, light, node, output, stroke, window,
 };
 use super::tone_curves::{contrast, log_wheels};
 use crate::color::aces2;
@@ -1940,7 +1940,8 @@ impl<'a> Builder<'a> {
                     if shutter > 0.0 && here {
                         clean = self.motion_blur(g, n, shutter, block, clean)?;
                     }
-                    let clean = self.moved(&corrector.sizing, clean);
+                    let sizing = woven(&corrector.sizing, corrector.film.weave, self.frame);
+                    let clean = self.moved(&sizing, clean);
                     return Ok(self.spatial_node(corrector, block, source, clean, key));
                 }
                 if key.is_some() {
@@ -2314,6 +2315,37 @@ impl<'a> Builder<'a> {
         at
     }
 
+    fn pack_film(&mut self, f: &FilmLook, space: ColorSpace) -> usize {
+        let at = self.block(film::LEN);
+        let [w, h] = self.size().map(|s| s as f32);
+        let light = f.flicker * 0.25 * 2.0 * super::point::hash3(self.frame as i32, 0, 0xF11C)[0];
+        // Tints that leave the brightness as it is.
+        let tint = |hue: f32| {
+            let c: [f32; 3] =
+                std::array::from_fn(|i| ((hue - i as f32 / 3.0) * std::f32::consts::TAU).cos());
+            let y = math::dot(super::point::LUMA, c);
+            c.map(|v| (v - y) * f.split_tone * 0.05)
+        };
+        let signal = |v| space.transfer.encode(v);
+        self.put(
+            at,
+            &[
+                light.exp2(),
+                f.vignette,
+                f.vignette_size.clamp(0.0, 0.95),
+                w / h,
+                f.richness,
+                f.bleach_bypass,
+                f.fade,
+                signal(0.0),
+                signal(0.18),
+            ],
+        );
+        self.put(at + film::SHADOWS, &tint(f.shadow_hue));
+        self.put(at + film::HIGHLIGHTS, &tint(f.highlight_hue));
+        at
+    }
+
     /// `keyed`: flags for a key that comes from outside the block.
     fn pack_node(&mut self, c: &Corrector, keyed: u32) -> Result<usize, PlanError> {
         let at = self.block(node::LEN);
@@ -2347,6 +2379,9 @@ impl<'a> Builder<'a> {
             self.params[at + node::BLEND] = c.blend.index() as f32;
             let kept = c.channels.map(|on| on as u32 as f32);
             self.put(at + node::CHANNELS, &kept);
+        }
+        if c.film.changes_color() {
+            self.params[at + node::FILM] = self.pack_film(&c.film, space) as f32;
         }
         if c.grain.amount > 0.0 {
             flags |= flag::GRAIN;
@@ -2868,6 +2903,30 @@ fn looks_around(c: &Corrector) -> bool {
     used && p.tone_reach > 0.0
 }
 
+/// The placement of a frame that moves in the gate: slowly to and fro, with a small
+/// jump in each frame.
+fn woven(sizing: &NodeSizing, weave: f32, frame: u32) -> NodeSizing {
+    let mut s = sizing.clone();
+    if weave <= 0.0 {
+        return s;
+    }
+    let (i, t) = ((frame / 8) as i32, (frame % 8) as f32 / 8.0);
+    let at = |i| super::point::hash3(i, 1, 0x6A7E);
+    let (a, b, jump) = (
+        at(i),
+        at(i + 1),
+        super::point::hash3(frame as i32, 2, 0x6A7E),
+    );
+    let t = t * t * (3.0 - 2.0 * t);
+    let [x, y, turn]: [f32; 3] =
+        std::array::from_fn(|k| (a[k] + (b[k] - a[k]) * t + 0.3 * jump[k]) * weave);
+    s.pan += 0.004 * x;
+    s.tilt += 0.006 * y;
+    s.rotation += 0.12 * turn;
+    s.zoom *= 1.0 + 0.012 * weave;
+    s
+}
+
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     looks_around(c)
@@ -2881,6 +2940,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0
+        || c.film.weave > 0.0
         || c.motion_blur.shutter > 0.0
         || c.relight.enabled
         || ((nr.luma > 0.0 || nr.chroma > 0.0 || nr.ai > 0.0) && nr.blend > 0.0)
