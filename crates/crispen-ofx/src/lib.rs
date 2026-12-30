@@ -10,8 +10,8 @@ mod props;
 mod registry;
 mod suites;
 
-pub use instance::{Effects, Job};
-pub use registry::{ParamInfo, ParamKind, PluginInfo, Registry};
+pub use instance::{Effects, Job, More};
+pub use registry::{KeyUse, ParamInfo, ParamKind, PluginInfo, Registry};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum OfxError {

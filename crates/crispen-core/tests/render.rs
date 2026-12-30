@@ -3,7 +3,9 @@
 use crispen_core::color::perceptual::{describe, describe_key};
 use crispen_core::color::{Aces1Peak, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
-use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, NoEffects, plan};
+use crispen_core::engine::plan::{
+    EffectCall, EffectError, EffectHost, EffectInput, NoEffects, plan,
+};
 use crispen_core::grade::graph::Effect;
 use crispen_core::grade::*;
 use crispen_core::*;
@@ -46,6 +48,7 @@ fn render_to(
     let luts = LutLibrary::default();
     let size = [src.width, src.height];
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[g],
         luts: &luts,
         source_size: size,
@@ -556,6 +559,7 @@ fn point_only_grades_run_in_one_pass() {
     let luts = LutLibrary::default();
     let out = OutputTransform::default();
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &luts,
         source_size: [64, 64],
@@ -641,6 +645,7 @@ fn flicker_goes_and_steady_changes_stay() {
     };
     let render = |frame, flicker, fade| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[&g],
             luts: &LutLibrary::default(),
             source_size: [240, 136],
@@ -692,6 +697,7 @@ fn temporal_noise_reduction_cleans_moving_pictures_without_ghosts() {
     let nr = &mut g.corrector_mut(1).unwrap().noise_reduction;
     (nr.temporal_frames, nr.temporal_luma, nr.temporal_chroma) = (2, 0.7, 0.7);
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &LutLibrary::default(),
         source_size: [240, 136],
@@ -778,7 +784,8 @@ fn a_clip_without_neighbours_needs_only_its_frame() {
 fn effects_run_in_the_graph_on_the_timeline_signal() {
     struct Invert(Vec<(String, u32)>);
     impl EffectHost for Invert {
-        fn run(&mut self, call: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
+        fn run(&mut self, call: &EffectCall, i: EffectInput) -> Result<Image, EffectError> {
+            let mut i = i.picture;
             self.0.push((call.kind.name().to_owned(), call.frame));
             for p in &mut i.pixels {
                 *p = [1.0 - p[0], 1.0 - p[1], 1.0 - p[2], p[3]];
@@ -795,6 +802,7 @@ fn effects_run_in_the_graph_on_the_timeline_signal() {
     g.insert_effect(a, effect("b")).unwrap();
     let src = moving(0, 0.0, 0.0);
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &LutLibrary::default(),
         source_size: [240, 136],
@@ -866,6 +874,7 @@ fn an_object_mask_follows_the_edges_of_the_picture() {
     c.object.mask = "disc".into();
     let matte = |g: &NodeGraph, frame| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[g],
             luts: &LutLibrary::default(),
             source_size: [960, 540],
@@ -934,6 +943,7 @@ fn what_is_found_in_reduced_pictures_stays_in_place() {
         c.object.mask = "middle".into();
         (c.object.blur, c.object.post_filter) = (blur, post_filter);
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[&g],
             luts: &LutLibrary::default(),
             source_size: [w, h],
@@ -1018,6 +1028,7 @@ fn a_shaky_shot_is_held_still() {
     let graph = NodeGraph::default();
     let shown = |frame: u32, stabilizer| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[&graph],
             luts: &LutLibrary::default(),
             source_size: size,
@@ -1062,6 +1073,7 @@ fn blanking_covers_only_what_lies_outside_the_ratio() {
     let src = Image::from_fn(200, 100, |_, _| [0.5, 0.5, 0.5, 1.0]);
     let rows = |ratio: f32| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[&graph],
             luts: &LutLibrary::default(),
             source_size: [200, 100],
@@ -1111,6 +1123,7 @@ fn a_matte_file_limits_the_node_and_must_exist() {
             .into_iter()
             .collect();
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[g],
             luts: &LutLibrary::default(),
             source_size: [64, 32],
@@ -1190,6 +1203,7 @@ fn linear_row(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
     edit(graph.corrector_mut(1).unwrap());
     let linear: ColorSpace = "davinci-wg/linear".parse().unwrap();
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&graph],
         luts: &LutLibrary::default(),
         source_size: [src.width, 1],
@@ -1256,6 +1270,7 @@ fn hdr_saturation_stays_smooth_in_extreme_highlights() {
 fn with_lens(src: &Image, lens: Lens) -> Image {
     let size = [src.width, src.height];
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&NodeGraph::default()],
         luts: &LutLibrary::default(),
         source_size: size,
@@ -1344,6 +1359,7 @@ fn dirt_goes_and_moving_detail_stays() {
     };
     let g = edited(|c| c.repair.dirt = 0.6);
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &LutLibrary::default(),
         source_size: size,
@@ -1397,6 +1413,7 @@ fn dirt_goes_and_moving_detail_stays() {
 /// A frame of `scene` graded with `g`, in the display's encoding.
 fn of_clip(g: &NodeGraph, size: [u32; 2], frame: u32, scene: impl Fn(u32) -> Image) -> Image {
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[g],
         luts: &LutLibrary::default(),
         source_size: size,
@@ -1539,6 +1556,7 @@ fn a_small_preview_shows_what_the_full_size_gives() {
     });
     let render = |g: &NodeGraph, size: u32| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[g],
             luts: &LutLibrary::default(),
             source_size: [640; 2],
@@ -1964,6 +1982,7 @@ fn depth_selects_and_relights() {
     });
     let render_of = |g: &NodeGraph, frame, src: &Image| {
         let rq = RenderRequest {
+            reach: &[],
             graphs: &[g],
             luts: &LutLibrary::default(),
             source_size: [100; 2],

@@ -864,6 +864,7 @@ impl Session {
             ]
         });
         let request = RenderRequest {
+            reach: &[],
             graphs: &graphs.iter().map(|(_, g)| g).collect::<Vec<_>>(),
             luts: &luts,
             source_size: [w, n],

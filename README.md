@@ -205,9 +205,10 @@ Linux; `CRISPEN_BRAW` names another one.
 - Blender takes a moment to convert a scene, and more than a minute for thousands
   of objects, each time the project is opened. Save such scenes as `.glb`. Area
   lights become wide spots.
-- OpenFX plug-ins run on the CPU inside the program, one frame at a time, and
-  see only the frame they are given. Those that need OpenGL, CUDA or a second
-  picture are listed as unusable.
+- OpenFX plug-ins get their pictures from normal memory and run inside the program, one
+  frame at a time. They can look at up to 32 other frames, use a key that is connected to
+  their node, and give a key of their own, such as the transparency from a keyer. Those
+  that need OpenGL, CUDA or a second picture from the program are listed as unusable.
 - Blackmagic RAW works on Linux only. R3D is not supported.
 - Other camera raw means what LibRaw reads (DNG, CR2, NEF, ARW …), one file per
   frame, in builds with the `oiio` feature.

@@ -198,7 +198,7 @@ impl App {
             for (key, at) in [(false, out_port(n.id)), (true, key_out(b))] {
                 let mixer = n.kind == NodeKind::KeyMixer;
                 if if key {
-                    n.corrector().is_none() && !mixer
+                    n.kind.is_mixer() && !mixer
                 } else {
                     mixer
                 } {
@@ -289,7 +289,7 @@ impl App {
             } else {
                 ui.d.disc(out_port(n.id), 3.5, GREEN);
             }
-            if n.corrector().is_some() {
+            if !n.kind.is_mixer() {
                 ui.d.disc(key_in(b), 3.0, KEY_COLOR);
                 ui.d.disc(key_out(b), 3.0, KEY_COLOR);
             }

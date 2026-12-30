@@ -113,6 +113,7 @@ fn render_graph(
     let size = [source.width, source.height];
     let unused = OutputTransform::default();
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[graph],
         luts: &LutLibrary::default(),
         source_size: size,

@@ -34,7 +34,7 @@ fn main() {
             })
             .collect();
         let mut out = picture.clone();
-        let result = effects.run(&p.id, &BTreeMap::new(), &job, &mut out);
+        let result = effects.run(&p.id, &BTreeMap::new(), &job, &Default::default(), &mut out);
         let changed = out.iter().zip(&picture).filter(|(a, b)| a != b).count();
         println!("{} “{}”: {} parameters", p.id, p.label, p.params.len());
         match result {

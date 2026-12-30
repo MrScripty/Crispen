@@ -107,7 +107,9 @@ crispen-rpc call get_exports
   and ISO, before any grading.
 - `match_chart` corrects a camera from a ColorChecker in the picture;
   `list_plugins`, `describe_plugin` and `add_effect` give access to the OpenFX
-  plug-ins on the machine.
+  plug-ins on the machine. If `describe_plugin` says that the `key` is optional or
+  required, connect one with `connect_nodes` and `key`. The transparency that a plug-in
+  gives is its node's key.
 - Every change can be undone with `undo`, and appears in an open window at once.
 - `start_export` with `followed_by` writes several clips, such as a whole edit,
   into one file.

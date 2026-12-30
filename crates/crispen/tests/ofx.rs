@@ -22,11 +22,17 @@ impl Drop for Dir {
 }
 
 fn session(name: &str) -> (Dir, Session, ClipId) {
+    session_with(name, &[])
+}
+
+fn session_with(name: &str, defines: &[&str]) -> (Dir, Session, ClipId) {
     let dir = std::env::temp_dir().join(format!("crispen-fx-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../crispen-ofx/tests/plugin.c");
     let status = Command::new("cc")
-        .args(["-shared", "-fPIC", "-w", "-O1", source, "-o"])
+        .args(["-shared", "-fPIC", "-w", "-O1"])
+        .args(defines)
+        .args([source, "-o"])
         .arg(dir.join("test.ofx"))
         .status()
         .unwrap();
@@ -150,4 +156,57 @@ fn a_sequence_export_runs_effects_on_its_own_thread() {
         "{:?}",
         job.status()
     );
+}
+
+/// Five frames, each brighter by a tenth.
+fn film(dir: &Dir) -> PathBuf {
+    for f in 0..5 {
+        let level = 0.1 + 0.1 * f as f32;
+        let pixels = PixelBuffer::F32(vec![[level, level, level, 1.0]; 64 * 32]);
+        let file = dir.0.join(format!("film.{f:04}.exr"));
+        let space = ColorSpace::LINEAR_SRGB;
+        save(&file, StillFormat::Exr32, 64, 32, &pixels, space).unwrap();
+    }
+    dir.0.join("film.####.exr")
+}
+
+#[test]
+fn an_effect_gets_its_key_and_other_frames_and_gives_a_key() {
+    let (dir, mut s, _) = session_with("keyer", &["-DKEYER"]);
+    let clip = s.import(&film(&dir), None).unwrap();
+    let info = s.media_info(clip).unwrap();
+    assert_eq!(info.frames, 5);
+    let t = Target::clip(clip);
+    // The first node selects the left half.
+    let shape = json!({"kind": "linear", "softness": [0.0, 0.0, 0.0, 0.0]});
+    let window = json!({"windows": [{"shape": shape, "center": [0.25, 0.5], "size": [0.25, 1.0]}]});
+    s.set_params(t, 1, &window, None).unwrap();
+    let fx = s.add_effect(t, None, "org.crispen.test.keyer").unwrap();
+    s.set_params(t, fx, &json!({"reach": 1}), None).unwrap();
+    let o = FrameOptions::default();
+    let e = s.render(clip, 2, &o).err().unwrap().to_string();
+    assert!(e.contains("needs a key"), "{e}");
+    s.edit_graph(t, |g| g.connect_key(Some(1), fx)).unwrap();
+
+    let mut look = |frame: u32, node: u32, matte: bool| {
+        let scope = Scope::Clip;
+        let view = match matte {
+            true => FrameView::Matte { scope, node },
+            false => FrameView::Node { scope, node },
+        };
+        let mut o = FrameOptions::default().view(view);
+        o.timeline_signal = true;
+        let f = s.render(clip, frame, &o).unwrap();
+        s.read(&f).unwrap().at(10, 16)[0]
+    };
+    // The mean of the frames around it, of which the first has only one.
+    let plain: Vec<f32> = (0..5).map(|f| look(f, 1, false)).collect();
+    for (frame, want) in [
+        (2, (plain[1] + plain[2] + plain[3]) / 3.0),
+        (0, (plain[0] + plain[1]) / 2.0),
+    ] {
+        let got = look(frame, fx, false);
+        assert!((got - want).abs() < 2e-3, "{frame}: {got} {want}");
+    }
+    assert!(look(2, fx, true) > 0.99, "its alpha is the node's key");
 }

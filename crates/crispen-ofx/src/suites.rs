@@ -186,13 +186,44 @@ pub struct Picture {
     /// Size relative to the full resolution.
     pub scale: f64,
     pub time: f64,
+    /// Whether there is only alpha, or red, green, blue and alpha.
+    pub alpha: bool,
 }
 
 pub struct Clip {
     pub name: String,
     pub props: Props,
-    pub picture: Mutex<Option<Picture>>,
+    /// Those that are at hand while something is rendered. The first is of the frame
+    /// itself.
+    pub pictures: Mutex<Vec<Picture>>,
 }
+
+impl Clip {
+    fn supports(&self, kind: &str) -> bool {
+        let kinds = self.props.texts("OfxImageEffectPropSupportedComponents");
+        kinds.iter().any(|k| k == kind)
+    }
+
+    /// Whether this can be the key that is connected to a node.
+    pub fn takes_key(&self) -> bool {
+        !matches!(self.name.as_str(), "Source" | "Output")
+            && (self.supports(ALPHA) || self.supports(RGBA))
+            && (self.props.int("OfxImageClipPropIsMask") == Some(1) || !self.supports(RGBA))
+    }
+
+    /// The components that pictures of this clip have.
+    pub fn components(&self) -> &'static str {
+        let main = matches!(self.name.as_str(), "Source" | "Output");
+        if !main && self.supports(ALPHA) {
+            ALPHA
+        } else {
+            RGBA
+        }
+    }
+}
+
+const ALPHA: &str = "OfxImageComponentAlpha";
+const RGBA: &str = "OfxImageComponentRGBA";
 
 /// A descriptor or an instance; to a plug-in both are image effect handles.
 #[derive(Default)]
@@ -251,8 +282,15 @@ impl Effect {
         })
     }
 
-    /// An instance with its own copy of every clip and parameter.
-    pub fn instance(&self, context: &str) -> Box<Self> {
+    /// The clip that takes the key that is connected to a node.
+    pub fn key_clip(&self) -> Option<String> {
+        let clips = lock(&self.clips);
+        clips.iter().find(|c| c.takes_key()).map(|c| c.name.clone())
+    }
+
+    /// An instance with its own copy of every clip and parameter. `key` is the clip that a
+    /// key is connected to.
+    pub fn instance(&self, context: &str, key: Option<&str>) -> Box<Self> {
         let props = self.props.clone();
         props.put("OfxPropType", ["OfxTypeImageEffectInstance"]);
         props.put("OfxImageEffectPropContext", [context]);
@@ -263,9 +301,10 @@ impl Effect {
         props.put("OfxImageEffectPropPixelAspectRatio", [1.0]);
         let clip = |c: &Clip| {
             let props = c.props.clone();
-            let connected = matches!(c.name.as_str(), "Source" | "Output");
-            let rgba = if connected {
-                "OfxImageComponentRGBA"
+            let main = matches!(c.name.as_str(), "Source" | "Output");
+            let connected = main || key == Some(c.name.as_str());
+            let components = if connected {
+                c.components()
             } else {
                 "OfxImageComponentNone"
             };
@@ -273,7 +312,7 @@ impl Effect {
                 "OfxImageEffectPropComponents",
                 "OfxImageClipPropUnmappedComponents",
             ] {
-                props.put(n, [rgba]);
+                props.put(n, [components]);
             }
             for n in [
                 "OfxImageEffectPropPixelDepth",
@@ -291,7 +330,7 @@ impl Effect {
             Box::new(Clip {
                 name: c.name.clone(),
                 props,
-                picture: Mutex::new(None),
+                pictures: Mutex::default(),
             })
         };
         Box::new(Self {
@@ -354,7 +393,7 @@ unsafe extern "C" fn clip_define(e: H, name: N, out: *mut H) -> Status {
     let clip = Box::new(Clip {
         name: name.to_owned(),
         props,
-        picture: Mutex::new(None),
+        pictures: Mutex::default(),
     });
     unsafe { give(out, clip.props.handle()) };
     clips.push(clip);
@@ -400,21 +439,23 @@ unsafe extern "C" fn clip_image(c: H, time: f64, _: *const RectD, out: *mut H) -
     let Some(c) = (unsafe { clip(c) }) else {
         return BAD_HANDLE;
     };
-    // Only the frame being rendered is at hand, as the host properties say.
-    let picture = lock(&c.picture).filter(|p| (p.time - time).abs() < 1e-3);
+    // Only frames that the plug-in said it needs are at hand.
+    let pictures = lock(&c.pictures);
+    let picture = pictures.iter().find(|p| (p.time - time).abs() < 1e-3);
     let Some(p) = picture else { return FAILED };
+    let (components, channels) = if p.alpha { (ALPHA, 1) } else { (RGBA, 4) };
     let [w, h] = p.size.map(|v| v as c_int);
     let image = Props::default()
         .with("OfxPropType", ["OfxTypeImage"])
         .with("OfxImageEffectPropPixelDepth", ["OfxBitDepthFloat"])
-        .with("OfxImageEffectPropComponents", ["OfxImageComponentRGBA"])
+        .with("OfxImageEffectPropComponents", [components])
         .with("OfxImageEffectPropPreMultiplication", ["OfxImageOpaque"])
         .with("OfxImageEffectPropRenderScale", [p.scale; 2])
         .with("OfxImagePropPixelAspectRatio", [1.0])
         .with("OfxImagePropData", [Value::Pointer(p.data)])
         .with("OfxImagePropBounds", [0, 0, w, h])
         .with("OfxImagePropRegionOfDefinition", [0, 0, w, h])
-        .with("OfxImagePropRowBytes", [w * 16])
+        .with("OfxImagePropRowBytes", [w * 4 * channels])
         .with("OfxImagePropField", ["OfxFieldNone"])
         .with(
             "OfxImagePropUniqueIdentifier",
@@ -436,7 +477,7 @@ unsafe extern "C" fn clip_region(c: H, _: f64, out: *mut RectD) -> Status {
     let Some(c) = (unsafe { clip(c) }) else {
         return BAD_HANDLE;
     };
-    let Some(p) = *lock(&c.picture) else {
+    let Some(p) = lock(&c.pictures).first().copied() else {
         return FAILED;
     };
     let [x2, y2] = p.size.map(|v| v as f64 / p.scale);
@@ -947,7 +988,7 @@ unsafe fn time_of(e: H) -> Option<f64> {
     let clips = lock(&e.clips);
     clips
         .iter()
-        .find_map(|c| lock(&c.picture).map(|p| p.time))
+        .find_map(|c| lock(&c.pictures).first().map(|p| p.time))
         .or(Some(0.0))
 }
 
@@ -1069,10 +1110,7 @@ pub fn host() -> &'static HostTable {
                 "OfxImageEffectPropSupportedPixelDepths",
                 ["OfxBitDepthFloat"],
             )
-            .with(
-                "OfxImageEffectPropSupportedComponents",
-                ["OfxImageComponentRGBA"],
-            )
+            .with("OfxImageEffectPropSupportedComponents", [RGBA, ALPHA])
             .with("OfxImageEffectPropOpenGLRenderSupported", ["false"])
             .with("OfxImageEffectPropOpenCLRenderSupported", ["false"])
             .with("OfxImageEffectPropCudaRenderSupported", ["false"])
@@ -1091,7 +1129,6 @@ pub fn host() -> &'static HostTable {
             "OfxImageEffectPropSupportsOverlays",
             "OfxImageEffectPropSupportsMultiResolution",
             "OfxImageEffectPropSupportsTiles",
-            "OfxImageEffectPropTemporalClipAccess",
             "OfxImageEffectPropMultipleClipDepths",
             "OfxImageEffectPropSupportsMultipleClipPARs",
             "OfxImageEffectPropSetableFrameRate",
@@ -1109,6 +1146,7 @@ pub fn host() -> &'static HostTable {
             p.put(n, [0]);
         }
         p.put("OfxParamHostPropSupportsStrChoice", [1]);
+        p.put("OfxImageEffectPropTemporalClipAccess", [1]);
         HostTable {
             props: Box::leak(Box::new(p)).handle(),
             fetch: fetch_suite,

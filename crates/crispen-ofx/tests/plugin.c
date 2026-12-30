@@ -1,5 +1,8 @@
 /* A small OpenFX plug-in for the tests. It multiplies by `gain`, adds `tint`,
- * moves the picture right by `shift` full-resolution pixels, and can fail. */
+ * moves the picture right by `shift` full-resolution pixels, and can fail.
+ *
+ * With KEYER defined it is another one, which gives the mean of the frames up to `reach`
+ * away, multiplied by the key that is connected to its `Matte`, with that as alpha. */
 #include <string.h>
 
 typedef struct { void *host; const void *(*fetch)(void *, const char *, int); } Host;
@@ -64,6 +67,83 @@ static void work(unsigned index, unsigned count, void *arg) {
         }
 }
 
+#ifdef KEYER
+#define ID "org.crispen.test.keyer"
+
+static int keyer(const char *action, void *effect, void *in, void *out) {
+    void *p = 0;
+    double time = 0;
+    int reach = 0;
+    int (*get)(void *, ...) = (int (*)(void *, ...))params->f[4];
+    int (*set_int)(void *, const char *, int, int) =
+        (int (*)(void *, const char *, int, int))props->f[SET_INT];
+    if (!strcmp(action, "OfxActionDescribe")) {
+        ((int (*)(void *, void **))effects->f[0])(effect, &p);
+        set_string(p, "OfxImageEffectPropSupportedContexts", 0, "OfxImageEffectContextGeneral");
+        set_string(p, "OfxImageEffectPropSupportedPixelDepths", 0, "OfxBitDepthFloat");
+        set_int(p, "OfxImageEffectPropTemporalClipAccess", 0, 1);
+        return 0;
+    }
+    if (!strcmp(action, "OfxImageEffectActionDescribeInContext")) {
+        const char *clips[] = {"Source", "Output", "Matte"};
+        for (int i = 0; i < 3; i++) {
+            ((int (*)(void *, const char *, void **))effects->f[2])(effect, clips[i], &p);
+            set_string(p, "OfxImageEffectPropSupportedComponents", 0,
+                       i == 2 ? "OfxImageComponentAlpha" : "OfxImageComponentRGBA");
+            set_int(p, "OfxImageEffectPropTemporalClipAccess", 0, i == 0);
+            set_int(p, "OfxImageClipPropIsMask", 0, i == 2);
+        }
+        void *set = 0;
+        ((int (*)(void *, void **))effects->f[1])(effect, &set);
+        define(set, "OfxParamTypeInteger", "reach");
+        return 0;
+    }
+    if (!strcmp(action, "OfxImageEffectActionGetClipPreferences")) {
+        set_string(out, "OfxImageEffectPropPreMultiplication", 0, "OfxImagePreMultiplied");
+        return 0;
+    }
+    if (!strcmp(action, "OfxImageEffectActionGetFramesNeeded")) {
+        get_double(in, "OfxPropTime", &time);
+        get(param(effect, "reach"), &reach);
+        set_double(out, "OfxImageClipPropFrameRange_Source", 0, time - reach);
+        set_double(out, "OfxImageClipPropFrameRange_Source", 1, time + reach);
+        return 0;
+    }
+    if (strcmp(action, "OfxImageEffectActionRender")) return 14;
+    int window[4], row = 0, key_row = 0, count = 0;
+    get_double(in, "OfxPropTime", &time);
+    get_ints(in, "OfxImageEffectPropRenderWindow", 4, window);
+    get(param(effect, "reach"), &reach);
+    int (*pointer)(void *, const char *, int, void **) =
+        (int (*)(void *, const char *, int, void **))props->f[GET_POINTER];
+    int n = window[2] * window[3];
+    float *to, *key, *from;
+    void *result = image(effect, "Output", time), *matte = image(effect, "Matte", time);
+    if (!result || !matte) return 1;
+    pointer(result, "OfxImagePropData", 0, (void **)&to);
+    pointer(matte, "OfxImagePropData", 0, (void **)&key);
+    get_ints(matte, "OfxImagePropRowBytes", 1, &key_row);
+    if (key_row != window[2] * 4) return 1;
+    for (int d = -reach; d <= reach; d++) {
+        void *source = image(effect, "Source", time + d);
+        if (!source) continue; /* before the first or after the last frame */
+        pointer(source, "OfxImagePropData", 0, (void **)&from);
+        for (int i = 0; i < n * 4; i++) to[i] += from[i];
+        count++;
+        ((int (*)(void *))effects->f[6])(source);
+    }
+    for (int i = 0; i < n; i++) {
+        for (int c = 0; c < 3; c++) to[i * 4 + c] *= key[i] / count;
+        to[i * 4 + 3] = key[i];
+    }
+    ((int (*)(void *))effects->f[6])(result);
+    ((int (*)(void *))effects->f[6])(matte);
+    return 0;
+}
+#else
+#define ID "org.crispen.test.gain"
+#endif
+
 static int main_entry(const char *action, const void *handle, void *in, void *out) {
     void *effect = (void *)handle, *p = 0;
     if (!strcmp(action, "OfxActionLoad")) {
@@ -74,6 +154,9 @@ static int main_entry(const char *action, const void *handle, void *in, void *ou
         messages = host->fetch(host->host, "OfxMessageSuite", 1);
         return props && effects && params && threads && messages ? 0 : 4;
     }
+#ifdef KEYER
+    return keyer(action, effect, in, out);
+#endif
     if (!strcmp(action, "OfxActionDescribe")) {
         ((int (*)(void *, void **))effects->f[0])(effect, &p);
         set_string(p, "OfxPropLabel", 0, "Test gain");
@@ -145,7 +228,7 @@ static int main_entry(const char *action, const void *handle, void *in, void *ou
 
 static void set_host(Host *h) { host = h; }
 
-static Plugin plugin = {"OfxImageEffectPluginAPI", 1, "org.crispen.test.gain", 1, 0, set_host, main_entry};
+static Plugin plugin = {"OfxImageEffectPluginAPI", 1, ID, 1, 0, set_host, main_entry};
 
 int OfxGetNumberOfPlugins(void) { return 1; }
 Plugin *OfxGetPlugin(int i) { return i == 0 ? &plugin : 0; }
