@@ -928,9 +928,37 @@ pub enum WindowMode {
 /// Outline of a power window in its own space, before the window transform.
 /// The unit box spans −1..1; polygon points use the same units.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case", from = "SavedShape")]
 pub enum WindowShape {
     /// Softness for the left, right, top and bottom edges.
+    Linear {
+        softness: [f32; 4],
+    },
+    Circle {
+        softness: f32,
+    },
+    /// The edge reaches half of `softness` out from the line, and half of `inside` in.
+    Polygon {
+        points: Vec<[f32; 2]>,
+        softness: f32,
+        inside: f32,
+    },
+    /// Closed Bézier; each vertex is `[x, y, in_dx, in_dy, out_dx, out_dy]`.
+    Curve {
+        points: Vec<[f32; 6]>,
+        softness: f32,
+        inside: f32,
+    },
+    /// Full strength at the center line, fading along the window's −y axis.
+    Gradient {
+        softness: f32,
+    },
+}
+
+/// A shape as it is written: `inside` may be left out where it equals `softness`.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum SavedShape {
     Linear {
         softness: [f32; 4],
     },
@@ -940,16 +968,81 @@ pub enum WindowShape {
     Polygon {
         points: Vec<[f32; 2]>,
         softness: f32,
+        inside: Option<f32>,
     },
-    /// Closed Bézier; each vertex is `[x, y, in_dx, in_dy, out_dx, out_dy]`.
     Curve {
         points: Vec<[f32; 6]>,
         softness: f32,
+        inside: Option<f32>,
     },
-    /// Full strength at the center line, fading along the window's −y axis.
     Gradient {
         softness: f32,
     },
+}
+
+impl From<SavedShape> for WindowShape {
+    fn from(shape: SavedShape) -> Self {
+        match shape {
+            SavedShape::Linear { softness } => Self::Linear { softness },
+            SavedShape::Circle { softness } => Self::Circle { softness },
+            SavedShape::Polygon {
+                points,
+                softness,
+                inside,
+            } => Self::Polygon {
+                points,
+                softness,
+                inside: inside.unwrap_or(softness),
+            },
+            SavedShape::Curve {
+                points,
+                softness,
+                inside,
+            } => Self::Curve {
+                points,
+                softness,
+                inside: inside.unwrap_or(softness),
+            },
+            SavedShape::Gradient { softness } => Self::Gradient { softness },
+        }
+    }
+}
+
+impl WindowShape {
+    /// The same outline as a curve, whose points can then be moved. Nothing for a curve
+    /// and for a gradient, which has no outline. A curve is equally soft all round, so
+    /// different sides of a rectangle get their average.
+    pub fn as_curve(&self) -> Option<Self> {
+        let corners = |points: &[[f32; 2]]| {
+            let point = |p: &[f32; 2]| [p[0], p[1], 0.0, 0.0, 0.0, 0.0];
+            points.iter().map(point).collect()
+        };
+        let (points, softness, inside) = match self {
+            Self::Linear { softness } => {
+                let mean = softness.iter().sum::<f32>() / 4.0;
+                let unit = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+                (corners(&unit), mean, mean)
+            }
+            Self::Circle { softness } => {
+                // Handles of this length keep within 0.03 percent of a circle.
+                const K: f32 = 0.552_285;
+                let points = [[1.0f32, 0.0f32], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+                    .map(|[x, y]| [x, y, K * y, -K * x, -K * y, K * x]);
+                (points.to_vec(), *softness, *softness)
+            }
+            Self::Polygon {
+                points,
+                softness,
+                inside,
+            } => (corners(points), *softness, *inside),
+            Self::Curve { .. } | Self::Gradient { .. } => return None,
+        };
+        Some(Self::Curve {
+            points,
+            softness,
+            inside,
+        })
+    }
 }
 
 /// Movement of a window at one frame, relative to its untracked placement.
@@ -1077,7 +1170,9 @@ params! {
     /// `{"kind":"linear","softness":[left,right,top,bottom]}`,
     /// `{"kind":"polygon","points":[[x,y],…],"softness":s}`,
     /// `{"kind":"curve","points":[[x,y,in_dx,in_dy,out_dx,out_dy],…],"softness":s}`
-    /// or `{"kind":"gradient","softness":s}`, with points spanning −1..1.
+    /// or `{"kind":"gradient","softness":s}`, with points spanning −1..1. Softness is
+    /// the width of the edge, half of it on each side of the line. A polygon and a curve
+    /// take `"inside":s` too, for an edge that reaches in by another width than out.
     Window {
         enabled: bool = true,
         name: String = String::new(),

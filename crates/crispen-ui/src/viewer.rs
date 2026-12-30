@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crispen::core::engine::point::segment_distance;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
@@ -226,11 +227,13 @@ pub(crate) fn outlined(points: &[[f32; 2]], smooth: bool, aspect: f32) -> Window
         WindowShape::Curve {
             points: points.collect(),
             softness: 0.03,
+            inside: 0.03,
         }
     } else {
         WindowShape::Polygon {
             points: unit,
             softness: 0.03,
+            inside: 0.03,
         }
     };
     Window {
@@ -1011,8 +1014,98 @@ fn outline(w: &Window, height: f32) -> Vec<[f32; 2]> {
     }
 }
 
+/// Lines at a distance from a closed outline, outside where `away` is positive. Where
+/// the outline is narrower than that, they come in several parts.
+fn beside(outline: &[[f32; 2]], away: f32) -> Vec<Vec<[f32; 2]>> {
+    const SPARE: f32 = 0.995;
+    let n = outline.len();
+    let sides = || (0..n).map(|i| (outline[i], outline[(i + 1) % n]));
+    let area: f32 = sides().map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    let out = away * area.signum();
+    let step = away.abs() * 0.25;
+    if n < 3 || step < 1e-4 {
+        return Vec::new();
+    }
+    let normal = |(a, b): ([f32; 2], [f32; 2])| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let long = d[0].hypot(d[1]);
+        (long > 1e-6).then(|| (long, [d[1] / long, -d[0] / long]))
+    };
+    let mut line = Vec::new();
+    let mut before = sides()
+        .filter_map(normal)
+        .next_back()
+        .map_or([0.0; 2], |s| s.1);
+    for (a, b) in sides() {
+        let Some((long, across)) = normal((a, b)) else {
+            continue;
+        };
+        // An arc around the corner, then along the side.
+        let turn = (before[0] * across[1] - before[1] * across[0])
+            .atan2(before[0] * across[0] + before[1] * across[1]);
+        let parts = (turn.abs() / 0.2).ceil() as usize;
+        for i in 0..parts {
+            let (sn, cs) = (turn * i as f32 / parts as f32).sin_cos();
+            let to = [
+                before[0] * cs - before[1] * sn,
+                before[0] * sn + before[1] * cs,
+            ];
+            line.push([a[0] + to[0] * out, a[1] + to[1] * out]);
+        }
+        let parts = (long / step).ceil().clamp(1.0, 64.0) as usize;
+        for i in 0..=parts {
+            let t = i as f32 / parts as f32;
+            line.push([0, 1].map(|k| a[k] + (b[k] - a[k]) * t + across[k] * out));
+        }
+        before = across;
+    }
+    // Points that another side is nearer to lie in loops behind a corner.
+    let free =
+        |p: &[f32; 2]| sides().all(|(a, b)| segment_distance(*p, a, b) >= away.abs() * SPARE);
+    let mut parts: Vec<Vec<[f32; 2]>> = Vec::new();
+    for p in line.into_iter().filter(free) {
+        let near = |q: &[f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < away.abs() * 1.5 + step;
+        match parts.last_mut() {
+            Some(part) if part.last().is_some_and(near) => part.push(p),
+            _ => parts.push(vec![p]),
+        }
+    }
+    // The first part goes on where the last one ends.
+    if let (Some(first), Some(last)) = (parts.first().map(|p| p[0]), parts.last_mut()) {
+        let end = last[last.len() - 1];
+        if (first[0] - end[0]).hypot(first[1] - end[1]) < away.abs() * 1.5 + step {
+            last.push(first);
+        }
+    }
+    parts
+}
+
 fn draw_window(ui: &mut Ui, w: &Window, frame: u32, image: Rect, on: bool) {
     let at = Placement::new(w, frame, image);
+    if let WindowShape::Polygon {
+        softness, inside, ..
+    }
+    | WindowShape::Curve {
+        softness, inside, ..
+    } = &w.shape
+        && on
+    {
+        let line: Vec<_> = outline(w, image.h)
+            .iter()
+            .map(|p| [p[0] * w.size[0], p[1] * w.size[1]])
+            .collect();
+        for part in [softness * 0.5, -inside * 0.5]
+            .into_iter()
+            .flat_map(|away| beside(&line, away))
+        {
+            let part: Vec<_> = part
+                .iter()
+                .map(|p| at.screen([p[0] / w.size[0], p[1] / w.size[1]]))
+                .collect();
+            ui.d.polyline(&part, 3.0, [0.0, 0.0, 0.0, 0.35]);
+            ui.d.polyline(&part, 1.4, alpha(BRIGHT, 0.4));
+        }
+    }
     let mut draw = |points: Vec<[f32; 2]>, color| {
         let mut line: Vec<_> = points.iter().map(|p| at.screen(*p)).collect();
         line.extend(line.first().copied());
@@ -1162,4 +1255,35 @@ pub(crate) fn around(c: &mut Curve, hue: f32, neutral: f32) {
         c.points.push([x, neutral]);
     }
     c.sort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guide_lines_keep_their_distance_from_an_outline() {
+        // An arrow head, whose notch and corners bend both ways, in either direction.
+        let mut arrow = vec![[0.0, 0.0], [1.0, 0.8], [0.0, 1.6], [0.3, 0.8]];
+        for _ in 0..2 {
+            for away in [0.08, -0.08] {
+                let parts = beside(&arrow, away);
+                assert_eq!(parts.len(), 1);
+                let line = &parts[0];
+                let gap = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+                assert!(gap(line[0], line[line.len() - 1]) < 1e-6, "not closed");
+                for p in line {
+                    let near = (0..4)
+                        .map(|i| segment_distance(*p, arrow[i], arrow[(i + 1) % 4]))
+                        .fold(f32::MAX, f32::min);
+                    assert!((near - 0.08).abs() < 1e-3, "{p:?}: {near}");
+                }
+                let wide = line.iter().fold(0.0f32, |m, p| m.max(p[0]));
+                assert_eq!(wide > 1.0, away > 0.0);
+            }
+            arrow.reverse();
+        }
+        // Nothing is that far inside.
+        assert!(beside(&arrow, -0.6).is_empty());
+    }
 }
