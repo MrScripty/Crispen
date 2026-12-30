@@ -100,6 +100,11 @@ crispen-rpc call get_exports
   a sign, screen or wall turns away. Put the window on the thing itself, not on the
   background around it. If it wobbles on something round or with little texture, turn
   `perspective` off, or `zoom` and `rotate` too. `reached` tells where it lost its hold.
+- `pose_window` keeps how a window is at a frame, so that its outline can follow
+  something that changes its shape. After that, `adjust_node` with a `frame` keeps what
+  you change there, and the window changes evenly between those frames.
+- A list in `adjust_node` replaces the one that is there. To change one entry, give its
+  position: `{"windows": {"0": {"rotation": 10}}}` keeps the window's track and poses.
 - To give several clips one adjustment that stays common, share a node:
   `update_node` or `add_node` with the same `shared` name. For a one-time copy use
   `copy_node`, or `copy_grade`, which with `append` keeps what is there.

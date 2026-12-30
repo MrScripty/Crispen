@@ -1832,3 +1832,42 @@ fn objects_of_a_finished_render_are_graded_alone() {
     assert_eq!(after.at(24, 8), before.at(24, 8));
     assert!(s.grade_layer(clip, "Objects/Train").is_err());
 }
+
+#[test]
+fn a_window_is_posed_at_frames_and_let_go_again() {
+    let d = Dir::new("poses");
+    let mut s = Session::new();
+    let clip = s.import(&d.sequence(8, gradient), None).unwrap();
+    let t = Target::clip(clip);
+    let round = json!({"windows": [{"rotation": 10.0}]});
+    s.set_params(t, 1, &round, None).unwrap();
+    s.pose_window(t, 1, 0, 2).unwrap();
+    let turn = |r: f32| json!({"windows": {"0": {"rotation": r}}});
+    s.set_params_at(t, 1, &turn(30.0), 6, None).unwrap();
+    s.set_params_at(t, 1, &turn(50.0), 6, None).unwrap();
+    let window = |s: &Session| {
+        s.project()
+            .grade(t)
+            .unwrap()
+            .graph
+            .corrector(1)
+            .unwrap()
+            .windows[0]
+            .clone()
+    };
+    let turns = |w: &Window| {
+        let of = |p: &WindowPose| (p.frame, p.rotation);
+        w.poses.iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(turns(&window(&s)), [(2, 10.0), (6, 50.0)]);
+    assert_eq!(window(&s).pose_at(3).unwrap().rotation, 20.0);
+
+    assert!(s.remove_window_pose(t, 1, 0, Some(3)).is_err());
+    assert!(s.pose_window(t, 1, 1, 0).is_err());
+    s.remove_window_pose(t, 1, 0, Some(2)).unwrap();
+    assert_eq!(turns(&window(&s)), [(6, 50.0)]);
+    s.remove_window_pose(t, 1, 0, None).unwrap();
+    assert_eq!((window(&s).poses.len(), window(&s).rotation), (0, 50.0));
+    s.undo();
+    assert_eq!(turns(&window(&s)), [(6, 50.0)]);
+}

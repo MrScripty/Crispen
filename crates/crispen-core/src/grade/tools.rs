@@ -9,7 +9,7 @@ use super::curve::Curve;
 use super::graph::BlendMode;
 use crate::color::{ColorSpace, ToneMap};
 use crate::engine::point::{LUMA, segment_distance};
-use crate::math::{Mat3, dot, inverse, mul, mul_vec};
+use crate::math::{self, Mat3, dot, inverse, mul, mul_vec};
 
 macro_rules! params {
     ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $fdoc:literal])* $field:ident : $ty:ty = $default:expr,)* }) => {
@@ -1009,6 +1009,108 @@ impl From<SavedShape> for WindowShape {
 }
 
 impl WindowShape {
+    /// Part `t` of the way to another shape. Shapes that have nothing in common, such as
+    /// outlines with different numbers of points, do not mix: the first one stays.
+    pub fn toward(&self, other: &Self, t: f32) -> Self {
+        fn mix<const N: usize>(a: &[[f32; N]], b: &[[f32; N]], t: f32) -> Vec<[f32; N]> {
+            let point =
+                |(a, b): (&[f32; N], &[f32; N])| std::array::from_fn(|k| math::mix(a[k], b[k], t));
+            a.iter().zip(b).map(point).collect()
+        }
+        let m = |a: &f32, b: &f32| math::mix(*a, *b, t);
+        match (self, other) {
+            (Self::Linear { softness: a }, Self::Linear { softness: b }) => Self::Linear {
+                softness: std::array::from_fn(|i| m(&a[i], &b[i])),
+            },
+            (Self::Circle { softness: a }, Self::Circle { softness: b }) => {
+                Self::Circle { softness: m(a, b) }
+            }
+            (Self::Gradient { softness: a }, Self::Gradient { softness: b }) => {
+                Self::Gradient { softness: m(a, b) }
+            }
+            (
+                Self::Polygon {
+                    points: a,
+                    softness: s,
+                    inside: i,
+                },
+                Self::Polygon {
+                    points: b,
+                    softness: s2,
+                    inside: i2,
+                },
+            ) if a.len() == b.len() => Self::Polygon {
+                points: mix(a, b, t),
+                softness: m(s, s2),
+                inside: m(i, i2),
+            },
+            (
+                Self::Curve {
+                    points: a,
+                    softness: s,
+                    inside: i,
+                },
+                Self::Curve {
+                    points: b,
+                    softness: s2,
+                    inside: i2,
+                },
+            ) if a.len() == b.len() => Self::Curve {
+                points: mix(a, b, t),
+                softness: m(s, s2),
+                inside: m(i, i2),
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// Add a point to a drawn outline, part `t` of the way from point `i` to the next.
+    /// The outline stays as it is.
+    fn insert_point(&mut self, i: usize, t: f32) {
+        match self {
+            Self::Polygon { points, .. } if i < points.len() => {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                points.insert(i + 1, [0, 1].map(|k| math::mix(a[k], b[k], t)));
+            }
+            Self::Curve { points, .. } if i < points.len() => {
+                let next = (i + 1) % points.len();
+                let (a, b) = (points[i], points[next]);
+                // De Casteljau's way to split a curve in two.
+                let mid = |a: [f32; 2], b: [f32; 2]| [0, 1].map(|k| math::mix(a[k], b[k], t));
+                let ends = [[a[0], a[1]], [b[0], b[1]]];
+                let (c, d) = ([a[0] + a[4], a[1] + a[5]], [b[0] + b[2], b[1] + b[3]]);
+                let (p, q, r) = (mid(ends[0], c), mid(c, d), mid(d, ends[1]));
+                let (u, v) = (mid(p, q), mid(q, r));
+                let at = mid(u, v);
+                (points[i][4], points[i][5]) = (p[0] - a[0], p[1] - a[1]);
+                (points[next][2], points[next][3]) = (r[0] - b[0], r[1] - b[1]);
+                let new = [
+                    at[0],
+                    at[1],
+                    u[0] - at[0],
+                    u[1] - at[1],
+                    v[0] - at[0],
+                    v[1] - at[1],
+                ];
+                points.insert(i + 1, new);
+            }
+            _ => {}
+        }
+    }
+
+    /// Take a point out of a drawn outline, down to three.
+    fn remove_point(&mut self, i: usize) {
+        match self {
+            Self::Polygon { points, .. } if points.len() > 3 && i < points.len() => {
+                points.remove(i);
+            }
+            Self::Curve { points, .. } if points.len() > 3 && i < points.len() => {
+                points.remove(i);
+            }
+            _ => {}
+        }
+    }
+
     /// The same outline as a curve, whose points can then be moved. Nothing for a curve
     /// and for a gradient, which has no outline. A curve is equally soft all round, so
     /// different sides of a rectangle get their average.
@@ -1188,7 +1290,23 @@ params! {
         /// edges meet, the change from one window to the next is rounded off.
         mode: WindowMode = WindowMode::Add,
         track: Vec<TrackSample> = Vec::new(),
+        /// The window's shape and place at some frames. Between them it changes evenly.
+        /// `track` moves it on top of that. Changing a window that has poses, as it is
+        /// at a frame, gives it a pose there.
+        poses: Vec<WindowPose> = Vec::new(),
     }
+}
+
+/// How a window is at one frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowPose {
+    pub frame: u32,
+    pub shape: WindowShape,
+    pub center: [f32; 2],
+    pub size: [f32; 2],
+    pub rotation: f32,
+    pub opacity: f32,
 }
 
 /// A closed Bézier outline as straight lines that stay within a quarter of a pixel of
@@ -1236,6 +1354,88 @@ pub fn curve_lines(points: &[[f32; 6]], scale: [f32; 2]) -> Vec<[f32; 2]> {
 }
 
 impl Window {
+    /// The window as its poses have it at a frame. `None` without poses.
+    pub fn pose_at(&self, frame: u32) -> Option<WindowPose> {
+        let i = self.poses.partition_point(|p| p.frame <= frame);
+        let after = self.poses.get(i);
+        let before = i.checked_sub(1).map(|j| &self.poses[j]);
+        let (Some(a), Some(b)) = (before, after) else {
+            return before.or(after).cloned();
+        };
+        let t = (frame - a.frame) as f32 / (b.frame - a.frame) as f32;
+        let two = |a: [f32; 2], b: [f32; 2]| [0, 1].map(|k| math::mix(a[k], b[k], t));
+        // The short way round.
+        let turn = (b.rotation - a.rotation + 180.0).rem_euclid(360.0) - 180.0;
+        Some(WindowPose {
+            frame,
+            shape: a.shape.toward(&b.shape, t),
+            center: two(a.center, b.center),
+            size: two(a.size, b.size),
+            rotation: a.rotation + turn * t,
+            opacity: math::mix(a.opacity, b.opacity, t),
+        })
+    }
+
+    /// Put the window where its poses have it at a frame.
+    pub fn pose(&mut self, frame: u32) {
+        if let Some(p) = self.pose_at(frame) {
+            self.shape = p.shape;
+            (self.center, self.size) = (p.center, p.size);
+            (self.rotation, self.opacity) = (p.rotation, p.opacity);
+        }
+    }
+
+    /// The window as it is now, for one frame.
+    fn present(&self, frame: u32) -> WindowPose {
+        WindowPose {
+            frame,
+            shape: self.shape.clone(),
+            center: self.center,
+            size: self.size,
+            rotation: self.rotation,
+            opacity: self.opacity,
+        }
+    }
+
+    /// Keep the window as it is now for a frame.
+    pub fn keep_pose(&mut self, frame: u32) {
+        let pose = self.present(frame);
+        match self.poses.binary_search_by_key(&frame, |p| p.frame) {
+            Ok(i) => self.poses[i] = pose,
+            Err(i) => self.poses.insert(i, pose),
+        }
+    }
+
+    /// Whether shape and place are the same as those of another window.
+    pub(crate) fn stands_like(&self, other: &Self) -> bool {
+        self.present(0) == other.present(0)
+    }
+
+    /// Change the shape, in all poses alike.
+    fn reshape(&mut self, change: impl Fn(&mut WindowShape)) {
+        change(&mut self.shape);
+        self.poses.iter_mut().for_each(|p| change(&mut p.shape));
+    }
+
+    /// Turn the outline into a curve, whose points can then be moved.
+    pub fn to_curve(&mut self) {
+        self.reshape(|s| {
+            if let Some(curve) = s.as_curve() {
+                *s = curve;
+            }
+        });
+    }
+
+    /// Add a point to a drawn outline, part `t` of the way from point `i` to the next.
+    pub fn insert_point(&mut self, i: usize, t: f32) {
+        self.reshape(|s| s.insert_point(i, t));
+    }
+
+    /// Take a point out of a drawn outline, which keeps at least three.
+    pub fn remove_point(&mut self, i: usize) {
+        self.reshape(|s| s.remove_point(i));
+    }
+
     /// Placement at a frame, with tracking applied.
     pub fn placed(&self, frame: u32) -> Placed {
         let t = self.track_at(frame).unwrap_or(TrackSample::still(frame));
@@ -1860,12 +2060,16 @@ impl Corrector {
         check("the list of zones", self.hdr.extra.len(), MAX_EXTRA_ZONES)?;
         check("the window list", self.windows.len(), MAX_WINDOWS)?;
         for w in &mut self.windows {
-            let points = match &w.shape {
-                WindowShape::Polygon { points, .. } => points.len(),
-                WindowShape::Curve { points, .. } => points.len(),
-                _ => 0,
-            };
-            check("a window outline", points, MAX_WINDOW_POINTS)?;
+            for shape in w.poses.iter().map(|p| &p.shape).chain([&w.shape]) {
+                let points = match shape {
+                    WindowShape::Polygon { points, .. } => points.len(),
+                    WindowShape::Curve { points, .. } => points.len(),
+                    _ => 0,
+                };
+                check("a window outline", points, MAX_WINDOW_POINTS)?;
+            }
+            w.poses.sort_by_key(|p| p.frame);
+            w.poses.dedup_by_key(|p| p.frame);
             w.track.sort_by_key(|s| s.frame);
             w.track.dedup_by_key(|s| s.frame);
         }

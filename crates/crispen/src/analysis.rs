@@ -391,7 +391,7 @@ impl Session {
         frame: u32,
         motions: TrackMotions,
     ) -> Result<WindowTracker> {
-        let w = self
+        let mut w = self
             .project()
             .grade(target)?
             .graph
@@ -400,6 +400,7 @@ impl Session {
             .get(window)
             .cloned()
             .ok_or_else(|| not_found("window", window))?;
+        w.pose(frame);
         let picture = self.tracking_picture(target.clip, frame)?;
         let [width, height] = [picture.width, picture.height].map(|v| v as f32);
         let at = w.placed(frame);

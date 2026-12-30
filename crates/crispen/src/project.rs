@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use crispen_core::color::{ColorSpace, OutputTransform};
-use crispen_core::grade::animate::{at_frame, key_changes};
+use crispen_core::grade::animate::{at_frame, follow_windows, key_changes};
 use crispen_core::grade::{Animation, NodeGraph, NodeId, NodeKind};
 use crispen_core::{Framing, Lens, Pose, Sizing, Stabilizer};
 use crispen_io::RawSettings;
@@ -54,8 +54,20 @@ impl Grade {
         };
         let mut now = was.clone();
         change(&mut now)?;
+        self.replace_node(node, frame, &was, now)
+    }
+
+    /// Put a changed node in place of one that was seen as `was`.
+    pub fn replace_node(
+        &mut self,
+        node: NodeId,
+        frame: Option<u32>,
+        was: &NodeKind,
+        mut now: NodeKind,
+    ) -> Result<()> {
+        follow_windows(&mut self.animation, node, was, &now);
         if let Some(f) = frame {
-            key_changes(&mut self.animation, node, f, &was, &now);
+            key_changes(&mut self.animation, node, f, was, &mut now);
         }
         self.graph.node_mut(node)?.kind = now;
         Ok(())

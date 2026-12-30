@@ -605,6 +605,17 @@ methods! {
         data(json!({"reached": reached, "complete": reached == p.to}))
     };
 
+    /// Let a window change its shape and place over time: keep how it is at `frame`, and then change it with `adjust_node` at other frames, which keeps a pose there too. With `remove`, drop its pose at `frame` instead, or all of them without `frame`.
+    edit pose_window(PoseWindow) = |s, p| {
+        let (t, window) = (target(p.clip, p.scope), p.window as usize);
+        match (p.remove, p.frame) {
+            (true, frame) => s.remove_window_pose(t, p.node, window, frame)?,
+            (false, Some(frame)) => s.pose_window(t, p.node, window, frame)?,
+            (false, None) => return Err(RpcError::new(RpcError::INVALID_PARAMS, "a pose needs a `frame`")),
+        }
+        ok()
+    };
+
     /// Save the clip's present look as a still and return its id.
     edit grab_still(GrabStill) = |s, p| { let still = s.grab_still(p.clip, p.frame, p.name.as_deref())?; data(json!({"still": still})) };
     /// See a still as an image.
@@ -1108,6 +1119,13 @@ params! {
         #[serde(default)] mode: KeyMode,
         /// Whether a `3d` key starts over (`replace`), or is extended (`add`) or reduced (`subtract`) by these colors.
         #[serde(default)] how: StrokeHow,
+    }
+    PoseWindow {
+        clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
+        /// Position in the node's window list.
+        #[serde(default)] window: u32,
+        frame: Option<u32>,
+        #[serde(default)] remove: bool,
     }
     TrackWindow {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
