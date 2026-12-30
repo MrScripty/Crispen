@@ -90,6 +90,9 @@ the network was trained with (`recall.rs` in `crispen-segment`, `memory.rs` in
 present one, and a short description of the object from fifteen. Every place of the new
 frame looks at all of these before the second half draws the outline, and says whether
 the object is in sight. Tests compare it with a separate program in double precision.
+Only frames in which the network is sure of the object are remembered. After the object
+was hidden, a doubtful outline waits for up to twelve frames until a sure one follows.
+Otherwise the network would talk itself into something similar.
 What is remembered stays on the graphics card. Pictures ahead are studied meanwhile, a
 little at a time, so that following never waits long.
 

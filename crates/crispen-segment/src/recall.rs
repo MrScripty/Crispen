@@ -16,6 +16,13 @@ const POINTERS: usize = 15;
 /// Frames between the pictures before the latest one. They show more of what an object can
 /// look like than neighbors would.
 const APART: u32 = 5;
+/// The network is sure of an object from this presence and this score on. What it is less
+/// sure of may be something similar, and would look ever more like the object to it if it
+/// were remembered.
+const SURE: (f32, f32) = (1.0, 0.6);
+/// Frames for which an outline may wait until the network is sure that it is the object
+/// that came back.
+const WAIT: usize = 12;
 
 /// What a memory keeps of an object in a picture. Only the memory can read it.
 pub type Kept = Arc<dyn Any + Send + Sync>;
@@ -63,8 +70,9 @@ pub struct Tracker<'a> {
     later: VecDeque<(u32, Kept)>,
     /// Some of them that are [`APART`], also from the first one.
     apart: VecDeque<(u32, Kept)>,
-    /// Frames without the object since it was last seen.
-    missed: Vec<u32>,
+    /// Frames without the object since it was last seen, and what may be the object
+    /// coming back.
+    missed: Vec<(u32, Option<Vec<f32>>)>,
     /// Whether the object was chosen without small holes, so that later ones are mistakes.
     solid: bool,
 }
@@ -149,11 +157,25 @@ impl<'a> Tracker<'a> {
         let (Some(best), Some(outline)) = (best, outline) else {
             return Err(failed("unexpected output".into()));
         };
-        let there = memory.presence(&drawn.notes) > 0.0;
-        let Some(note) = note(&drawn.notes, best).filter(|_| there) else {
-            self.missed.push(frame);
+        let presence = memory.presence(&drawn.notes);
+        let Some(note) = note(&drawn.notes, best).filter(|_| presence > 0.0) else {
+            self.missed.push((frame, None));
             return Ok(Vec::new());
         };
+        let strengths: Vec<f32> = outline.par_iter().map(strength).collect();
+        let shown = if self.solid {
+            without_holes(strengths, &[])
+        } else {
+            strengths
+        };
+        let sure = presence > SURE.0 && drawn.scores[best] > SURE.1;
+        if !sure && !self.missed.is_empty() {
+            self.missed.push((frame, Some(shown)));
+            return Ok(Vec::new());
+        }
+        if !sure {
+            return Ok(vec![(frame, shown)]);
+        }
         let kept = memory.remember(view, outline, note, false);
         let kept = (frame, kept.map_err(failed)?);
         let last = self.apart.back().unwrap_or(&self.first).0;
@@ -169,17 +191,18 @@ impl<'a> Tracker<'a> {
                 list.pop_front();
             }
         }
-        let missed = self.missed.drain(..);
-        let mut found: Vec<_> = missed.map(|f| (f, vec![0.0; GRID * GRID])).collect();
-        let outline: Vec<f32> = outline.par_iter().map(strength).collect();
-        found.push((
-            frame,
-            if self.solid {
-                without_holes(outline, &[])
-            } else {
-                outline
-            },
-        ));
+        // What led up to this frame was the object too.
+        let waited = self.missed.iter().rev();
+        let waited = waited.take(WAIT).take_while(|m| m.1.is_some()).count();
+        let absent = self.missed.len() - waited;
+        let missed = self.missed.drain(..).enumerate();
+        let mut found: Vec<_> = missed
+            .map(|(i, (f, outline))| {
+                let outline = outline.filter(|_| i >= absent);
+                (f, outline.unwrap_or_else(|| vec![0.0; CELLS]))
+            })
+            .collect();
+        found.push((frame, shown));
         Ok(found)
     }
 }
@@ -282,5 +305,36 @@ mod tests {
             log[log.len() - 2],
             "60 30 [50.0, 45.0, 41.0] 15 [Some((41.0, 1)), Some((55.0, 15))]"
         );
+    }
+
+    #[test]
+    fn what_may_be_something_similar_waits_and_is_not_remembered() {
+        let log = Log::default();
+        let model = Recall {
+            memory: &log,
+            pictures: 3,
+            draw: &draw,
+        };
+        let sides: Vec<f32> = disc(60.0).iter().map(strength).collect();
+        let mut t = Tracker::new(model, 0, &View::Here(vec![60.0]), &sides).unwrap();
+        // The presence is the column here: the network is not sure of what is at 0.5.
+        let mut next = |f, at| {
+            let found = t.next(f, &View::Here(vec![at])).unwrap();
+            let seen = |o: &[f32]| o.iter().any(|v| *v > 0.5);
+            found.iter().map(|(f, o)| (*f, seen(o))).collect::<Vec<_>>()
+        };
+        // It is shown while the object was in sight just before.
+        assert_eq!(next(1, 0.5), [(1, true)]);
+        assert_eq!(next(2, -1.0), []);
+        assert_eq!(next(3, 0.5), []);
+        assert_eq!(next(4, -1.0), []);
+        assert_eq!(next(5, 0.5), []);
+        assert_eq!(next(6, 0.5), []);
+        // What led up to the object is shown, and what vanished again is not.
+        let back = [(2, false), (3, false), (4, false), (5, true), (6, true)];
+        assert_eq!(next(7, 64.0), [&back[..], &[(7, true)]].concat());
+        let log = log.0.into_inner().unwrap();
+        let kept = log.iter().filter(|l| l.ends_with("false"));
+        assert_eq!(kept.collect::<Vec<_>>(), ["64 true 2 false"]);
     }
 }
