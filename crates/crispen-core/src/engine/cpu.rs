@@ -174,7 +174,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 };
                 [(0..p.u[1]).map(at).fold(f32::MIN, f32::max) * p.f[0]; 4]
             }
-            Op::Down => down(src[0], p.u[0], x, y),
+            Op::Down => down(src[0], p.u[0], [w, h], x, y),
             Op::Blur => blur(src[0], p, x, y),
             Op::Atrous => atrous(src[0], p, x, y),
             Op::GuideMean => guide_mean(src[0], p, x, y),
@@ -312,7 +312,16 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let k = point::adjust_key(b[3], gain, offset, invert != 0.0);
                 with_alpha(rgb(a), point::mix_keys(p.u[0], a[3], k))
             }
-            Op::Object => [object(q, p, src, site); 4],
+            Op::Object => [object(q, p, x, y); 4],
+            Op::ObjectSides => with_alpha(rgb(at(0)), object_side(p, at(1)[0], site)),
+            Op::ObjectSolve => object_solve(q, p, [at(0), at(1), at(2), at(3)], site),
+            Op::ObjectFit => {
+                if off_source(on_outline(p, site.x, site.y)) {
+                    return [0.0; 4];
+                }
+                let fit = soft(1);
+                [(dot(rgb(fit), rgb(at(0))) + fit[3]).clamp(0.0, 1.0); 4]
+            }
             Op::Depth => [depth(q, p, src, site); 4],
             Op::DepthRange => {
                 let d = at(0)[0];
@@ -555,13 +564,26 @@ fn guide_mean(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
             0 => [r, g, b, k],
             1 => [r * k, g * k, b * k, 0.0],
             2 => [r * r, g * g, b * b, 0.0],
-            _ => [r * g, r * b, g * b, 0.0],
+            3 => [r * g, r * b, g * b, 0.0],
+            4 => [r, g, b, 1.0].map(|v| v * k.max(0.0)),
+            5 => [r, g, b, 1.0].map(|v| v * (-k).max(0.0)),
+            6 => [r * r, g * g, b * b, 0.0].map(|v| v * k.abs()),
+            _ => [r * g, r * b, g * b, 0.0].map(|v| v * k.abs()),
         };
         let w = (-((i * i) as f32) * rate).exp();
         sum = std::array::from_fn(|c| sum[c] + v[c] * w);
         total += w;
     }
     sum.map(|v| v / total)
+}
+
+/// `v` times the inverse of a covariance matrix with rr, gg and bb on its diagonal and
+/// rg, rb and gb beside it. The diagonal has `noise` in it.
+fn least_squares([rr, gg, bb]: Rgb, [rg, rb, gb]: Rgb, v: Rgb, noise: f32) -> Rgb {
+    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
+    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
+    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
+    [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole)
 }
 
 /// Least squares, the covariance of the guide, inverted, times its covariance with
@@ -574,16 +596,12 @@ fn guide_solve([mean, with, squares, mixed]: [[f32; 4]; 4], noise: f32) -> [f32;
     let own: Rgb = std::array::from_fn(|c| (squares[c] - m[c] * m[c]).max(0.0));
     // A share of the variance keeps colors along one line solvable.
     let noise = noise + 0.002 * (own[0] + own[1] + own[2]);
-    let [rr, gg, bb] = own.map(|v| v + noise);
-    let (rg, rb, gb) = (
+    let mixed = [
         mixed[0] - m[0] * m[1],
         mixed[1] - m[0] * m[2],
         mixed[2] - m[1] * m[2],
-    );
-    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
-    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
-    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
-    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    ];
+    let share = least_squares(own.map(|v| v + noise), mixed, v, noise);
     let k = mean[3];
     let both = (k * (1.0 - k)).max(1e-4);
     let explained = dot(share, v) / both;
@@ -611,11 +629,8 @@ fn filter_solve(means: [[f32; 4]; 4], what: u32, noise: f32) -> [f32; 4] {
         2 => ([rb, gb, bb], m[2]),
         _ => (std::array::from_fn(|c| with[c] - m[c] * mean[3]), mean[3]),
     };
-    let [rr, gg, bb] = [rr, gg, bb].map(|v| v.max(0.0) + noise);
-    let (a, b, c) = (gg * bb - gb * gb, rb * gb - rg * bb, rg * gb - rb * gg);
-    let (d, e, f) = (rr * bb - rb * rb, rg * rb - rr * gb, rr * gg - rg * rg);
-    let whole = (rr * a + rg * b + rb * c).max(noise * noise * noise);
-    let share = [[a, b, c], [b, d, e], [c, e, f]].map(|row| dot(row, v) / whole);
+    let own = [rr, gg, bb].map(|v| v.max(0.0) + noise);
+    let share = least_squares(own, [rg, rb, gb], v, noise);
     with_alpha(share, middle - dot(share, m))
 }
 
@@ -773,68 +788,90 @@ fn unit(v: Rgb) -> Rgb {
     v.map(|c| c / l)
 }
 
-/// Strength of an object at a pixel. Near the outline the coarse mask gives way
-/// to the picture: a pixel is judged by which side's colors it resembles, as far
-/// as the two sides differ.
-fn object(q: Params, p: &Pass, src: [&Image; 4], s: Site) -> f32 {
-    const REACH: i32 = 2;
-    let n = MASK_SIZE as i32;
-    let x = p.f[0] * s.x + p.f[1] * s.y + p.f[2];
-    let y = p.f[3] * s.x + p.f[4] * s.y + p.f[5];
-    if x < 0.0 || y < 0.0 || x > n as f32 || y > n as f32 {
-        return 0.0;
-    }
-    let (fx, fy) = (x - 0.5, y - 0.5);
-    let (cx, cy) = (fx.round() as i32, fy.round() as i32);
-    let mut total = 0.0;
-    // Weight and colors on the object and off it, and squared colors of both.
-    let (mut on, mut off) = ([0.0f32; 4], [0.0f32; 4]);
-    let mut squares = 0.0;
-    for j in -REACH..=REACH {
-        for i in -REACH..=REACH {
-            let (tx, ty) = (cx + i, cy + j);
-            let (dx, dy) = (tx as f32 - fx, ty as f32 - fy);
-            let w = (-0.5 * (dx * dx + dy * dy)).exp();
-            let g = src[1].clamped(tx, ty);
-            let cell = ty.clamp(0, n - 1) * n + tx.clamp(0, n - 1);
-            let m = q.p[p.u[0] as usize + cell as usize];
-            let v = [1.0, g[0], g[1], g[2]];
-            total += w;
-            squares += dot(rgb(g), rgb(g)) * w;
-            for c in 0..4 {
-                on[c] += v[c] * w * m;
-                off[c] += v[c] * w * (1.0 - m);
-            }
+/// Where a pixel lies on an outline, in cells.
+fn on_outline(p: &Pass, x: f32, y: f32) -> [f32; 2] {
+    [
+        p.f[0] * x + p.f[1] * y + p.f[2],
+        p.f[3] * x + p.f[4] * y + p.f[5],
+    ]
+}
+
+fn off_source(at: [f32; 2]) -> bool {
+    at.iter().any(|v| !(0.0..=MASK_SIZE as f32).contains(v))
+}
+
+/// An outline between its cells.
+fn outline(q: Params, mask: u32, [x, y]: [f32; 2]) -> f32 {
+    let last = MASK_SIZE as i32 - 1;
+    let at = |x: i32, y: i32| {
+        let cell = y.clamp(0, last) * (last + 1) + x.clamp(0, last);
+        q.p[mask as usize + cell as usize]
+    };
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (i, j) = (x.floor(), y.floor());
+    let (tx, ty) = (x - i, y - j);
+    let (i, j) = (i as i32, j as i32);
+    let row = |j| at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
+    row(j) * (1.0 - ty) + row(j + 1) * ty
+}
+
+fn object(q: Params, p: &Pass, x: u32, y: u32) -> f32 {
+    let block = p.u[1];
+    let mut sum = 0u32;
+    let place = |x: u32, i: u32| x as f32 + (i as f32 + 0.5) / block as f32;
+    for j in 0..block {
+        for i in 0..block {
+            let at = on_outline(p, place(x, i), place(y, j));
+            sum += (outline(q, p.u[0], at) > 0.5) as u32;
         }
     }
-    let k = on[0] / total;
-    let edge = (k.min(1.0 - k) * 20.0).min(1.0);
-    if edge < 1e-3 {
-        return k;
+    sum as f32 / (block * block) as f32
+}
+
+/// From this share of an averaged outline on, a place is surely on one side.
+const SURE: f32 = 0.95;
+
+fn object_side(p: &Pass, within: f32, s: Site) -> f32 {
+    if off_source(on_outline(p, s.x, s.y)) {
+        0.0
+    } else {
+        (within > SURE) as u8 as f32 - (within < 1.0 - SURE) as u8 as f32
     }
-    let (a, b): (Rgb, Rgb) = (
-        std::array::from_fn(|c| on[c + 1] / on[0]),
-        std::array::from_fn(|c| off[c + 1] / off[0]),
+}
+
+/// Fisher's linear discriminant between the colors on the object and off it. Where they
+/// do not differ clearly, the outline stays, and far from it nothing is in question.
+fn object_solve(q: Params, p: &Pass, means: [[f32; 4]; 4], s: Site) -> [f32; 4] {
+    let [on, off, squares, mixed] = means;
+    let within = squares[3];
+    let (a, b) = (
+        rgb(on).map(|v| v / (on[3] + 1e-5)),
+        rgb(off).map(|v| v / (off[3] + 1e-5)),
     );
-    let spread = (squares - dot(a, a) * on[0] - dot(b, b) * off[0]).max(0.0) / total;
+    let whole = on[3] + off[3] + 1e-5;
+    let spread =
+        |sum: f32, i: usize, j: usize| (sum - on[3] * a[i] * a[j] - off[3] * b[i] * b[j]) / whole;
+    let own = std::array::from_fn(|c| spread(squares[c], c, c).max(0.0) + 1e-4);
+    let mixed = [
+        spread(mixed[0], 0, 1),
+        spread(mixed[1], 0, 2),
+        spread(mixed[2], 1, 2),
+    ];
     let d: Rgb = std::array::from_fn(|c| a[c] - b[c]);
-    let apart = dot(d, d);
-    // Averaged, and trusted less where it is noisy, so that noise does not end
-    // up in the edge.
-    let (mut here, mut power) = ([0.0f32; 3], 0.0);
-    for j in -1..=1 {
-        for i in -1..=1 {
-            let v = rgb(src[0].clamped(s.x as i32 + i, s.y as i32 + j));
-            here = std::array::from_fn(|c| here[c] + v[c] / 9.0);
-            power += dot(v, v) / 9.0;
-        }
-    }
-    let noise = (power - dot(here, here)).max(0.0) / 9.0;
-    let t = dot(std::array::from_fn(|c| here[c] - b[c]), d) / apart.max(1e-9);
-    // The coarse mask puts some pixels on the wrong side, so even clearly
-    // different sides show some spread.
-    let trust = ramp(0.2, 0.7, apart / (apart + spread + 8.0 * noise + 1e-6));
-    mix(k, ramp(0.15, 0.85, t), edge * trust)
+    let toward = least_squares(own, mixed, d, 1e-4);
+    // The squared distance between both sides, in units of their spread.
+    let apart = dot(toward, d).max(1e-6);
+    let trust = ramp(1.0, 9.0, apart) * (on[3].min(off[3]) * 50.0).min(1.0);
+    // Something of the object's color is less likely on it the further away it is.
+    let fit = 0.4 * (2.0 * within - 1.0) - dot(toward, b) / apart;
+    let fit = (fit - 0.1) / 0.8;
+    let sure = [within, 1.0 - within].map(|k| ramp(SURE - 0.06, SURE, k));
+    let open = (1.0 - sure[0]) * (1.0 - sure[1]);
+    let k = outline(q, p.u[0], on_outline(p, s.x, s.y));
+    with_alpha(
+        toward.map(|v| v / apart / 0.8 * trust * open),
+        mix(k, fit, trust) * open + sure[0],
+    )
 }
 
 fn along(p: &Pass, x: u32, y: u32, i: i32) -> (i32, i32) {
@@ -854,11 +891,18 @@ fn morph(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     [v * p.f[0]; 4]
 }
 
-fn down(src: &Image, factor: u32, x: u32, y: u32) -> [f32; 4] {
+fn down(src: &Image, factor: u32, [w, h]: [u32; 2], x: u32, y: u32) -> [f32; 4] {
     let mut sum = [0.0; 4];
+    let exact = [w * factor, h * factor] == [src.width, src.height];
+    let [step_x, step_y] = [src.width as f32 / w as f32, src.height as f32 / h as f32];
+    let place = |x: u32, i: u32| x as f32 + (i as f32 + 0.5) / factor as f32;
     for j in 0..factor {
         for i in 0..factor {
-            let v = src.clamped((x * factor + i) as i32, (y * factor + j) as i32);
+            let v = if exact {
+                src.clamped((x * factor + i) as i32, (y * factor + j) as i32)
+            } else {
+                src.bilinear(place(x, i) * step_x, place(y, j) * step_y)
+            };
             for c in 0..4 {
                 sum[c] += v[c];
             }

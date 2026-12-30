@@ -20,7 +20,7 @@ use crate::trouble::DeviceExt as _;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 63] = [
+const OPS: [(Op, &str); 66] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -69,6 +69,9 @@ const OPS: [(Op, &str); 63] = [
     (Op::Combine, "combine"),
     (Op::KeyMix, "key_mix"),
     (Op::Object, "object_mask"),
+    (Op::ObjectSides, "object_sides"),
+    (Op::ObjectSolve, "object_solve"),
+    (Op::ObjectFit, "object_fit"),
     (Op::ObjectKey, "object_key"),
     (Op::Depth, "fit_depth"),
     (Op::DepthRange, "depth_range"),

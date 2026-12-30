@@ -371,6 +371,11 @@ Crispen differs from Resolve on purpose here:
   much of its edge comes back: the average error fell from 0.027 to 0.015 with Edge
   fit at full strength, while Resolve's post-filter raised it to 0.041. That is
   one key in one shot. The post-filter of objects and depth ranges is Edge fit.
+- Hair: on ten drawn heads with loose hair, whose exact transparency is known, a matte
+  along the edge was off by 8.1 percent on average with Crispen's smaller network and
+  7.3 with Resolve's Magic Mask in its Better mode. With the post-filter at full
+  strength Crispen also came to 7.3, but Resolve still drew single strands more
+  exactly. Drawn hair is simpler than real hair.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve

@@ -73,8 +73,10 @@ camera, not the corrections, so its settings can change without a new analysis.
 Mattes from other files are extra sources of the plan and get the same placement.
 
 An object mask is a small grid, 256 cells square, for each frame. It is a rough
-guide: along the outline the renderer compares each pixel with the colors on both
-sides, so the edge follows the full-size picture. Finding the grids takes a
+guide: along the outline the renderer compares each pixel with the colors that are surely
+on the object and surely off it nearby, so hair and other soft edges come from the
+full-size picture. How the matte follows from the colors changes slowly from place to
+place, so that is worked out in a small picture and costs little. Finding the grids takes a
 neural network and a fraction of a second a frame, so it happens once, on threads
 of its own, and rendering only reads the result. The network's first half studies a
 picture and takes most of the time; the second half answers clicks. Both have shaders

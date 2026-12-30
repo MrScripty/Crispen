@@ -533,6 +533,17 @@ fn every_tool_matches_the_reference() {
     let mut plain = Case::new("object", object);
     plain.tolerance = 2e-3;
     cases.push(plain);
+    // Sizes that what the tools reduce a picture by does not divide.
+    for size in [[451, 271], [1001, 613]] {
+        for blur in [0.0, 0.3] {
+            let mut large = Case::new(format!("object at {size:?}, blur {blur}"), object);
+            let c = large.graph.corrector_mut(1).unwrap();
+            (c.object.blur, c.object.post_filter) = (blur, 0.8);
+            large.size = Some(size);
+            large.tolerance = 3e-3;
+            cases.push(large);
+        }
+    }
     for invert in [false, true] {
         let mut curved = Case::new("curve window", |c| {
             c.primaries.gain.master = 1.4;

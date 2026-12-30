@@ -91,7 +91,8 @@ pub enum Op {
     /// with a sign of −1. `u = [list of places, count, margin to add around the
     /// picture, margin to take away]`, `f = [sign]`.
     Grow,
-    /// Average blocks of `u[0]`² pixels.
+    /// Average blocks of about `u[0]`² pixels. The blocks divide the picture evenly, so
+    /// that a place in the result is the same place of the picture.
     Down,
     /// Gaussian. `u = [axis, reach]`, `f = sigma per channel`.
     Blur,
@@ -101,7 +102,9 @@ pub enum Op {
     /// Gaussian averages for [`Op::GuideSolve`] of a guide in RGB with a matte in
     /// alpha. `u = [axis, reach, what]`, `f = [sigma]`; averages the values (0),
     /// guide times matte (1), or products of the guide with itself: rr, gg, bb
-    /// (2) and rg, rb, gb (3).
+    /// (2) and rg, rb, gb (3). With the sides of [`Op::ObjectSides`] in alpha, the
+    /// colors on the object and their weight (4), those off it (5), and products of
+    /// both, rr, gg, bb (6) and rg, rb, gb (7).
     GuideMean,
     /// How the matte follows from the guide around each pixel: the share of red,
     /// green and blue, and a constant. Inputs: the four averages. `f = [variance
@@ -172,10 +175,21 @@ pub enum Op {
     Combine,
     /// First image with the product of both keys.
     KeyMix,
-    /// An object's outline, fitted to the edges of the picture. Inputs: framed
-    /// source, source at mask size. `u = [mask + 1 or 0]`, `f` places pixels
-    /// on the mask like in [`Op::Resample`].
+    /// How much of each block of [`Op::Down`] lies within an object's outline.
+    /// `u = [mask, block]`, `f` places the result on the mask like in
+    /// [`Op::Resample`].
     Object,
+    /// Colors that are surely on the object, with 1 in alpha, and surely off it, with
+    /// −1. Inputs: picture in blocks, [`Op::Object`] averaged. `u` and `f` like there.
+    ObjectSides,
+    /// How an object's key follows from the colors around each place: shares of red,
+    /// green and blue, and a constant. Inputs: averages of [`Op::GuideMean`] of both
+    /// sides, squares with the average of [`Op::Object`] in alpha, and mixed products.
+    /// `u` and `f` like there.
+    ObjectSolve,
+    /// The key as it follows from the picture. Inputs: framed source, solution. `f`
+    /// like in [`Op::Object`].
+    ObjectFit,
     /// An outline as the key of the first image. `u = [invert, multiply with
     /// the image's own key]`.
     ObjectKey,
@@ -765,6 +779,14 @@ const GUIDE_REACH: f32 = 0.012;
 /// Differences of the picture that a post-filter takes for noise, squared.
 const GUIDE_NOISE: f32 = 2e-5;
 
+/// How far around a place colors tell the object from what is behind it, how blurred
+/// an outline shows what is surely on either side, and the reach of the filter that
+/// joins strands, in cells of the outline. The noise it expects, squared.
+const OBJECT_FAR: f32 = 8.0;
+const OBJECT_NEAR: f32 = 1.42;
+const OBJECT_JOIN: f32 = 0.89;
+const OBJECT_NOISE: f32 = 1e-4;
+
 /// What the matte is freed of, in the numbers of [`Op::MatteApply`].
 #[derive(Clone, Copy, PartialEq)]
 enum MatteCleaning {
@@ -916,29 +938,73 @@ impl<'a> Builder<'a> {
         self.resample(source)
     }
 
-    /// The ungraded picture as framed and as small as an outline or depth map, and
-    /// where a framed pixel lies in the small one. The maps are fitted to it.
+    /// The ungraded picture as framed and as small as a depth map, and where a
+    /// framed pixel lies in the small one. The map is fitted to it.
     fn guides(&mut self, cells: usize) -> ([TexId; 2], [f32; 6]) {
         let source = self.source(self.frame);
         let framed = self.framed();
         let [w, h] = self.rq.source_size.map(|s| s as f32 / cells as f32);
         let f = [w, 0.0, 0.0, 0.0, h, 0.0, w.min(h).max(1.0)];
         let small = self.pass(Op::Resample, &[source], [cells as u32; 2], &[], &f);
+        ([framed, small], self.on_map(cells))
+    }
+
+    /// Where a framed pixel lies on a map of the source with `cells` in each direction.
+    fn on_map(&self, cells: usize) -> [f32; 6] {
+        let [w, h] = self.rq.source_size.map(|s| s as f32 / cells as f32);
         let [a, b, x, c, d, y, _] = self.framing().placement(self.rq.source_size, self.size());
-        ([framed, small], [a / w, b / w, x / w, c / h, d / h, y / h])
+        [a / w, b / w, x / w, c / h, d / h, y / h]
+    }
+
+    /// An object's outline at the size of the picture. Its cells are several pixels
+    /// large, so what lies near it is judged by color: Fisher's linear discriminant
+    /// finds the direction in which colors that are surely on the object differ from
+    /// those surely off it, for each place anew. As its result is a linear function of
+    /// the picture, a small one is enough to find it. A guided filter then takes out
+    /// the grain, and joins what is left of strands.
+    fn object_matte(&mut self, mask: u32) -> TexId {
+        let picture = self.framed();
+        let size = self.size();
+        let f = self.on_map(MASK_SIZE);
+        // Lengths go with the cells, so that the framing does not change the matte.
+        let cell = (f[0] * f[4] - f[1] * f[3]).abs().max(1e-12).sqrt().recip();
+        let far = (OBJECT_FAR * cell).max(1.0);
+        let block = (far / 5.0).floor().clamp(1.0, 32.0) as u32;
+        let small = size.map(|s| s.div_ceil(block));
+        let u = [mask, block];
+        let [x, y] = [0, 1].map(|i| size[i] as f32 / small[i] as f32);
+        let on_small = [f[0] * x, f[1] * y, f[2], f[3] * x, f[4] * y, f[5]];
+        let colors = match block {
+            1 => picture,
+            _ => self.pass(Op::Down, &[picture], small, &[block], &[]),
+        };
+        let within = self.pass(Op::Object, &[picture], small, &u, &on_small);
+        let near = (OBJECT_NEAR * cell / block as f32).max(0.3);
+        let within = self.average(within, near);
+        let sides = self.pass(Op::ObjectSides, &[colors, within], small, &u, &on_small);
+        let sigma = (far / block as f32).min(32.0);
+        let [on, off, squares, mixed] = [4, 5, 6, 7].map(|what| self.mean_of(sides, sigma, what));
+        let squares = self.pass(Op::ObjectKey, &[squares, within], small, &[], &[]);
+        let means = [on, off, squares, mixed];
+        let fit = self.pass(Op::ObjectSolve, &means, small, &u, &on_small);
+        let k = self.pass(Op::ObjectFit, &[picture, fit], size, &[], &f);
+
+        let sigma = (OBJECT_JOIN * cell).max(0.6);
+        let (small, sigma, means) = self.guide_means(picture, k, sigma);
+        let fit = self.pass(Op::FilterSolve, &means, small, &[3], &[OBJECT_NOISE]);
+        let fit = self.average(fit, sigma);
+        self.pass(Op::ObjectFit, &[picture, fit], size, &[], &f)
     }
 
     /// The key of an object: its outline, times a linked key if there is one.
     fn object_key(&mut self, o: &ObjectMask, linked: Option<TexId>) -> TexId {
-        let size = self.size();
         let mask = self.rq.masks.mask(&o.mask, self.frame);
         let Some(mask) = mask else {
             return self.no_key();
         };
         let at = self.params.len();
         self.params.extend(mask.values());
-        let (guides, f) = self.guides(MASK_SIZE);
-        let k = self.pass(Op::Object, &guides, size, &[at as u32], &f);
+        let k = self.object_matte(at as u32);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
         let k = self.fit_to_source(k, o.post_filter);
         self.key_of(k, o.invert, linked)
@@ -1326,13 +1392,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Gaussian average of all four channels.
-    fn average(&mut self, mut t: TexId, sigma: f32) -> TexId {
-        let size = self.textures[t];
-        let reach = (sigma * 2.5).ceil() as u32;
-        for axis in 0..2 {
-            t = self.pass(Op::GuideMean, &[t], size, &[axis, reach, 0], &[sigma]);
-        }
-        t
+    fn average(&mut self, t: TexId, sigma: f32) -> TexId {
+        self.mean_of(t, sigma, 0)
     }
 
     /// Fit a matte to the edges of a picture, after the guided filter of He, Sun
@@ -1344,6 +1405,22 @@ impl<'a> Builder<'a> {
             return k;
         }
         let sigma = self.pixels(GUIDE_REACH * strength).max(1.0);
+        let (small, sigma, means) = self.guide_means(picture, k, sigma);
+        let fit = self.pass(Op::GuideSolve, &means, small, &[], &[GUIDE_NOISE]);
+        let fit = self.average(fit, sigma);
+        let amount = [(strength * 10.0).min(1.0)];
+        self.pass(
+            Op::GuideApply,
+            &[picture, fit, k],
+            self.size(),
+            &[],
+            &amount,
+        )
+    }
+
+    /// The averages that show how a matte follows from the picture around each pixel,
+    /// their size, and `sigma` at that size.
+    fn guide_means(&mut self, picture: TexId, k: TexId, sigma: f32) -> ([u32; 2], f32, [TexId; 4]) {
         let factor = (sigma / 2.0).floor().clamp(1.0, 16.0) as u32;
         let size = self.size();
         let small = size.map(|s| s.div_ceil(factor));
@@ -1351,17 +1428,17 @@ impl<'a> Builder<'a> {
         if factor > 1 {
             both = self.pass(Op::Down, &[both], small, &[factor], &[]);
         }
-        let sigma = [sigma / factor as f32];
-        let reach = (sigma[0] * 2.5).ceil() as u32;
-        let mut mean = |from, what| {
-            let row = self.pass(Op::GuideMean, &[from], small, &[0, reach, what], &sigma);
-            self.pass(Op::GuideMean, &[row], small, &[1, reach, 0], &sigma)
-        };
-        let means = [0, 1, 2, 3].map(|what| mean(both, what));
-        let fit = self.pass(Op::GuideSolve, &means, small, &[], &[GUIDE_NOISE]);
-        let fit = self.average(fit, sigma[0]);
-        let amount = [(strength * 10.0).min(1.0)];
-        self.pass(Op::GuideApply, &[picture, fit, k], size, &[], &amount)
+        let sigma = sigma / factor as f32;
+        let means = [0, 1, 2, 3].map(|what| self.mean_of(both, sigma, what));
+        (small, sigma, means)
+    }
+
+    /// Gaussian average of what [`Op::GuideMean`] makes of a picture.
+    fn mean_of(&mut self, t: TexId, sigma: f32, what: u32) -> TexId {
+        let size = self.textures[t];
+        let reach = (sigma * 2.5).ceil() as u32;
+        let row = self.pass(Op::GuideMean, &[t], size, &[0, reach, what], &[sigma]);
+        self.pass(Op::GuideMean, &[row], size, &[1, reach, 0], &[sigma])
     }
 
     /// Even out noise in all channels, and keep the edges that any of them has.
