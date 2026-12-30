@@ -349,7 +349,7 @@ impl Instance {
         )?;
         let last = job.frames.max(1) as f64 - 1.0;
         let mut frames = BTreeSet::new();
-        for range in out.doubles(&name("Source")).chunks_exact(2) {
+        for range in out.doubles(&name("Source")).as_chunks::<2>().0 {
             let [from, to] = [range[0].floor(), range[1].ceil()].map(|t| t.clamp(0.0, last));
             if to - from > MOST_FRAMES as f64 {
                 return Err(too_many());
