@@ -21,7 +21,7 @@ pub use depth::{DepthModel, SeeDepth};
 pub use face::{FACE_SIDE, Face, FaceModel, FacePart, FindFaces};
 pub use memory::{Follower, Looks};
 pub use model::{
-    Candidate, Drawn, Elsewhere, Encode, Model, Network, Outline, Prompt, Segment, View,
+    Candidate, Drawn, Elsewhere, Encode, Model, Network, Outline, Prompt, Segment, Study, View,
 };
 pub use recall::{Kept, Memory, Recall, Tracker};
 

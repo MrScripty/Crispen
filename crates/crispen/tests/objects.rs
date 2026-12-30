@@ -29,7 +29,7 @@ impl Segment for ByColor {
     ) -> std::result::Result<View, SegmentError> {
         let step = SIDE / GRID;
         let cell = |i: usize| pixel(i % GRID * step + step / 2, i / GRID * step + step / 2);
-        Ok(View((0..GRID * GRID).flat_map(cell).collect()))
+        Ok(View::Here((0..GRID * GRID).flat_map(cell).collect()))
     }
 
     fn outlines(
@@ -37,7 +37,7 @@ impl Segment for ByColor {
         view: &View,
         prompt: &Prompt,
     ) -> std::result::Result<Vec<Candidate>, SegmentError> {
-        let cells = view.0.as_chunks::<3>().0;
+        let cells = view.here().unwrap().as_chunks::<3>().0;
         let [x, y] = prompt.points[0].map(|v| (v * GRID as f32) as usize);
         let c = cells[y * GRID + x];
         let alike = |p: &[f32; 3]| (0..3).all(|i| (p[i] - c[i]).abs() < 0.1);
@@ -50,7 +50,7 @@ impl Segment for ByColor {
     fn looks(&self, view: &View) -> Option<Looks> {
         const PLACES: usize = 64;
         let step = GRID / PLACES;
-        let cells = view.0.as_chunks::<3>().0;
+        let cells = view.here().unwrap().as_chunks::<3>().0;
         let cell = |i: usize| cells[i / PLACES * step * GRID + i % PLACES * step];
         let places = (0..PLACES * PLACES).flat_map(cell).collect();
         self.looks.then(|| Looks::new(PLACES, places)).flatten()

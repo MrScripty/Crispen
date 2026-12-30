@@ -16,7 +16,7 @@ mod trouble;
 pub use context::{Context, GpuError};
 pub use denoise::{DenoiseError, Denoiser};
 pub use depth::{DEPTH_PICTURE_SIDE, DepthNetwork};
-pub use encoder::{ObjectEncoder, PICTURE_SIDE};
+pub use encoder::{ObjectEncoder, PICTURE_SIDE, Studied};
 pub use memory::{MOST_PICTURES, MOST_POINTERS, ObjectMemory, Remembered};
 pub use outline::{MOST_POINTS, OUTLINE_SIDE, OutlineNetwork, Outlines};
 pub use renderer::{Arrived, Frame, Pending, Pixels, Renderer, ScopeData, Source};

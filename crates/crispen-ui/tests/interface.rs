@@ -1067,7 +1067,7 @@ fn an_object_is_graded_alone_after_a_click() {
             _: usize,
             _: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
         ) -> Result<View, SegmentError> {
-            Ok(View(Vec::new()))
+            Ok(View::Here(Vec::new()))
         }
         fn outlines(&self, _: &View, p: &Prompt) -> Result<Vec<Candidate>, SegmentError> {
             let near = |i: usize, c: f32| ((i as f32 + 0.5) / GRID as f32 - c).abs() < 0.05;

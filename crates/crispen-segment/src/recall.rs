@@ -11,9 +11,7 @@ use crate::choose::{bounds, inner_points, overlap};
 use crate::model::strength;
 use crate::{Drawn, GRID, Prompt, SegmentError, View};
 
-/// Pictures that are remembered besides the first one, and those of which it is only
-/// remembered what the object was like.
-const PICTURES: usize = 6;
+/// Pictures of which it is remembered what the object was like.
 const POINTERS: usize = 15;
 /// Frames between the pictures before the latest one. They show more of what an object can
 /// look like than neighbors would.
@@ -51,6 +49,8 @@ pub trait Memory: Send + Sync {
 /// A model that can draw outlines and has a memory.
 pub struct Recall<'a> {
     pub memory: &'a dyn Memory,
+    /// How many pictures to look back at, besides the first one.
+    pub pictures: usize,
     pub draw: &'a (dyn Fn(&View, &Prompt) -> Result<Drawn, SegmentError> + Sync),
 }
 
@@ -133,7 +133,7 @@ impl<'a> Tracker<'a> {
         let before = self.apart.iter();
         let before = before.filter(|k| latest.is_some_and(|l| l.0 != k.0));
         let pictures: Vec<_> = before.chain(latest).map(|k| &k.1).collect();
-        let pictures = &pictures[pictures.len().saturating_sub(PICTURES)..];
+        let pictures = &pictures[pictures.len().saturating_sub(self.model.pictures)..];
         let age = |f: u32| frame.abs_diff(f);
         let pointers = self.later.iter().rev().map(|(f, k)| (k, age(*f)));
         let pointers: Vec<_> = pointers.collect();
@@ -158,7 +158,10 @@ impl<'a> Tracker<'a> {
             self.apart.push_back(kept.clone());
         }
         self.later.push_back(kept);
-        for (list, most) in [(&mut self.later, POINTERS), (&mut self.apart, PICTURES)] {
+        for (list, most) in [
+            (&mut self.later, POINTERS),
+            (&mut self.apart, self.model.pictures),
+        ] {
             if list.len() > most {
                 list.pop_front();
             }
@@ -185,8 +188,8 @@ mod tests {
 
     fn draw(view: &View, _: &Prompt) -> Result<Drawn, SegmentError> {
         // The second is what is meant. The first is somewhere else.
-        let outlines = [disc(200.0), disc(view.0[0])].concat();
-        let notes = [[view.0[0]; NOTE], [1.0; NOTE], [2.0; NOTE]].concat();
+        let outlines = [disc(200.0), disc(view.here().unwrap()[0])].concat();
+        let notes = [[view.here().unwrap()[0]; NOTE], [1.0; NOTE], [2.0; NOTE]].concat();
         Ok(Drawn {
             scores: vec![0.3, 0.9],
             outlines,
@@ -210,9 +213,9 @@ mod tests {
             given: bool,
         ) -> Result<Kept, String> {
             let on = outline[100 * GRID + 60] > 0.0;
-            let line = format!("{} {on} {} {given}", view.0[0], note[0]);
+            let line = format!("{} {on} {} {given}", view.here().unwrap()[0], note[0]);
             self.0.lock().unwrap().push(line);
-            Ok(Arc::new(view.0[0]))
+            Ok(Arc::new(view.here().unwrap()[0]))
         }
 
         fn recall(
@@ -237,22 +240,23 @@ mod tests {
         let log = Log::default();
         let model = Recall {
             memory: &log,
+            pictures: 3,
             draw: &draw,
         };
         let sides: Vec<f32> = disc(60.0).iter().map(strength).collect();
-        let mut t = Tracker::new(model, 30, &View(vec![60.0]), &sides).unwrap();
+        let mut t = Tracker::new(model, 30, &View::Here(vec![60.0]), &sides).unwrap();
         // Backwards in time.
-        assert_eq!(t.next(29, &View(vec![61.0])).unwrap()[0].0, 29);
-        assert!(t.next(28, &View(vec![-1.0])).unwrap().is_empty());
-        assert!(t.next(27, &View(vec![-1.0])).unwrap().is_empty());
+        assert_eq!(t.next(29, &View::Here(vec![61.0])).unwrap()[0].0, 29);
+        assert!(t.next(28, &View::Here(vec![-1.0])).unwrap().is_empty());
+        assert!(t.next(27, &View::Here(vec![-1.0])).unwrap().is_empty());
         assert_eq!(t.missed(), 2);
-        let back = t.next(26, &View(vec![64.0])).unwrap();
+        let back = t.next(26, &View::Here(vec![64.0])).unwrap();
         assert_eq!(back.iter().map(|b| b.0).collect::<Vec<_>>(), [28, 27, 26]);
         assert!(back[1].1.iter().all(|v| *v == 0.0));
         assert!(back[2].1[100 * GRID + 64] > 0.9 && back[2].1[100 * GRID + 200] < 0.1);
         assert_eq!(t.missed(), 0);
         for f in (0..26).rev() {
-            t.next(f, &View(vec![f as f32 + 40.0])).unwrap();
+            t.next(f, &View::Here(vec![f as f32 + 40.0])).unwrap();
         }
         let log = log.0.into_inner().unwrap();
         assert_eq!(log[0], "60 true 2 true");
@@ -265,7 +269,7 @@ mod tests {
         assert_eq!(log[6], "64 true 2 false");
         assert_eq!(
             log[log.len() - 2],
-            "60 30 [65.0, 60.0, 55.0, 50.0, 45.0, 41.0] 15 [Some((41.0, 1)), Some((55.0, 15))]"
+            "60 30 [50.0, 45.0, 41.0] 15 [Some((41.0, 1)), Some((55.0, 15))]"
         );
     }
 }
