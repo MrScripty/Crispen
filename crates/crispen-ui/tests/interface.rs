@@ -125,6 +125,20 @@ impl Desk {
         }
     }
 
+    /// Install the plug-in from the tests of `crispen-ofx`.
+    #[cfg(all(feature = "ofx", target_os = "linux"))]
+    fn build_plugin(&self, defines: &[&str]) {
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../crispen-ofx/tests/plugin.c");
+        let built = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-w", "-O1"])
+            .args(defines)
+            .args([source, "-o"])
+            .arg(self.dir.join("test.ofx"))
+            .status()
+            .unwrap();
+        assert!(built.success());
+    }
+
     fn frame(&mut self) {
         self.input.time += 1.0 / 60.0;
         let view = self.target.create_view(&Default::default());
@@ -855,21 +869,10 @@ fn agents_and_people_share_one_project() {
 #[test]
 #[cfg(all(feature = "ofx", target_os = "linux"))]
 fn plug_ins_are_nodes_with_a_panel_of_their_own() {
-    use std::process::Command;
     let Some(mut d) = Desk::new("plugins") else {
         return;
     };
-    let built = Command::new("cc")
-        .args(["-shared", "-fPIC", "-w", "-O1"])
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../crispen-ofx/tests/plugin.c"
-        ))
-        .arg("-o")
-        .arg(d.dir.join("test.ofx"))
-        .status()
-        .unwrap();
-    assert!(built.success());
+    d.build_plugin(&[]);
     let a = exr(&d.dir, "sunset.exr", 0.0);
     d.import(&[a]);
     let settings = |d: &Desk| {
@@ -927,6 +930,65 @@ fn plug_ins_are_nodes_with_a_panel_of_their_own() {
     d.drag([147.0, 703.0], [200.0, 703.0]);
     assert!(keys(&d)[0].keys[0].value > 1.0, "{:?}", keys(&d));
     d.shot("13-effect-keyed");
+}
+
+#[test]
+#[cfg(all(feature = "ofx", target_os = "linux"))]
+fn a_slow_plug_in_does_not_freeze_the_window() {
+    use std::time::{Duration, Instant};
+    let Some(mut d) = Desk::new("slow") else {
+        return;
+    };
+    d.build_plugin(&["-DKEYER", "-DSLOW=2500"]);
+    for f in 0..3 {
+        exr(&d.dir, &format!("shot.{f:04}.exr"), 0.0);
+    }
+    let shot = d.dir.join("shot.####.exr");
+    d.import(&[shot]);
+    // It leaves only the left half of the picture.
+    let t = Target::clip(d.shell.app.clip.unwrap());
+    let half = serde_json::json!({"windows": [{
+        "shape": {"kind": "linear", "softness": [0.0, 0.0, 0.0, 0.0]},
+        "center": [0.25, 0.5], "size": [0.25, 1.0]
+    }]});
+    let right = |d: &Desk| {
+        let [x, y] = at(0.8, 0.3).map(|v| v as usize);
+        d.pixels()[y * SIZE[0] as usize + x]
+    };
+    let before = right(&d);
+    {
+        let mut s = lock(&d.session);
+        s.set_params(t, 1, &half, None).unwrap();
+        let fx = s.add_effect(t, None, "org.crispen.test.keyer").unwrap();
+        s.edit_graph(t, |g| g.connect_key(Some(1), fx)).unwrap();
+    }
+    let began = Instant::now();
+    d.frame();
+    let took = began.elapsed();
+    assert!(took < Duration::from_millis(2400), "{took:?}");
+    // Shown without the effect at first, apart from rounding.
+    let now = right(&d);
+    let near = (0..4).all(|c| now[c].abs_diff(before[c]) <= 2);
+    assert!(near, "{now:?} {before:?}");
+    d.shot("26-working");
+    let wait_for = |d: &mut Desk, what: &str, done: &dyn Fn(&Desk) -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(d) {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+            d.frame();
+        }
+    };
+    wait_for(&mut d, "the effect never shows", &|d| {
+        right(d)[..3].iter().all(|v| *v < 4)
+    });
+    // Playback waits for every frame instead of skipping them all.
+    d.key(Key::Space, Mods::default());
+    for frame in [1, 2] {
+        wait_for(&mut d, "playback stands still", &|d| {
+            d.shell.app.frame == frame
+        });
+    }
 }
 
 /// What an HDR screen would receive, checked against known light levels.

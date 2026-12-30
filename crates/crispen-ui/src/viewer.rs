@@ -99,6 +99,8 @@ pub(crate) struct Viewer {
     error: Option<String>,
     /// When to try again after an error of the graphics card, which may pass.
     pub again: Option<f64>,
+    /// The picture lacks effects that are still being worked out.
+    pub unfinished: bool,
 }
 
 const MODES: [&str; 7] = [
@@ -149,11 +151,14 @@ impl Viewer {
     }
     /// The shown picture, if it is the finished frame as it will be exported.
     pub fn finished(&self) -> Option<&Rendered> {
-        self.image.as_ref().filter(|_| {
-            self.drawn
-                .as_ref()
-                .is_some_and(|d| d.view == FrameView::Final)
-        })
+        self.image
+            .as_ref()
+            .filter(|_| !self.unfinished)
+            .filter(|_| {
+                self.drawn
+                    .as_ref()
+                    .is_some_and(|d| d.view == FrameView::Final)
+            })
     }
 }
 
@@ -342,6 +347,13 @@ impl App {
             self.move_in_scene(ui, s, &p, r, image, &info);
         }
         self.hint(ui, foot);
+        if self.viewer.unfinished {
+            let text = "Working on an effect";
+            let w = ui.d.text_width(text, NORMAL) + 20.0;
+            let b = rect(r.right() - w - 10.0, r.y + 10.0, w, 24.0);
+            ui.d.fill(b, 5.0, HOVER);
+            ui.d.text(b, text, NORMAL, BRIGHT, Align::Center);
+        }
         ui.d.pop_clip();
     }
 
@@ -373,12 +385,14 @@ impl App {
             eyes: v.eyes,
             hdr: self.hdr.on,
         };
-        let due = v.again.is_some_and(|t| t <= self.now);
+        let mut due = v.again.is_some_and(|t| t <= self.now);
+        due &= !(v.unfinished && s.engine().working());
         if v.drawn.as_ref() == Some(&request) && !due {
             return;
         }
-        let had_trouble = v.again.take().is_some();
+        let had_trouble = v.again.take().is_some() && !v.unfinished;
         let mut o = FrameOptions::fit(size[0], size[1]);
+        o.quick = true;
         o.output = stand_in;
         o.eyes = v.eyes;
         v.pixels = None;
@@ -390,6 +404,7 @@ impl App {
                 failed.push(e);
             }
         }
+        v.unfinished = s.engine().unfinished();
         let other = match v.compare {
             None => Ok(None),
             Some(None) => s
@@ -401,10 +416,17 @@ impl App {
             Ok(f) => v.other = f,
             Err(e) => failed.push(e),
         }
+        v.unfinished |= s.engine().unfinished();
         v.drawn = Some(request);
         v.error = failed.last().map(ToString::to_string);
         if failed.iter().any(|e| matches!(e, crispen::Error::Gpu(_))) {
             v.again = Some(self.now + 2.0);
+        } else if v.unfinished {
+            v.again = Some(self.now + 0.05);
+            // Playback goes on when this frame is complete.
+            if let Some(from) = &mut self.playing {
+                *from = (self.now, self.frame);
+            }
         } else if had_trouble {
             // These had no memory either.
             self.thumbs.clear();

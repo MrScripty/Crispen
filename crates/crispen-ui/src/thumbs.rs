@@ -69,6 +69,11 @@ impl Thumbs {
             },
         );
         painter.set_thumb(slot, &picture(s, of, frame));
+        if s.engine().unfinished()
+            && let Some(e) = self.entries.get_mut(&of)
+        {
+            e.stamp = 0;
+        }
         true
     }
 
@@ -84,6 +89,7 @@ impl Thumbs {
 
 fn picture(s: &mut Session, of: Subject, frame: u32) -> Vec<u8> {
     let mut o = FrameOptions::fit(THUMB[0], THUMB[1]);
+    o.quick = true;
     if let Some(space) = super::app::substitute_display(&s.project().color.output) {
         o.output = Some(space);
     }

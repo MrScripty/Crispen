@@ -34,6 +34,8 @@ const SMALLEST_TILE: usize = 256;
 const MEMORY: u64 = 1_200 << 20;
 /// Work handed to the GPU at once, so that the system stays responsive.
 const LAYERS_AT_ONCE: usize = 8;
+/// The same while others want to use the graphics card as well.
+const LAYERS_IN_BACKGROUND: usize = 2;
 
 /// The network goes wrong below black, where noise and wide colors reach, so it
 /// sees pictures brighter by this. What is darker still is left alone.
@@ -351,16 +353,27 @@ impl Denoiser {
     /// Remove noise with a standard deviation of `level` from code values.
     /// Transparency stays as it is.
     pub fn run(&self, image: &Image, level: f32) -> Result<Image, GpuError> {
-        self.run_in_tiles(image, level, self.largest_tile)
+        self.run_in_tiles(image, level, self.largest_tile, false)
     }
 
-    fn run_in_tiles(&self, image: &Image, level: f32, tile: usize) -> Result<Image, GpuError> {
+    /// The same, but the graphics card stays free for other work in between.
+    pub fn run_in_background(&self, image: &Image, level: f32) -> Result<Image, GpuError> {
+        self.run_in_tiles(image, level, self.largest_tile, true)
+    }
+
+    fn run_in_tiles(
+        &self,
+        image: &Image,
+        level: f32,
+        tile: usize,
+        background: bool,
+    ) -> Result<Image, GpuError> {
         let size = [image.width as usize, image.height as usize];
         let [columns, rows] = size.map(|n| cut(n, tile));
         let mut out = image.clone();
         for row in &rows {
             for column in &columns {
-                let done = self.tile(image, level, [column, row])?;
+                let done = self.tile(image, level, [column, row], background)?;
                 let width = column.size;
                 for y in row.keep.clone() {
                     for x in column.keep.clone() {
@@ -381,6 +394,7 @@ impl Denoiser {
         image: &Image,
         level: f32,
         [column, row]: [&Span; 2],
+        background: bool,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
         let tile = [column.size, row.size];
         let border = self.border;
@@ -471,19 +485,36 @@ impl Denoiser {
             encoder.clear_buffer(values, input.len() as u64 * group_size, None);
             queue.submit([encoder.finish()]);
         }
-        for (n, steps) in self.steps.chunks(LAYERS_AT_ONCE).enumerate() {
+        let at_once = match background {
+            true => LAYERS_IN_BACKGROUND,
+            false => LAYERS_AT_ONCE,
+        };
+        let mut before = None;
+        for (n, steps) in self.steps.chunks(at_once).enumerate() {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
             for (i, s) in steps.iter().enumerate() {
                 pass.set_pipeline(&self.pipelines[s.kind as usize]);
-                pass.set_bind_group(0, &group, &[((n * LAYERS_AT_ONCE + i) * stride) as u32]);
+                pass.set_bind_group(0, &group, &[((n * at_once + i) * stride) as u32]);
                 let [w, h] = s.kind.pixels();
                 let [w, h] = [(tile[0], w), (tile[1], h)]
                     .map(|(n, pixels)| (n >> s.level).div_ceil(pixels) as u32);
                 pass.dispatch_workgroups(w, h, s.layers as u32);
             }
             drop(pass);
-            queue.submit([encoder.finish()]);
+            let handed_in = queue.submit([encoder.finish()]);
+            if !background {
+                continue;
+            }
+            // Only little of it waits in line.
+            if let Some(submission_index) = before.replace(handed_in) {
+                let wait = wgpu::PollType::Wait {
+                    submission_index,
+                    timeout: None,
+                };
+                let waited = device.poll(wait);
+                waited.map_err(|e| GpuError::Readback(e.to_string()))?;
+            }
         }
         let start = Slot::Output.start(tile, border);
         let halves = self
@@ -734,7 +765,7 @@ mod tests {
                 off(&noise, &clean)
             );
             assert!(whole.pixels.iter().all(|p| p[3] == 0.5));
-            let tiled = d.run_in_tiles(&noise, 0.06, SMALLEST_TILE).unwrap();
+            let tiled = d.run_in_tiles(&noise, 0.06, SMALLEST_TILE, false).unwrap();
             assert!(off(&tiled, &whole) < 3e-4, "{}", off(&tiled, &whole));
             // What ONNX Runtime makes of the same picture.
             for (x, y, want) in REFERENCE {

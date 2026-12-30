@@ -3,6 +3,7 @@
  *
  * With KEYER defined it is another one, which gives the mean of the frames up to `reach`
  * away, multiplied by the key that is connected to its `Matte`, with that as alpha. */
+#include <unistd.h>
 #include <string.h>
 
 typedef struct { void *host; const void *(*fetch)(void *, const char *, int); } Host;
@@ -110,6 +111,9 @@ static int keyer(const char *action, void *effect, void *in, void *out) {
         return 0;
     }
     if (strcmp(action, "OfxImageEffectActionRender")) return 14;
+#ifdef SLOW
+    usleep(SLOW * 1000);
+#endif
     int window[4], row = 0, key_row = 0, count = 0;
     get_double(in, "OfxPropTime", &time);
     get_ints(in, "OfxImageEffectPropRenderWindow", 4, window);

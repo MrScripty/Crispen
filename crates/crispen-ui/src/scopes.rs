@@ -84,14 +84,23 @@ impl App {
         let space = s.project().color.output.space;
         let size = self.viewer.finished().map_or([0, 0], |f| f.size());
         let key = (s.revision(), clip, self.frame, size[0], size[1]);
-        if self.scopes.measured == Some(key) {
+        // Without its effects, the picture says little.
+        if self.scopes.measured == Some(key) || self.viewer.unfinished {
             return;
         }
         // The picture on screen will do if it is the finished one.
         let direct = self.stand_in(&s.project().color.output).is_none();
         let frame = match self.viewer.finished().filter(|_| direct) {
             Some(f) => Ok(f.clone()),
-            None => s.render(clip, self.frame, &FrameOptions::fit(1920, 1080)),
+            None => {
+                let mut o = FrameOptions::fit(1920, 1080);
+                o.quick = true;
+                let f = s.render(clip, self.frame, &o);
+                if s.engine().unfinished() {
+                    return;
+                }
+                f
+            }
         };
         self.scopes.data = frame
             .ok()

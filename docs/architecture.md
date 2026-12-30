@@ -164,6 +164,13 @@ and back. Before a frame is planned, plug-ins are asked which other frames they 
 and the plan then has them rendered up to that node. A key that is connected to the node
 goes along, and the alpha that comes back is the node's own key.
 
+Results of effects are kept, up to 1 GB, and found again by what went in, so a change
+after an effect does not run it again. With `FrameOptions::quick`, which the window uses,
+slow effects run on a thread of their own: the picture comes without them, and
+`Engine::unfinished` says that it should be rendered again. AI noise reduction then hands
+its work to the GPU in small portions, so that drawing gets its turn in between. The API
+and exports always wait.
+
 Blackmagic RAW is developed by Blackmagic's library, loaded when the first clip is
 opened, into its own wide-gamut log encoding. From there it is a clip like any
 other. Raw settings are part of the clip, not of a grade.

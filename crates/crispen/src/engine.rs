@@ -54,6 +54,9 @@ pub struct FrameOptions {
     pub unframed: bool,
     /// Render for another display than the project's.
     pub output: Option<OutputTransform>,
+    /// Do not wait for slow effects. They are worked out in the background, and the
+    /// picture comes without them until they are ready. [`Engine::unfinished`] tells.
+    pub quick: bool,
 }
 
 impl FrameOptions {
@@ -129,10 +132,7 @@ pub struct Engine {
     live: HashMap<PathBuf, Live>,
     #[cfg(feature = "gpu")]
     pub(crate) stages: HashMap<PathBuf, crate::scene::Stage>,
-    #[cfg(feature = "ofx")]
-    effects: crispen_ofx::Effects,
-    #[cfg(feature = "gpu")]
-    denoise: crate::effects::Denoise,
+    effects: crate::effects::Effects,
 }
 
 /// The grades and settings that turn one source frame into a picture.
@@ -194,10 +194,7 @@ impl Engine {
             live: HashMap::new(),
             #[cfg(feature = "gpu")]
             stages: HashMap::new(),
-            #[cfg(feature = "ofx")]
-            effects: crispen_ofx::Effects::default(),
-            #[cfg(feature = "gpu")]
-            denoise: Default::default(),
+            effects: Default::default(),
         }
     }
 
@@ -220,12 +217,7 @@ impl Engine {
         for (path, s) in &self.stages {
             new.stages.insert(path.clone(), s.sibling());
         }
-        #[cfg(feature = "gpu")]
-        {
-            new.denoise = self.denoise.sibling();
-        }
-        #[cfg(feature = "ofx")]
-        let new = new.with_plugins(self.plugins().clone());
+        new.effects = self.effects.sibling();
         new
     }
 
@@ -310,7 +302,7 @@ impl Engine {
     /// Use other OpenFX plug-ins than the ones installed on the machine.
     #[cfg(feature = "ofx")]
     pub fn with_plugins(mut self, registry: Arc<crispen_ofx::Registry>) -> Self {
-        self.effects = crispen_ofx::Effects::new(registry);
+        self.effects.set_registry(registry);
         self
     }
 
@@ -600,6 +592,7 @@ impl Engine {
     /// Render a frame. If the graphics card runs out of memory, everything kept there is
     /// let go before a second attempt.
     pub(crate) fn render(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
+        self.effects.begin(o.quick);
         #[cfg(feature = "gpu")]
         for last in [false, true] {
             let Backend::Gpu(r) = &self.backend else {
@@ -620,11 +613,22 @@ impl Engine {
         self.render_eyes(shot, o)
     }
 
+    /// Whether the last picture lacks effects that are still being worked out. Render it
+    /// again later. Only happens with [`FrameOptions::quick`].
+    pub fn unfinished(&self) -> bool {
+        self.effects.unfinished()
+    }
+
+    /// Whether an effect is being worked out in the background.
+    pub fn working(&self) -> bool {
+        self.effects.busy()
+    }
+
     #[cfg(feature = "gpu")]
     fn let_go(&mut self) {
         self.cache.clear();
         self.stages.clear();
-        self.denoise = Default::default();
+        self.effects.let_go();
         if let Backend::Gpu(r) = &mut self.backend {
             r.clear();
         }
@@ -814,11 +818,8 @@ impl Engine {
         for n in nodes.filter(|n| n.enabled) {
             let Some(effect) = n.effect() else { continue };
             let keyed = n.key_input.is_some();
-            let frames = self
-                .effects
-                .frames(&effect.plugin, &effect.params, job, keyed);
-            // One that cannot run says so if its node is rendered.
-            if let Some(frames) = frames.ok().filter(|f| !f.is_empty()) {
+            let frames = self.effects.frames(effect, job, keyed);
+            if !frames.is_empty() {
                 let effect = effect.clone();
                 all.push(EffectReach { effect, frames });
             }
@@ -835,21 +836,20 @@ impl Engine {
             pixels: PixelBuffer::F32(image.pixels),
             space: None,
         })?;
+        self.effects.begin(false);
         self.run(&plan(request)?, &[data], 1, 24.0)
     }
 
     fn run(&mut self, p: &Plan, sources: &[Loaded], frames: u32, fps: f64) -> Result<Rendered> {
         let mut host = crate::effects::Host {
-            #[cfg(feature = "ofx")]
-            plugins: &mut self.effects,
+            effects: &mut self.effects,
             #[cfg(feature = "gpu")]
-            denoise: match &self.backend {
-                Backend::Gpu(r) => Some((&mut self.denoise, r.context().clone())),
+            gpu: match &self.backend {
+                Backend::Gpu(r) => Some(r.context().clone()),
                 Backend::Cpu => None,
             },
             frames,
             fps,
-            unused: Default::default(),
         };
         // Sources are placed by the same engine, so all are of one kind.
         match &mut self.backend {
