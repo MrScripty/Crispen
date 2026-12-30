@@ -112,6 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 shape: WindowShape::Curve {
                     points,
                     softness: 0.1,
+                    inside: 0.1,
                 },
                 size: [0.4, 0.4],
                 ..Default::default()

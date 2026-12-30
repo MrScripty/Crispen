@@ -2821,10 +2821,18 @@ impl<'a> Builder<'a> {
         let (kind, soft, outline) = match &w.shape {
             WindowShape::Linear { softness } => (0.0, *softness, Vec::new()),
             WindowShape::Circle { softness } => (1.0, [*softness; 4], Vec::new()),
-            WindowShape::Polygon { points, softness } => (2.0, [*softness; 4], points.clone()),
-            WindowShape::Curve { points, softness } => (
+            WindowShape::Polygon {
+                points,
+                softness,
+                inside,
+            } => (2.0, [*softness, *inside, 0.0, 0.0], points.clone()),
+            WindowShape::Curve {
+                points,
+                softness,
+                inside,
+            } => (
                 2.0,
-                [*softness; 4],
+                [*softness, *inside, 0.0, 0.0],
                 curve_lines(points, size.map(|s| s * height)),
             ),
             WindowShape::Gradient { softness } => (3.0, [*softness; 4], Vec::new()),

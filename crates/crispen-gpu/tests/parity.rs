@@ -324,6 +324,7 @@ fn every_tool_matches_the_reference() {
                     shape: WindowShape::Polygon {
                         points: vec![[-1.0, -1.0], [1.0, -0.6], [0.3, 0.2], [0.9, 1.0]],
                         softness: 0.03,
+                        inside: 0.2,
                     },
                     size: [0.4, 0.4],
                     ..Default::default()
@@ -357,6 +358,7 @@ fn every_tool_matches_the_reference() {
             let outline = WindowShape::Polygon {
                 points: corners,
                 softness: 0.03,
+                inside: 0.0,
             };
             let gradient = WindowShape::Gradient { softness: 0.4 };
             c.windows = vec![
@@ -599,6 +601,7 @@ fn every_tool_matches_the_reference() {
                         [0.0, 0.9, 0.7, 0.1, 0.0, 0.0],
                     ],
                     softness: 0.08,
+                    inside: 0.08,
                 },
                 size: [0.3, 0.35],
                 rotation: 25.0,

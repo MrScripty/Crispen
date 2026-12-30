@@ -70,7 +70,8 @@ and everything runs on the CPU.
   pins; color slice with balance and depth;
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
-  curve and gradient windows that follow what is under them, also in perspective; objects selected with a click and
+  curve and gradient windows, soft inside and outside by different widths where drawn,
+  that follow what is under them, also in perspective; objects selected with a click and
   followed through the shot, also after they were hidden; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
@@ -318,6 +319,9 @@ Crispen differs from Resolve on purpose here:
 
 - An object mask and a connected key limit each other, as all selections of a node do,
   unless Add is on. Resolve adds them when the node has no window.
+- Polygon windows are soft inside and outside the line by widths of their own, as in
+  Resolve. With the same widths, five of them differed by up to 0.012 inside the soft
+  edges, corners included. Its softness 1 is 0.164 here.
 - The soft edge of a curve window is equally wide all round and smooth. Resolve fades
   between two outlines, so the width changes along the edge, and it follows the pixel
   grid; that makes a difference of about 0.02 inside the soft edge.

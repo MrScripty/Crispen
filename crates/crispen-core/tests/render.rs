@@ -351,6 +351,73 @@ fn a_window_limits_the_grade_and_an_outside_node_gets_the_rest() {
 }
 
 #[test]
+fn a_drawn_window_is_soft_by_another_width_inside_than_outside() {
+    // Black to white by the window's strength, from its left edge at x = 50.
+    let edge = |shape: serde_json::Value| {
+        let src = Image::from_fn(200, 200, |_, _| [0.0, 0.0, 0.0, 1.0]);
+        let g = edited(|c| {
+            c.primaries.offset.master = 0.5;
+            c.windows.push(Window {
+                shape: serde_json::from_value(shape).unwrap(),
+                ..Default::default()
+            });
+        });
+        let out = srgb(&g, &src);
+        let full = out.at(100, 100)[0];
+        [30, 39, 49, 50, 55, 60, 70].map(|x| out.at(x, 100)[0] / full)
+    };
+    let corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    let both = edge(serde_json::json!({"kind": "polygon", "points": corners, "softness": 0.1}));
+    // Half of 0.1 of 200 lines on each side.
+    assert_eq!((both[1], both[5]), (0.0, 1.0), "{both:?}");
+    let points = corners.map(|[x, y]| [x, y, 0, 0, 0, 0]);
+    let sides = edge(serde_json::json!(
+        {"kind": "curve", "points": points, "softness": 0.0, "inside": 0.2}
+    ));
+    assert_eq!(sides[..3], [0.0; 3], "{sides:?}");
+    assert!(sides[3] > 0.2 && sides[3] < both[3], "{sides:?}");
+    assert!(sides[4] < both[4] && sides[5] < 0.99, "{sides:?}");
+    assert_eq!(sides[6], 1.0);
+}
+
+#[test]
+fn a_window_stays_the_same_when_it_becomes_a_curve() {
+    let src = Image::from_fn(200, 200, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let picture = |shape: &WindowShape| {
+        let g = edited(|c| {
+            c.primaries.saturation = 0.5;
+            c.primaries.gain.master = 1.3;
+            c.windows.push(Window {
+                shape: shape.clone(),
+                size: [0.3, 0.3],
+                rotation: 20.0,
+                ..Default::default()
+            });
+        });
+        srgb(&g, &src)
+    };
+    let points = vec![[-1.0, -1.0], [1.0, -0.5], [0.4, 1.0]];
+    for shape in [
+        WindowShape::Circle { softness: 0.04 },
+        WindowShape::Linear { softness: [0.0; 4] },
+        WindowShape::Polygon {
+            points,
+            softness: 0.1,
+            inside: 0.02,
+        },
+    ] {
+        let (before, after) = (picture(&shape), picture(&shape.as_curve().unwrap()));
+        for y in 0..200 {
+            for x in 0..200 {
+                let (a, b) = (before.at(x, y)[0], after.at(x, y)[0]);
+                assert!((a - b).abs() < 0.03, "{shape:?} at {x}, {y}: {a} and {b}");
+            }
+        }
+    }
+    assert!(WindowShape::Gradient { softness: 0.1 }.as_curve().is_none());
+}
+
+#[test]
 fn hsl_qualifier_isolates_a_hue() {
     let src = Image::from_fn(3, 1, |x, _| {
         [

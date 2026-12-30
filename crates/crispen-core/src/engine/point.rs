@@ -840,7 +840,8 @@ fn band(q: Params, at: usize, x: f32) -> f32 {
     ramp(q.f(at), q.f(at + 1), x) * (1.0 - ramp(q.f(at + 2), q.f(at + 3), x))
 }
 
-pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+/// How far a point is from a straight line between two others.
+pub fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (pa, ba) = ([p[0] - a[0], p[1] - a[1]], [b[0] - a[0], b[1] - a[1]]);
     let along = pa[0] * ba[0] + pa[1] * ba[1];
     let h = (along / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9)).clamp(0.0, 1.0);
@@ -998,7 +999,7 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
     let (sx, sy) = (q.f(w + window::SIZE), q.f(w + window::SIZE + 1));
     let across = [fine[0], fine[0], fine[1], fine[1]];
     let soft = |i: usize| q.f(w + window::SOFT + i).max(across[i]);
-    let round = q.f(w + window::SOFT).max(fine[0].max(fine[1]));
+    let [round, inner] = [0, 1].map(|i| q.f(w + window::SOFT + i).max(fine[0].max(fine[1])));
     let m = match q.u(w + window::KIND) {
         0 => {
             edge(u + sx, soft(0))
@@ -1024,7 +1025,8 @@ fn window_mask(q: Params, w: usize, s: Site) -> f32 {
                     q.u(w + window::COUNT) as usize,
                     [u, v],
                 );
-                1.0 - edge(d, round)
+                let side = if d > 0.0 { round } else { inner };
+                1.0 - edge(d, side)
             }
         }
         _ => edge(v, round),

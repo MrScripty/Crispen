@@ -654,7 +654,9 @@ fn window_mask(w: u32, site: vec2<f32>, height: f32) -> f32 {
             let at = vec2<f32>(u, v);
             let bounds = p4(w + W_BOUNDS);
             if all(at >= bounds.xy) && all(at <= bounds.zw) {
-                m = 1.0 - edge(polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at), round);
+                let d = polygon_distance(pu(w + W_POINTS), pu(w + W_COUNT), at);
+                let inner = max(P[w + W_SOFT + 1u], max(fine.x, fine.y));
+                m = 1.0 - edge(d, select(inner, round, d > 0.0));
             }
         }
         default: { m = edge(v, round); }

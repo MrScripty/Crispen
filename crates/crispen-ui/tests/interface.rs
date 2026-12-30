@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crispen::core::color::{ColorSpace, Transfer};
-use crispen::core::grade::{Corrector, KeyShape, QualifierMode};
+use crispen::core::grade::{Corrector, KeyShape, QualifierMode, WindowShape};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::{Engine, Keeper, Session, Target};
@@ -859,6 +859,27 @@ fn grading_with_the_mouse() {
     }
     assert_eq!(d.grade().windows.len(), 2);
     d.shot("14-polygon");
+    // Each side of its line is soft by a width of its own. As a curve it stays the same.
+    let target = Target::clip(d.shell.app.clip.unwrap());
+    let node = d.shell.app.node;
+    let soften = |c: &mut Corrector| {
+        if let WindowShape::Polygon {
+            softness, inside, ..
+        } = &mut c.windows[1].shape
+        {
+            (*inside, *softness) = (0.02, 0.12);
+        }
+    };
+    lock(&d.session)
+        .edit_node(target, node, None, soften)
+        .unwrap();
+    d.settle();
+    d.shot("14-soft-sides");
+    d.click(1083.0, 785.0);
+    assert!(matches!(
+        d.grade().windows[1].shape,
+        WindowShape::Curve { .. }
+    ));
 
     // Choose false color from a menu, then compare with the ungraded frame.
     d.click(402.0, 49.0);

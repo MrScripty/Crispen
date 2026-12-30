@@ -1274,10 +1274,22 @@ impl App {
                     );
                 }
             }
-            WindowShape::Circle { softness }
-            | WindowShape::Polygon { softness, .. }
-            | WindowShape::Curve { softness, .. }
-            | WindowShape::Gradient { softness } => {
+            WindowShape::Polygon {
+                softness, inside, ..
+            }
+            | WindowShape::Curve {
+                softness, inside, ..
+            } => {
+                let sides = [
+                    ("Soft in", "inside", inside),
+                    ("Soft out", "softness", softness),
+                ];
+                for (j, (name, field, value)) in sides.into_iter().enumerate() {
+                    let path = path(&format!("shape.{field}"));
+                    ui.field(row.column(j, 3, 12.0), name, &path, value, &soft);
+                }
+            }
+            WindowShape::Circle { softness } | WindowShape::Gradient { softness } => {
                 ui.field(
                     row.column(0, 3, 12.0),
                     "Softness",
@@ -1296,7 +1308,7 @@ impl App {
         ];
         let now = modes.iter().position(|m| m.1 == w.mode).unwrap_or(0);
         if let Some(j) = ui.dropdown(
-            row.column(0, 3, 8.0),
+            row.column(0, 4, 8.0),
             "window mode",
             modes[now].0,
             || modes.map(|m| m.0.to_owned()).to_vec(),
@@ -1304,10 +1316,16 @@ impl App {
         ) {
             w.mode = modes[j].1;
         }
-        if ui.toggle(row.column(1, 3, 8.0), "Invert", w.invert) {
+        if ui.toggle(row.column(1, 4, 8.0), "Invert", w.invert) {
             w.invert ^= true;
         }
-        let remove = ui.button(row.column(2, 3, 8.0), "Delete");
+        let curve = w.shape.as_curve();
+        if ui.button_if(row.column(2, 4, 8.0), "To curve", curve.is_some())
+            && let Some(curve) = curve
+        {
+            w.shape = curve;
+        }
+        let remove = ui.button(row.column(3, 4, 8.0), "Delete");
         r.take_top(12.0);
         let text = match w.track.len() {
             0 => "Tracker: follow the content under the window".to_owned(),
