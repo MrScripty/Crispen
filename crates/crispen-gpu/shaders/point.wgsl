@@ -762,6 +762,37 @@ fn grain(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     return x + P[b + N_GRAIN] * (0.25 + 3.0 * y * (1.0 - y)) * mix(vec3<f32>(grey), n, P[b + N_GRAIN_SAT]);
 }
 
+fn film_look(b: u32, m: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
+    var o = x;
+    let stops = P[m + M_VIGNETTE];
+    var light = P[m + M_LIGHT];
+    if stops != 0.0 {
+        // 1 in the corners, whatever the shape of the picture.
+        let q = 2.0 * site / vec2<f32>(height * P[m + M_ASPECT], height) - 1.0;
+        let start = P[m + M_FROM];
+        let t = clamp((sqrt(dot(q, q) * 0.5) - start) / (1.0 - start), 0.0, 1.0);
+        light *= exp2(-stops * t * t * (3.0 - 2.0 * t));
+    }
+    if light != 1.0 {
+        let space = tf(b + N_TF);
+        o = encode(space, decode(space, o) * light);
+    }
+    // More dye takes light from the weaker channels; strong colors have most of it.
+    let gap = max(o.x, max(o.y, o.z)) - o;
+    o -= gap * P[m + M_RICHNESS] * exp(-3.0 * gap);
+    let black = P[m + M_BLACK];
+    let pivot = P[m + M_PIVOT];
+    let silver = P[m + M_BLEACH];
+    let y0 = dot(LUMA, o);
+    o = mix(o, vec3<f32>(y0), 0.6 * silver) + 0.5 * silver * (y0 - pivot);
+    let y = dot(LUMA, o);
+    let dark = y < pivot;
+    let side = min(select((y - pivot) / (1.0 - pivot), (pivot - y) / (pivot - black), dark), 1.0);
+    o += p3(select(m + M_HIGHLIGHTS, m + M_SHADOWS, dark)) * side * (2.0 - side);
+    let low = 1.0 - clamp((o - black) / (pivot - black), vec3<f32>(0.0), vec3<f32>(1.0));
+    return o + 0.6 * P[m + M_FADE] * (pivot - black) * low * sqrt(low);
+}
+
 fn lut_3d(at: u32, n: u32, x: vec3<f32>) -> vec3<f32> {
     let p = clamp(x, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1u);
     let i = min(vec3<u32>(p), vec3<u32>(n - 2u));
@@ -794,6 +825,8 @@ fn lut_1d(at: u32, n: u32, x: vec3<f32>) -> vec3<f32> {
 fn finish(b: u32, graded: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     let flags = pu(b + N_FLAGS);
     var o = graded;
+    let look = pu(b + N_FILM);
+    if look != 0u { o = film_look(b, look, o, site, height); }
     if (flags & F_GRAIN) != 0u { o = grain(b, o, site, height); }
     let transform = pu(b + N_TRANSFORM);
     if transform != 0u { o = output_transform(transform, o); }

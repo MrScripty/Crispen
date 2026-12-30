@@ -85,6 +85,8 @@ and everything runs on the CPU.
   dirt and flicker removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth
+- **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
+  flicker and gate weave, with looks to start from
 - **Keying cleanup** despill for green, blue and other screens
 - **Recovery** copies of unsaved work every few seconds, offered at the next start after
   a crash or a power cut

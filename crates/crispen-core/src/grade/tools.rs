@@ -1553,6 +1553,49 @@ params! {
 }
 
 params! {
+    /// What film and its print do to a picture, after the node's other tools and before
+    /// the grain. Made for a node that works in a logarithmic space, like the
+    /// timeline's own. Goes well with `grain`, `mist`, and `glow` in red as halation.
+    FilmLook {
+        /// 0..1, colors gain strength by getting darker, as dyes do. Below 0 they fade.
+        richness: f32 = 0.0,
+        /// 0..1, leaves silver in the print: more contrast and less color.
+        bleach_bypass: f32 = 0.0,
+        /// 0..1, lifts the blacks like an old print.
+        fade: f32 = 0.0,
+        /// 0..1, tints shadows and highlights. Mid grey and brightness stay.
+        split_tone: f32 = 0.0,
+        /// Hues of the two tints: 0 is red, 0.333 green and 0.667 blue.
+        shadow_hue: f32 = 0.53,
+        highlight_hue: f32 = 0.12,
+        /// Stops by which the corners are darker, or below 0 brighter.
+        vignette: f32 = 0.0,
+        /// Where the vignette starts: 0 is the middle and 1 the corners.
+        vignette_size: f32 = 0.3,
+        /// 0..1, light that changes a little with every frame.
+        flicker: f32 = 0.0,
+        /// 0..1, film that does not lie still in the gate. Enlarges the picture
+        /// slightly, so that its edges stay out of sight.
+        weave: f32 = 0.0,
+    }
+}
+
+impl FilmLook {
+    /// Whether it changes pixels where they are.
+    pub fn changes_color(&self) -> bool {
+        let used = [
+            self.richness,
+            self.bleach_bypass,
+            self.fade,
+            self.split_tone,
+            self.vignette,
+            self.flicker,
+        ];
+        used != [0.0; 6]
+    }
+}
+
+params! {
     /// Film grain, strongest in the midtones.
     Grain {
         amount: f32 = 0.0,
@@ -1628,6 +1671,7 @@ params! {
         lens_blur: LensBlur = LensBlur::default(),
         glow: Glow = Glow::default(),
         mist: Mist = Mist::default(),
+        film: FilmLook = FilmLook::default(),
         grain: Grain = Grain::default(),
         transform: Option<SpaceTransform> = None,
         lut: Option<LutRef> = None,
@@ -1780,6 +1824,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "lens_blur": LensBlur,
         "glow": Glow,
         "mist": Mist,
+        "film": FilmLook,
         "grain": Grain,
         "transform": SpaceTransform,
         "lut": LutRef,

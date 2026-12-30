@@ -579,6 +579,24 @@ fn nodes_are_copied_and_shared() {
 }
 
 #[test]
+fn a_film_look_is_chosen_and_changed() {
+    let Some(mut d) = Desk::new("film") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    // The Film tab, then the first look.
+    d.click(377.0, 635.0);
+    d.click(65.0, 670.0);
+    d.settle();
+    let look = d.grade();
+    assert!(look.film.richness > 0.0 && look.grain.amount > 0.0 && look.glow.amount > 0.0);
+    d.shot("31-film");
+    d.click(585.0, 670.0);
+    assert_eq!(d.grade(), Corrector::default());
+}
+
+#[test]
 fn nodes_are_folded_into_a_compound() {
     let Some(mut d) = Desk::new("compound") else {
         return;
