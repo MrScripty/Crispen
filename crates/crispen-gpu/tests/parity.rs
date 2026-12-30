@@ -126,6 +126,7 @@ fn compare(r: &mut Renderer, c: &Case, luts: &LutLibrary) -> Option<String> {
         frames: 1,
     };
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&c.graph],
         luts,
         source_size: size,
@@ -845,6 +846,7 @@ fn scopes_and_quantized_readback_match_the_reference() {
     let g = NodeGraph::default();
     let size = [src.width, src.height];
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &l,
         source_size: size,
@@ -926,6 +928,7 @@ fn video_planes_convert_like_the_cpu() {
             };
             let converted = f.to_image(&data, w, h);
             let rq = RenderRequest {
+                reach: &[],
                 graphs: &[&NodeGraph::default()],
                 luts: &LutLibrary::default(),
                 source_size: [w, h],
@@ -1136,6 +1139,7 @@ fn transparent_prores_frames_keep_alpha_exactly() {
 fn plan_of_nothing(w: u32, h: u32) -> crispen_core::engine::plan::Plan {
     let size = [w, h];
     plan(&RenderRequest {
+        reach: &[],
         graphs: &[&NodeGraph::default()],
         luts: &LutLibrary::default(),
         source_size: size,
@@ -1160,12 +1164,26 @@ fn plan_of_nothing(w: u32, h: u32) -> crispen_core::engine::plan::Plan {
 
 #[test]
 fn several_frames_and_effects_match_the_cpu() {
-    use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost};
+    use crispen_core::engine::plan::{
+        EffectCall, EffectError, EffectHost, EffectInput, EffectReach,
+    };
     use crispen_core::grade::graph::Effect;
     struct Swap;
     impl EffectHost for Swap {
-        fn run(&mut self, _: &EffectCall, mut i: Image) -> Result<Image, EffectError> {
+        fn run(&mut self, _: &EffectCall, i: EffectInput) -> Result<Image, EffectError> {
+            let EffectInput {
+                picture: mut i,
+                key,
+                others,
+            } = i;
             i.pixels.iter_mut().for_each(|p| p.swap(0, 2));
+            // What else the node gets shows in the result.
+            assert_eq!(others.iter().map(|o| o.0).collect::<Vec<_>>(), [3, 5]);
+            let key = key.expect("a key is connected");
+            for (n, p) in i.pixels.iter_mut().enumerate() {
+                p[1] = (p[1] + others[0].1.pixels[n][1] + others[1].1.pixels[n][0]) / 3.0;
+                p[3] = key.pixels[n][3];
+            }
             Ok(i)
         }
     }
@@ -1176,7 +1194,15 @@ fn several_frames_and_effects_match_the_cpu() {
     let repair = &mut g.corrector_mut(1).unwrap().repair;
     (repair.dirt, repair.flicker) = (0.7, 0.8);
     g.corrector_mut(1).unwrap().motion_blur.shutter = 1.0;
-    g.insert_effect(1, Effect::default()).unwrap();
+    let effect = g.insert_effect(1, Effect::default()).unwrap();
+    g.corrector_mut(1).unwrap().qualifier.enabled = true;
+    g.corrector_mut(1).unwrap().qualifier.luminance.high = 0.5;
+    g.connect_key(Some(1), effect).unwrap();
+    g.connect_alpha(Some(effect)).unwrap();
+    let reach = [EffectReach {
+        effect: Effect::default(),
+        frames: vec![3, 5],
+    }];
     let picture = |f: u32| {
         Image::from_fn(200, 120, |x, y| {
             let u = x as f32 + 2.7 * f as f32;
@@ -1190,6 +1216,7 @@ fn several_frames_and_effects_match_the_cpu() {
         })
     };
     let rq = RenderRequest {
+        reach: &reach,
         graphs: &[&g],
         luts: &LutLibrary::default(),
         source_size: [200, 120],

@@ -91,6 +91,7 @@ fn graded(rgb: [f32; 3], space: ColorSpace, p: &Primaries) -> [f32; 3] {
         .expect("a new graph has node 1")
         .primaries = p.clone();
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&graph],
         luts: &LutLibrary::default(),
         source_size: [1, 1],

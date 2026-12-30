@@ -5,7 +5,7 @@
 use rayon::prelude::*;
 
 use super::block::{light, output};
-use super::plan::{EffectError, EffectHost, NoEffects, Op, Pass, Plan};
+use super::plan::{EffectError, EffectHost, EffectInput, NoEffects, Op, Pass, Plan};
 use super::point::{self, LUMA, Params, Site};
 use crate::color::transfer::{decode_rgb, encode_rgb};
 use crate::depth::DEPTH_SIZE;
@@ -47,29 +47,37 @@ pub fn render_with(
     };
     let mut last_use = vec![0; plan.textures.len()];
     for (i, p) in plan.passes.iter().enumerate() {
-        for t in p.inputs.iter().flatten() {
-            last_use[*t] = i;
+        for t in plan.read_by(p) {
+            last_use[t] = i;
         }
     }
     let mut images: Vec<Option<Image>> = vec![None; plan.textures.len()];
     for (i, p) in plan.passes.iter().enumerate() {
         let out = {
-            let input = |slot: usize| {
-                let id = p.inputs[slot]
-                    .or(p.inputs[0])
-                    .expect("every pass has an input");
+            let image = |id: usize| {
                 external(id).unwrap_or_else(|| images[id].as_ref().expect("passes are ordered"))
             };
+            let input = |slot: usize| {
+                let id = p.inputs[slot].or(p.inputs[0]);
+                image(id.expect("every pass has an input"))
+            };
             if p.op == Op::Effect {
-                effects.run(&plan.effects[p.u[0] as usize], input(0).clone())?
+                let call = &plan.effects[p.u[0] as usize];
+                let others = call.others.iter().map(|(f, id)| (*f, image(*id).clone()));
+                let input = EffectInput {
+                    picture: input(0).clone(),
+                    key: call.key.map(|id| image(id).clone()),
+                    others: others.collect(),
+                };
+                effects.run(call, input)?
             } else {
                 run(plan, p, [input(0), input(1), input(2), input(3)])
             }
         };
         images[p.output] = Some(out);
-        for t in p.inputs.iter().flatten() {
-            if last_use[*t] == i && *t != plan.output {
-                images[*t] = None;
+        for t in plan.read_by(p) {
+            if last_use[t] == i && t != plan.output {
+                images[t] = None;
             }
         }
     }

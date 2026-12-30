@@ -70,7 +70,19 @@ pub struct PluginInfo {
     pub description: String,
     pub version: [u32; 2],
     pub path: PathBuf,
+    /// Whether it uses a key that is connected to its node.
+    pub key: KeyUse,
+    /// Whether it may look at other frames.
+    pub other_frames: bool,
     pub params: Vec<ParamInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyUse {
+    Ignored,
+    Optional,
+    Required,
 }
 
 pub struct Plugin {
@@ -374,6 +386,9 @@ unsafe fn describe(
             Some(&args),
             None,
         )?;
+        let key_clip = descriptor.key_clip();
+        let mut key = KeyUse::Ignored;
+        let mut other_frames = false;
         for c in descriptor
             .clips
             .lock()
@@ -385,7 +400,17 @@ unsafe fn describe(
             if main && !kinds.iter().any(|k| k == "OfxImageComponentRGBA") {
                 return refuse("it does not support RGBA pictures");
             }
-            if !main && c.props.int("OfxImageClipPropOptional") != Some(1) {
+            if c.name == "Source" {
+                let needs = |p: &Props| p.int("OfxImageEffectPropTemporalClipAccess") == Some(1);
+                other_frames = needs(&descriptor.props) && needs(&c.props);
+            }
+            let optional = c.props.int("OfxImageClipPropOptional") == Some(1);
+            if key_clip.as_ref() == Some(&c.name) {
+                key = match optional {
+                    true => KeyUse::Optional,
+                    false => KeyUse::Required,
+                };
+            } else if !main && !optional {
                 return refuse("it needs more than one picture");
             }
         }
@@ -410,6 +435,8 @@ unsafe fn describe(
                     .unwrap_or_default(),
                 version,
                 path: file.to_owned(),
+                key,
+                other_frames,
                 params: params.into_iter().flatten().collect(),
             },
             descriptor,

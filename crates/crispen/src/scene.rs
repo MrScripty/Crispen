@@ -283,6 +283,7 @@ impl Engine {
         self.render_image(
             picture,
             &RenderRequest {
+                reach: &[],
                 graphs: &[graph],
                 luts: shot.luts,
                 source_size: size,

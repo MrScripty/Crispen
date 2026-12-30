@@ -84,6 +84,7 @@ fn crispen(colors: &[[f32; 3]], source: ColorSpace, output: &OutputTransform) ->
     let (g, luts) = (NodeGraph::default(), LutLibrary::default());
     let size = [src.width, 1];
     let rq = RenderRequest {
+        reach: &[],
         graphs: &[&g],
         luts: &luts,
         source_size: size,

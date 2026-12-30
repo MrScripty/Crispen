@@ -546,9 +546,10 @@ impl NodeGraph {
         Ok(())
     }
 
-    /// Limit corrector `to` by the key of `from`, or clear the link.
+    /// Limit corrector `to` by the key of `from`, hand it to effect `to`, or clear the
+    /// link.
     pub fn connect_key(&mut self, from: Option<NodeId>, to: NodeId) -> Result<(), GraphError> {
-        self.corrector(to)?;
+        self.takes_key(to)?;
         if let Some(f) = from {
             self.node(f)?;
             if f == to || self.depends_on(f, to) {
@@ -568,13 +569,20 @@ impl NodeGraph {
         Ok(())
     }
 
-    /// Connect the key of `from` to corrector `to` beside those already connected. A
+    fn takes_key(&self, id: NodeId) -> Result<(), GraphError> {
+        match self.node(id)?.kind.is_mixer() {
+            true => Err(GraphError::NotACorrector(id)),
+            false => Ok(()),
+        }
+    }
+
+    /// Connect the key of `from` to node `to` beside those already connected. A
     /// key mixer joins them.
     pub fn add_key(&mut self, from: NodeId, to: NodeId) -> Result<(), GraphError> {
         let Some(now) = self.node(to)?.key_input.filter(|k| *k != from) else {
             return self.connect_key(Some(from), to);
         };
-        self.corrector(to)?;
+        self.takes_key(to)?;
         self.node(from)?;
         let mixed = self.node(now)?.kind == NodeKind::KeyMixer;
         if from == to || self.depends_on(from, to) || (mixed && self.depends_on(from, now)) {

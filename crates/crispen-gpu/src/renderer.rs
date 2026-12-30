@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use crispen_core::color::ColorSpace;
-use crispen_core::engine::plan::{EffectHost, NoEffects, Op, Plan, SourceFrame};
+use crispen_core::engine::plan::{EffectHost, EffectInput, NoEffects, Op, Plan, SourceFrame};
 use crispen_core::image::Image;
 use crispen_core::prores::HEADER;
 use crispen_core::scopes::{self, Scopes};
@@ -641,8 +641,8 @@ impl Renderer {
             };
             bytes[i * stride..][..size_of::<Uniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&uniform));
-            for t in p.inputs.iter().flatten() {
-                last_use[*t] = i;
+            for t in plan.read_by(p) {
+                last_use[t] = i;
             }
         }
         self.uniforms.write(&self.ctx, &bytes);
@@ -654,8 +654,8 @@ impl Renderer {
             let [w, h] = plan.textures[p.output];
             let output = self.target([w, h]);
             if p.op == Op::Effect {
-                let id = p.inputs[0].expect("an effect has an input");
-                let input = Frame {
+                let call = &plan.effects[p.u[0] as usize];
+                let frame = |id: usize| Frame {
                     target: live[id].clone().expect("effects follow a pass"),
                     width: w,
                     height: h,
@@ -663,8 +663,14 @@ impl Renderer {
                 let next = ctx.device.create_command_encoder(&Default::default());
                 let before = std::mem::replace(&mut encoder, next);
                 ctx.queue.submit([before.finish()]);
-                let image = self.read(&input)?;
-                let image = effects.run(&plan.effects[p.u[0] as usize], image)?;
+                let others = call.others.iter();
+                let others = others.map(|(f, id)| Ok((*f, self.read(&frame(*id))?)));
+                let input = EffectInput {
+                    picture: self.read(&frame(p.inputs[0].expect("an effect has an input")))?,
+                    key: call.key.map(|id| self.read(&frame(id))).transpose()?,
+                    others: others.collect::<Result<_, GpuError>>()?,
+                };
+                let image = effects.run(call, input)?;
                 if [image.width, image.height] != [w, h] {
                     return Err(GpuError::BadPixels);
                 }
@@ -703,9 +709,9 @@ impl Renderer {
                 pass.dispatch_workgroups(w.div_ceil(GROUP), h.div_ceil(GROUP), 1);
             }
             live[p.output] = Some(output);
-            for t in p.inputs.iter().flatten() {
-                if last_use[*t] == i && *t != plan.output {
-                    live[*t] = None;
+            for t in plan.read_by(p) {
+                if last_use[t] == i && t != plan.output {
+                    live[t] = None;
                 }
             }
         }

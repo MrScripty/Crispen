@@ -2,7 +2,7 @@
 //! and AI noise reduction.
 
 use crispen_core::Image;
-use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, EffectKind};
+use crispen_core::engine::plan::{EffectCall, EffectError, EffectHost, EffectInput, EffectKind};
 
 /// Denoised pictures are kept up to this many bytes, so that other changes to a
 /// grade stay quick.
@@ -76,7 +76,7 @@ pub(crate) struct Host<'a> {
 
 impl EffectHost for Host<'_> {
     #[cfg_attr(not(any(feature = "ofx", feature = "gpu")), expect(unused_variables))]
-    fn run(&mut self, call: &EffectCall, image: Image) -> Result<Image, EffectError> {
+    fn run(&mut self, call: &EffectCall, input: EffectInput) -> Result<Image, EffectError> {
         let failed = |message: String| EffectError {
             plugin: call.kind.name().to_owned(),
             message,
@@ -84,7 +84,7 @@ impl EffectHost for Host<'_> {
         match &call.kind {
             #[cfg(feature = "ofx")]
             EffectKind::Plugin(effect) => {
-                let mut image = image;
+                let mut image = input.picture;
                 let job = crispen_ofx::Job {
                     size: [image.width, image.height],
                     scale: call.scale,
@@ -92,8 +92,15 @@ impl EffectHost for Host<'_> {
                     frames: self.frames,
                     fps: self.fps,
                 };
+                let others = input.others.iter();
+                let others: Vec<_> = others.map(|(f, i)| (*f, &i.pixels[..])).collect();
+                let more = crispen_ofx::More {
+                    key: input.key.as_ref().map(|k| &k.pixels[..]),
+                    others: &others,
+                };
+                let (id, params) = (&effect.plugin, &effect.params);
                 self.plugins
-                    .run(&effect.plugin, &effect.params, &job, &mut image.pixels)
+                    .run(id, params, &job, &more, &mut image.pixels)
                     .map_err(|e| failed(e.to_string()))?;
                 Ok(image)
             }
@@ -102,7 +109,7 @@ impl EffectHost for Host<'_> {
             #[cfg(feature = "gpu")]
             EffectKind::Denoise(level) if self.denoise.is_some() => {
                 let (denoise, ctx) = self.denoise.as_mut().expect("just checked");
-                let result = denoise.run(ctx, image, *level);
+                let result = denoise.run(ctx, input.picture, *level);
                 result.map_err(|e| failed(e.to_string()))
             }
             EffectKind::Denoise(_) => Err(failed("it needs a GPU".into())),

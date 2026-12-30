@@ -160,7 +160,9 @@ that came with it.
 
 An OpenFX node hands the picture to its plug-in through `EffectHost`, a trait
 the renderers know nothing more about. On the GPU this costs a copy to the CPU
-and back.
+and back. Before a frame is planned, plug-ins are asked which other frames they need,
+and the plan then has them rendered up to that node. A key that is connected to the node
+goes along, and the alpha that comes back is the node's own key.
 
 Blackmagic RAW is developed by Blackmagic's library, loaded when the first clip is
 opened, into its own wide-gamut log encoding. From there it is a clip like any

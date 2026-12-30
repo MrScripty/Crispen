@@ -166,6 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (name, g) in &grades {
             let moves = name.ends_with("motion blur");
             let rq = RenderRequest {
+                reach: &[],
                 graphs: &[g],
                 luts: &luts,
                 source_size: [w, h],

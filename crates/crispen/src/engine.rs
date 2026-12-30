@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use crispen_core::color::{ColorSpace, OutputTransform};
 use crispen_core::engine::cpu;
+#[cfg(feature = "ofx")]
+use crispen_core::engine::plan::EffectReach;
 use crispen_core::engine::plan::{Eyes, Plan, join_eyes, plan};
 use crispen_core::grade::MatteFile;
 use crispen_core::grade::NodeId;
@@ -736,14 +738,31 @@ impl Engine {
         } else {
             shot.clip.sizing
         };
+        let output_size = match o.canvas {
+            Some(c) => c,
+            None => o.fit.map_or(size, |f| fit(size, f)),
+        };
+        #[cfg(feature = "ofx")]
+        let reach = {
+            let scale = output_size[1] as f64 / size[1] as f64;
+            let job = crispen_ofx::Job {
+                size: output_size,
+                scale,
+                frame: shot.frame,
+                frames,
+                fps,
+            };
+            let graphs = graphs.iter().map(|(_, g)| g).filter(|_| graded);
+            self.reach(graphs.flat_map(|g| &g.nodes), &job)
+        };
+        #[cfg(not(feature = "ofx"))]
+        let reach = Vec::new();
         let request = RenderRequest {
+            reach: &reach,
             graphs: &graphs.iter().map(|(_, g)| g).collect::<Vec<_>>(),
             luts: shot.luts,
             source_size: size,
-            output_size: match o.canvas {
-                Some(c) => c,
-                None => o.fit.map_or(size, |f| fit(size, f)),
-            },
+            output_size,
             source_space: shot.clip.source_space,
             timeline: shot.color.timeline,
             output,
@@ -782,6 +801,29 @@ impl Engine {
             };
         }
         self.run(&plan, &sources, frames, fps)
+    }
+
+    /// The other frames that the effects of these nodes want to see.
+    #[cfg(feature = "ofx")]
+    fn reach<'a>(
+        &mut self,
+        nodes: impl Iterator<Item = &'a crispen_core::grade::Node>,
+        job: &crispen_ofx::Job,
+    ) -> Vec<EffectReach> {
+        let mut all = Vec::new();
+        for n in nodes.filter(|n| n.enabled) {
+            let Some(effect) = n.effect() else { continue };
+            let keyed = n.key_input.is_some();
+            let frames = self
+                .effects
+                .frames(&effect.plugin, &effect.params, job, keyed);
+            // One that cannot run says so if its node is rendered.
+            if let Some(frames) = frames.ok().filter(|f| !f.is_empty()) {
+                let effect = effect.clone();
+                all.push(EffectReach { effect, frames });
+            }
+        }
+        all
     }
 
     /// Render a picture that is already in memory.

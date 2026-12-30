@@ -277,11 +277,32 @@ pub struct EffectCall {
     pub frame: u32,
     /// Height of the image relative to the source at full resolution.
     pub scale: f64,
+    /// The key that is connected to the node, in alpha.
+    pub key: Option<TexId>,
+    /// What the node receives at other frames, which it asked for with an
+    /// [`EffectReach`].
+    pub others: Vec<(u32, TexId)>,
 }
 
-/// Runs the effects of a plan.
+/// Other frames that an effect wants to see for the one that is being rendered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectReach {
+    pub effect: Effect,
+    pub frames: Vec<u32>,
+}
+
+/// What an effect works on.
+#[derive(Debug, Clone)]
+pub struct EffectInput {
+    pub picture: Image,
+    /// See [`EffectCall`].
+    pub key: Option<Image>,
+    pub others: Vec<(u32, Image)>,
+}
+
+/// Runs the effects of a plan. The alpha of the result is the node's key.
 pub trait EffectHost {
-    fn run(&mut self, call: &EffectCall, image: Image) -> Result<Image, EffectError>;
+    fn run(&mut self, call: &EffectCall, input: EffectInput) -> Result<Image, EffectError>;
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -295,7 +316,7 @@ pub struct EffectError {
 pub struct NoEffects;
 
 impl EffectHost for NoEffects {
-    fn run(&mut self, call: &EffectCall, _: Image) -> Result<Image, EffectError> {
+    fn run(&mut self, call: &EffectCall, _: EffectInput) -> Result<Image, EffectError> {
         Err(EffectError {
             plugin: call.kind.name().to_owned(),
             message: "this renderer does not run effects".into(),
@@ -343,6 +364,18 @@ pub struct Plan {
     /// Identifies the contents of `luts`; 0 when no table is used.
     pub luts_key: u64,
     pub output: TexId,
+}
+
+impl Plan {
+    /// Textures that a pass reads.
+    pub fn read_by<'a>(&'a self, p: &'a Pass) -> impl Iterator<Item = TexId> + 'a {
+        let call = (p.op == Op::Effect).then(|| &self.effects[p.u[0] as usize]);
+        let more = call.into_iter().flat_map(|c| {
+            let others = c.others.iter().map(|o| o.1);
+            others.chain(c.key)
+        });
+        p.inputs.iter().flatten().copied().chain(more)
+    }
 }
 
 /// Geometric adjustment of the picture, applied before grading.
@@ -526,6 +559,8 @@ pub struct RenderRequest<'a> {
     pub mattes: &'a HashMap<MatteFile, MatteInfo>,
     /// Outlines that [`ObjectMask`]s refer to.
     pub masks: &'a dyn MaskSource,
+    /// Other frames that effects want to see. Those not listed see only their own.
+    pub reach: &'a [EffectReach],
     pub frame: u32,
     /// Length of the clip, which limits the neighbours a plan may ask for.
     pub frames: u32,
@@ -1925,8 +1960,20 @@ impl<'a> Builder<'a> {
             }
             NodeKind::Effect { effect } => {
                 let source = self.realize(first);
+                let reach = self.rq.reach.iter().find(|r| r.effect == *effect);
+                let mut others = Vec::new();
+                if let Some(r) = reach.filter(|r| !r.frames.is_empty()) {
+                    // Like other tools that look at neighbours.
+                    if self.frame != self.rq.frame {
+                        return Ok(Lazy::texture(source));
+                    }
+                    for &frame in &r.frames {
+                        others.push((frame, self.neighbour(g, n, frame)?));
+                    }
+                }
+                let key = n.key_input.map(|k| values[&k].source);
                 let kind = EffectKind::Plugin(effect.clone());
-                Ok(Lazy::texture(self.effect(kind, source)))
+                Ok(Lazy::texture(self.effect(kind, source, key, others)))
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
@@ -1987,11 +2034,19 @@ impl<'a> Builder<'a> {
         self.size()[1] as f64 / self.rq.source_size[1] as f64
     }
 
-    fn effect(&mut self, kind: EffectKind, input: TexId) -> TexId {
+    fn effect(
+        &mut self,
+        kind: EffectKind,
+        input: TexId,
+        key: Option<TexId>,
+        others: Vec<(u32, TexId)>,
+    ) -> TexId {
         self.effects.push(EffectCall {
             kind,
             frame: self.frame,
             scale: self.scale(),
+            key,
+            others,
         });
         let u = [self.effects.len() as u32 - 1];
         self.pass(Op::Effect, &[input], self.size(), &u, &[])
@@ -2011,7 +2066,7 @@ impl<'a> Builder<'a> {
         if nr.ai > 0.0 && nr.blend > 0.0 {
             // A smaller picture averages some noise away.
             let level = nr.ai * AI_NOISE * self.scale().min(1.0) as f32;
-            clean = self.effect(EffectKind::Denoise(level), clean);
+            clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new());
         }
         if nr.luma > 0.0 || nr.chroma > 0.0 {
             for i in 0..nr.radius.clamp(1, 5) {
