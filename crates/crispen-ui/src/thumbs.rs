@@ -2,8 +2,10 @@
 //! nothing else is going on.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crispen::core::grade::NodeId;
+use crispen::io::decode_rgba8;
 use crispen::{ClipId, FrameOptions, FrameView, Rendered, Scope, Session, StillId};
 
 use crate::gfx::{Painter, THUMB, THUMB_SLOTS};
@@ -13,6 +15,8 @@ pub enum Subject {
     Clip(ClipId),
     Still(StillId),
     Node(ClipId, Scope, NodeId),
+    /// A grade in a file, by its key in [`Thumbs::files`].
+    Saved(u64),
 }
 
 struct Entry {
@@ -27,6 +31,7 @@ pub struct Thumbs {
     entries: HashMap<Subject, Entry>,
     wanted: Option<(Subject, u64, u32)>,
     clock: u64,
+    pub files: HashMap<u64, PathBuf>,
 }
 
 impl Thumbs {
@@ -68,6 +73,14 @@ impl Thumbs {
                 used: self.clock,
             },
         );
+        let saved = match of {
+            Subject::Saved(key) => self.files.get(&key),
+            _ => None,
+        };
+        if let Some(file) = saved {
+            painter.set_thumb(slot, &file_picture(file));
+            return true;
+        }
         painter.set_thumb(slot, &picture(s, of, frame));
         if s.engine().unfinished()
             && let Some(e) = self.entries.get_mut(&of)
@@ -87,6 +100,40 @@ impl Thumbs {
     }
 }
 
+fn empty() -> Vec<u8> {
+    [14u8, 14, 14, 255].repeat((THUMB[0] * THUMB[1]) as usize)
+}
+
+/// The picture in a grade file, centered.
+fn file_picture(file: &Path) -> Vec<u8> {
+    let mut out = empty();
+    let bytes = crispen::grade_picture(file).ok();
+    let Some((w, h, px)) = bytes.and_then(|b| decode_rgba8(&b).ok()) else {
+        return out;
+    };
+    // Averages of whole blocks.
+    let step = w.div_ceil(THUMB[0]).max(h.div_ceil(THUMB[1])).max(1);
+    let (pw, ph) = (w / step, h / step);
+    let (x, y) = ((THUMB[0] - pw) / 2, (THUMB[1] - ph) / 2);
+    for (i, to) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let i = i as u32;
+        let at = (i % THUMB[0])
+            .checked_sub(x)
+            .zip((i / THUMB[0]).checked_sub(y));
+        let Some((u, v)) = at.filter(|(u, v)| *u < pw && *v < ph) else {
+            continue;
+        };
+        for (c, to) in to.iter_mut().enumerate() {
+            let rows = (0..step).flat_map(|b| (0..step).map(move |a| (a, b)));
+            let sum: u32 = rows
+                .map(|(a, b)| px[((v * step + b) * w + u * step + a) as usize][c] as u32)
+                .sum();
+            *to = (sum / (step * step)) as u8;
+        }
+    }
+    out
+}
+
 fn picture(s: &mut Session, of: Subject, frame: u32) -> Vec<u8> {
     let mut o = FrameOptions::fit(THUMB[0], THUMB[1]);
     o.quick = true;
@@ -100,9 +147,10 @@ fn picture(s: &mut Session, of: Subject, frame: u32) -> Vec<u8> {
         Subject::Node(c, scope, node) => {
             s.render(c, frame, &o.view(FrameView::Node { scope, node }))
         }
+        Subject::Saved(_) => return empty(),
     };
     let [w, h] = THUMB.map(|v| v as usize);
-    let mut out = [14u8, 14, 14, 255].repeat(w * h);
+    let mut out = empty();
     let read = drawn.and_then(|f| Ok((f.size(), s.read_rgba8(&f)?)));
     if let Ok(([pw, ph], px)) = read {
         let (pw, ph) = ((pw as usize).min(w), (ph as usize).min(h));

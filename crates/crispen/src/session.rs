@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crispen_core::cdl::Cdl;
-use crispen_core::color::ColorSpace;
+use crispen_core::color::{ColorSpace, OutputTransform};
 use crispen_core::engine::plan::RenderRequest;
 use crispen_core::grade::animate::{merge_params, node_param};
 use crispen_core::grade::limits;
@@ -80,13 +80,17 @@ impl Copy {
             depths: self.masks.save_depths(&self.project),
         };
         let text = serde_json::to_string_pretty(&file).map_err(|e| fail(e.to_string()))?;
-        let partial = path.with_extension(format!("partial-{}", std::process::id()));
-        let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
-        written.map_err(|e| {
-            let _ = std::fs::remove_file(&partial);
-            fail(e.to_string())
-        })
+        write_whole(path, &text).map_err(|e| fail(e.to_string()))
     }
+}
+
+/// Write a file. One that was there before stays whole if this fails.
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let partial = path.with_extension(format!("partial-{}", std::process::id()));
+    let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })
 }
 
 /// A project being worked on.
@@ -942,6 +946,17 @@ impl Session {
 
     pub fn read(&self, frame: &Rendered) -> Result<Arc<Image>> {
         self.engine.read(frame)
+    }
+
+    /// How to render pictures that must make sense without color management: for another
+    /// display if the project's is HDR or none, and the space they are then in.
+    pub fn preview_display(&self) -> (Option<OutputTransform>, ColorSpace) {
+        let space = self.project.color.output.space;
+        let transfer = space.transfer;
+        if transfer.is_hdr_display() || transfer.is_scene_referred() {
+            return (Some(OutputTransform::default()), ColorSpace::SRGB);
+        }
+        (None, space)
     }
 
     pub fn read_rgba8(&self, frame: &Rendered) -> Result<Vec<u8>> {

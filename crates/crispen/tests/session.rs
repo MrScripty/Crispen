@@ -198,6 +198,80 @@ fn stills_reproduce_a_look_after_the_grade_moves_on() {
 }
 
 #[test]
+fn a_saved_grade_looks_the_same_in_another_project() {
+    let d = Dir::new("grades");
+    let film = d.sequence(3, gradient);
+    let mut s = Session::new();
+    let clip = s.import(&film, None).unwrap();
+    let t = Target::clip(clip);
+    let gain = json!({"primaries": {"gain": {"master": 1.3, "r": 1.1}, "saturation": 1.4}});
+    s.set_params(t, 1, &gain, None).unwrap();
+    // Only the value at the frame that is kept matters.
+    for (frame, v) in [(0, 0.8), (2, 1.6)] {
+        let linear = Interpolation::Linear;
+        s.set_keyframe(t, 1, "primaries.contrast", frame, Some(v), linear)
+            .unwrap();
+    }
+    let node = s.add_node(t, None, NodePlacement::After).unwrap();
+    s.add_lut("look", Lut::from_fn_3d("look", 9, |c| c.map(|v| v * v)))
+        .unwrap();
+    let lut = json!({"lut": {"name": "look", "intensity": 0.5}});
+    s.set_params(t, node, &lut, None).unwrap();
+    // Limited to a thing that is only in this shot.
+    let limited = s.add_node(t, None, NodePlacement::After).unwrap();
+    let look = render(&mut s, clip, 1);
+    s.edit_node(t, limited, None, |c| {
+        c.object.mask = "someone".into();
+        c.matte.path = "/secret/place/hero.exr".into();
+        c.matte.enabled = false;
+        c.primaries.offset.master = 0.3;
+    })
+    .unwrap();
+
+    let folder = d.0.join("saved");
+    assert!(saved_grades(&folder).is_empty());
+    let path = grade_path(&folder, "Warm print").unwrap();
+    s.save_grade(GradeSource::Clip(t, 1), &path).unwrap();
+    assert_eq!(saved_grades(&folder), ["Warm print"]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("hero.exr") && !text.contains("secret"));
+    let (w, h, px) = crispen::io::decode_rgba8(&grade_picture(&path).unwrap()).unwrap();
+    assert_eq!((w, h, px.len()), (320, 180, 320 * 180));
+    for bad in ["", "../up", ".hidden", "a/b"] {
+        assert!(grade_path(&folder, bad).is_err(), "{bad}");
+    }
+
+    // Another working space, and another table of the same name.
+    let mut other = Session::new();
+    let clip = other.import(&film, None).unwrap();
+    let t = Target::clip(clip);
+    other
+        .edit(None, |p| {
+            p.color.timeline = "arri-logc3".parse().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let dark = Lut::from_fn_3d("look", 9, |c| c.map(|v| v * 0.1));
+    other.add_lut("look", dark).unwrap();
+    let before = render(&mut other, clip, 0);
+    assert_eq!(other.load_grade(&path, t, false).unwrap(), [limited]);
+    let e = difference(&look, &render(&mut other, clip, 1));
+    assert!(e < 2e-3, "{e}");
+    assert!(other.project().grade(t).unwrap().animation.is_empty());
+    let nodes = other.project().grade(t).unwrap().graph.nodes.len();
+    let off = other.load_grade(&path, t, true).unwrap();
+    let graph = &other.project().grade(t).unwrap().graph;
+    assert_eq!(graph.nodes.len(), 2 * nodes);
+    assert!(off[0] != limited && !graph.node(off[0]).unwrap().enabled);
+    assert!(other.undo() && other.undo());
+    assert!(difference(&before, &render(&mut other, clip, 0)) < 1e-6);
+
+    std::fs::write(&path, "{}").unwrap();
+    let e = other.load_grade(&path, t, false).unwrap_err().to_string();
+    assert!(e.contains("not a Crispen grade"), "{e}");
+}
+
+#[test]
 fn analysis_tools_reach_their_goal() {
     let d = Dir::new("analysis");
     let mut s = Session::new();

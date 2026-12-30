@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crispen::core::cdl::Cdl;
 use crispen::core::color::hdr::LightLevel;
-use crispen::core::color::{Gamut, OutputTransform, PRESETS, Transfer};
+use crispen::core::color::{Gamut, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
@@ -580,6 +580,35 @@ methods! {
     edit apply_still(ApplyStill) = |s, p| { s.apply_still(p.still, p.clip)?; ok() };
     /// Delete a still.
     edit remove_still(StillOnly) = |s, p| { s.remove_still(p.still)?; ok() };
+    /// Keep a grade for use in other projects: that of a clip as it is at `frame`, or a `still`'s. Give a `name` to put it with the user's saved grades, or a `path` ending in `.crispengrade`. LUTs come along; keyframes, tracks and object outlines do not, as they belong to the shot.
+    read save_grade(SaveGrade) = |s, p| {
+        let path = saved_at(p.name.as_deref(), p.path)?;
+        s_guard(&path, p.overwrite)?;
+        let from = match (p.clip, p.still) {
+            (Some(clip), None) => crispen::GradeSource::Clip(target(clip, p.scope), p.frame),
+            (None, Some(still)) => crispen::GradeSource::Still(still),
+            _ => return Err(invalid("give either `clip` or `still`")),
+        };
+        s.save_grade(from, &path)?;
+        data(json!({"path": path}))
+    };
+    /// Names of the user's saved grades, for `load_grade` and `view_grade`.
+    read list_grades(Nothing) = |_, _| {
+        let folder = crispen::grades_folder();
+        data(json!({"grades": crispen::saved_grades(&folder), "folder": folder}))
+    };
+    /// See what a saved grade, named by `name` or `path`, looked like on the shot it was made for.
+    read view_grade(GradeFile) = |_, p| {
+        let path = saved_at(p.name.as_deref(), p.path)?;
+        let bytes = crispen::grade_picture(&path)?;
+        Ok(Reply::Picture { mime: "image/png", bytes, facts: json!({"path": path}) })
+    };
+    /// Give a clip a saved grade, named by `name` or `path`, in place of its own or with `append` behind it. Nodes that were limited to an object or a matte file come back in `turned_off`: select the thing in this shot with `select_object`, then turn the node on with `update_node`.
+    edit load_grade(LoadGrade) = |s, p| {
+        let path = saved_at(p.name.as_deref(), p.path)?;
+        let off = s.load_grade(&path, target(p.clip, p.scope), p.append)?;
+        data(json!({"turned_off": off}))
+    };
     /// Start another version of a clip's grade, copied from the current one unless `fresh` is true.
     edit add_version(AddVersion) = |s, p| { let v = s.add_version(p.clip, p.name.as_deref(), p.fresh)?; data(json!({"version": v})) };
     /// Switch a clip to one of its versions, counted from 0.
@@ -1075,6 +1104,16 @@ params! {
     StillOnly { still: u32, }
     ViewStill { still: u32, max_size: Option<u32>, }
     ApplyStill { still: u32, clip: u32, }
+    SaveGrade {
+        clip: Option<u32>, #[serde(default)] scope: GradeScope, #[serde(default)] frame: u32,
+        still: Option<u32>, name: Option<String>, path: Option<PathBuf>,
+        #[serde(default)] overwrite: bool,
+    }
+    GradeFile { name: Option<String>, path: Option<PathBuf>, }
+    LoadGrade {
+        clip: u32, #[serde(default)] scope: GradeScope,
+        name: Option<String>, path: Option<PathBuf>, #[serde(default)] append: bool,
+    }
     AddVersion { clip: u32, name: Option<String>, #[serde(default)] fresh: bool, }
     SelectVersion { clip: u32, version: u32, }
     ExportLut {
@@ -1557,6 +1596,14 @@ fn reset_node(s: &mut Session, p: ResetNode) -> Outcome {
     node_result(s, p.clip, p.scope, p.node)
 }
 
+fn saved_at(name: Option<&str>, path: Option<PathBuf>) -> Result<PathBuf, RpcError> {
+    match (name, path) {
+        (Some(n), None) => Ok(crispen::grade_path(&crispen::grades_folder(), n)?),
+        (None, Some(p)) => Ok(p),
+        _ => Err(invalid("give either `name` or `path`")),
+    }
+}
+
 fn eyes(name: Option<String>) -> Result<Eyes, RpcError> {
     name.map_or(Ok(Eyes::default()), |n| parse(n.into()))
 }
@@ -1565,13 +1612,9 @@ fn eyes(name: Option<String>) -> Result<Eyes, RpcError> {
 fn preview_options(s: &Session, view: FrameView, max: Option<u32>) -> (FrameOptions, ColorSpace) {
     let max = max.unwrap_or(1024).clamp(16, 4096);
     let mut o = FrameOptions::fit(max, max).view(view);
-    let project = &s.project().color.output;
-    let transfer = project.space.transfer;
-    if transfer.is_hdr_display() || transfer.is_scene_referred() {
-        o.output = Some(OutputTransform::default());
-        return (o, ColorSpace::SRGB);
-    }
-    (o, project.space)
+    let space;
+    (o.output, space) = s.preview_display();
+    (o, space)
 }
 
 fn picture(

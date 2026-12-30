@@ -14,16 +14,16 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, JobState, Keeper,
-    LightInfo, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId, Target, TrackMotions,
-    WindowTracker,
+    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, GradeSource, JobState,
+    Keeper, LightInfo, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
+    TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
 use crate::gfx::{Align, Draw, HDR_FORMAT, Inputs, Light, Measured, Painter, Rect, rect};
 use crate::theme::*;
 use crate::thumbs::{Subject, Thumbs};
-use crate::ui::{Cursor, Input, Key, State, Ui, id, number};
+use crate::ui::{Cursor, Input, Key, Response, State, Ui, id, number};
 use crate::viewer::{Picker, Viewer};
 
 /// The tab on the left that only 3D scenes have.
@@ -145,6 +145,14 @@ pub struct App {
     pub(crate) selection: crate::scene::Selection,
     pub(crate) nodes: crate::nodes::Canvas,
     pub(crate) still: Option<StillId>,
+    /// Where grades for all projects are kept.
+    pub grades: PathBuf,
+    /// Whether the Stills tab shows those.
+    pub all_projects: bool,
+    /// When the folder was last read, and what was in it: names and their thumbnails.
+    saved: Option<(f64, Vec<(String, u64)>)>,
+    /// The chosen one, and whether it is to be deleted.
+    grade: Option<(String, bool)>,
     pub(crate) tracking: Option<Tracking>,
     /// What the window tracker follows.
     pub(crate) follows: TrackMotions,
@@ -279,6 +287,10 @@ impl App {
             selection: Default::default(),
             nodes: Default::default(),
             still: None,
+            grades: crispen::grades_folder(),
+            all_projects: false,
+            saved: None,
+            grade: None,
             tracking: None,
             follows: TrackMotions::default(),
             hdr_added: false,
@@ -830,8 +842,177 @@ impl App {
         }
     }
 
+    /// Grades in files, for all projects.
+    fn saved_grades(&mut self, ui: &mut Ui, r: Rect) {
+        let mut r = r;
+        if self.saved.as_ref().is_none_or(|(t, _)| self.now - t > 2.0) {
+            let mut list = Vec::new();
+            for name in crispen::saved_grades(&self.grades) {
+                let Ok(path) = crispen::grade_path(&self.grades, &name) else {
+                    continue;
+                };
+                let when = path.metadata().and_then(|m| m.modified()).ok();
+                let mut h = DefaultHasher::new();
+                (&path, when).hash(&mut h);
+                self.thumbs.files.insert(h.finish(), path);
+                list.push((name, h.finish()));
+            }
+            self.saved = Some((self.now, list));
+        }
+        let list = self.saved.as_ref().map_or(Vec::new(), |s| s.1.clone());
+        self.grade = self
+            .grade
+            .take()
+            .filter(|(g, _)| list.iter().any(|(n, _)| n == g));
+
+        let row = r.take_top(26.0);
+        if ui.button_if(row.column(0, 3, 6.0), "Keep", self.target().is_some()) {
+            self.act(|a, s| {
+                let Some(t) = a.target() else { return Ok(()) };
+                let name = s.project().clip(t.clip)?.name.clone();
+                let name = name.replace(|c: char| "/\\:*?\"<>|".contains(c), "-");
+                let name = name.trim_start_matches('.');
+                let known = crispen::saved_grades(&a.grades);
+                let names = (1..).map(|n| format!("{name} {n}"));
+                let free = names.into_iter().find(|n| !known.contains(n));
+                let free = free.unwrap_or_default();
+                let path = crispen::grade_path(&a.grades, &free)?;
+                s.save_grade(GradeSource::Clip(t, a.frame), &path)?;
+                a.saved = None;
+                a.grade = Some((free, false));
+                Ok(())
+            });
+        }
+        let chosen = self.grade.clone();
+        let ready = chosen.is_some() && self.clip.is_some();
+        if ui.button_if(row.column(1, 3, 6.0), "Apply", ready)
+            && let Some((name, _)) = chosen.clone()
+        {
+            self.act(move |a, s| a.apply_saved(s, &name));
+        }
+        // Files do not come back with Undo, so it takes a second click.
+        let sure = chosen.as_ref().is_some_and(|c| c.1);
+        let text = if sure { "Really?" } else { "Delete" };
+        if ui.button_if(row.column(2, 3, 6.0), text, chosen.is_some())
+            && let Some((name, _)) = chosen.clone()
+        {
+            if sure {
+                let gone = crispen::grade_path(&self.grades, &name)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| std::fs::remove_file(p).map_err(|e| e.to_string()));
+                if let Err(e) = gone {
+                    self.say(e);
+                }
+                (self.grade, self.saved) = (None, None);
+            } else {
+                self.grade = Some((name, true));
+            }
+        }
+        r.take_top(6.0);
+        if let Some((name, _)) = chosen
+            && let Some(new) =
+                ui.text_field(r.take_top(24.0), ("grade name", &name), &name, Align::Left)
+        {
+            let path = |n: &str| crispen::grade_path(&self.grades, n);
+            let moved = match (path(&name), path(new.trim())) {
+                (Ok(_), Ok(to)) if to.exists() => Err("There is one with this name".to_owned()),
+                (Ok(from), Ok(to)) => std::fs::rename(from, to).map_err(|e| e.to_string()),
+                (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+            };
+            match moved {
+                Ok(()) => self.grade = Some((new.trim().to_owned(), false)),
+                Err(e) => self.say(e),
+            }
+            self.saved = None;
+        }
+        r.take_top(6.0);
+        if list.is_empty() {
+            ui.note(
+                r.take_top(20.0),
+                "Keep saves a grade for every project.",
+                Align::Left,
+            );
+            return;
+        }
+        let w = (r.w - 14.0) / 2.0;
+        let cell = w * 9.0 / 16.0 + 22.0;
+        let offset = ui.scroll("saved grades", r, list.len().div_ceil(2) as f32 * cell);
+        ui.d.push_clip(r);
+        for (i, (name, key)) in list.into_iter().enumerate() {
+            let t = rect(
+                r.x + (i % 2) as f32 * (w + 6.0),
+                r.y + (i / 2) as f32 * cell - offset,
+                w,
+                w * 9.0 / 16.0,
+            );
+            if t.bottom() + 22.0 < r.y || t.y > r.bottom() {
+                continue;
+            }
+            let on = self.grade.as_ref().is_some_and(|g| g.0 == name);
+            let res = self.thumbnail(ui, ("saved", key), t, (Subject::Saved(key), 1, 0), on);
+            ui.note(rect(t.x, t.bottom(), t.w, 18.0), &name, Align::Left);
+            if res.double {
+                let name = name.clone();
+                self.act(move |a, s| a.apply_saved(s, &name));
+            }
+            if res.clicked && !on {
+                self.grade = Some((name, false));
+            }
+        }
+        ui.d.pop_clip();
+    }
+
+    fn apply_saved(&mut self, s: &mut Session, name: &str) -> crispen::Result<()> {
+        let Some(t) = self.target() else {
+            return Ok(());
+        };
+        let path = crispen::grade_path(&self.grades, name)?;
+        let off = s.load_grade(&path, t, false)?;
+        if !off.is_empty() {
+            let nodes: Vec<_> = off.iter().map(ToString::to_string).collect();
+            self.say(format!(
+                "Select the object again and turn on node {}",
+                nodes.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// A small picture with a frame around it.
+    fn thumbnail(
+        &mut self,
+        ui: &mut Ui,
+        key: impl Hash,
+        t: Rect,
+        (subject, stamp, frame): (Subject, u64, u32),
+        on: bool,
+    ) -> Response {
+        let res = ui.interact(id(key), t);
+        if let Some(slot) = self.thumbs.get(subject, stamp, frame) {
+            ui.d.thumb(t, 3.0, slot, 1.0);
+        }
+        let color = match (on, res.hover) {
+            (true, _) => ACCENT,
+            (_, true) => DIM,
+            _ => LINE,
+        };
+        ui.d.stroke(t, 3.0, if on { 2.0 } else { 1.0 }, color);
+        res
+    }
+
     fn stills(&mut self, ui: &mut Ui, p: &Project, r: Rect) {
         let mut r = r.inset(8.0);
+        let row = r.take_top(24.0);
+        for (i, name) in ["This project", "All projects"].into_iter().enumerate() {
+            let on = self.all_projects == (i == 1);
+            if ui.toggle(row.column(i, 2, 6.0), name, on) {
+                self.all_projects = i == 1;
+            }
+        }
+        r.take_top(6.0);
+        if self.all_projects {
+            return self.saved_grades(ui, r);
+        }
         let row = r.take_top(26.0);
         if ui.button_if(row.column(0, 3, 6.0), "Grab", self.clip.is_some()) {
             self.act(|a, s| {
@@ -872,26 +1053,9 @@ impl App {
                 w,
                 w * 9.0 / 16.0,
             );
-            let res = ui.interact(id(("still", still.id)), t);
-            if let Some(slot) =
-                self.thumbs
-                    .get(Subject::Still(still.id), 1 ^ self.look.1, still.frame)
-            {
-                ui.d.thumb(t, 3.0, slot, 1.0);
-            }
             let on = self.still == Some(still.id);
-            ui.d.stroke(
-                t,
-                3.0,
-                if on { 2.0 } else { 1.0 },
-                if on {
-                    ACCENT
-                } else if res.hover {
-                    DIM
-                } else {
-                    LINE
-                },
-            );
+            let subject = (Subject::Still(still.id), 1 ^ self.look.1, still.frame);
+            let res = self.thumbnail(ui, ("still", still.id), t, subject, on);
             ui.note(rect(t.x, t.bottom(), t.w, 18.0), &still.name, Align::Left);
             if res.clicked {
                 self.still = Some(still.id);

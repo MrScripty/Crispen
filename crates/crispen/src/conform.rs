@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crispen_core::Lut;
+use crispen_core::LutLibrary;
 use crispen_core::edit::{self, Edit, Shot, Source};
 use crispen_core::edl;
 use crispen_core::grade::Corrector;
@@ -296,9 +296,6 @@ impl Session {
             return Ok(result);
         }
 
-        // Another table of the same name must not change either project's look.
-        let mut names: HashMap<String, String> = HashMap::new();
-        let mut added: Vec<(String, Lut)> = Vec::new();
         let groups: Vec<_> = found
             .iter()
             .filter_map(|(_, c)| c.group.as_ref())
@@ -309,25 +306,8 @@ impl Session {
             .iter()
             .flat_map(|(_, c)| c.versions.iter().flat_map(Version::grades))
             .chain(groups.iter().flat_map(|(_, g)| [&g.pre, &g.post]));
-        for name in grades.flat_map(tables) {
-            let Some(lut) = luts.get(&name).filter(|_| !names.contains_key(&name)) else {
-                continue;
-            };
-            let taken = |n: &str| self.luts().get(n).is_some_and(|l| l != lut);
-            let mut free = name.clone();
-            let mut n = 2;
-            while taken(&free) {
-                free = format!("{name} {n}");
-                n += 1;
-            }
-            if self.luts().get(&free).is_none() {
-                added.push((free.clone(), lut.clone()));
-            }
-            names.insert(name, free);
-        }
-        for (name, lut) in added {
-            self.add_lut(&name, lut)?;
-        }
+        let used = grades.flat_map(tables).collect();
+        let names = self.adopt_tables(&luts, used)?;
         let rename = |c: &mut Corrector| {
             if let Some(l) = &mut c.lut
                 && let Some(n) = names.get(&l.name)
@@ -370,6 +350,35 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Take over tables from elsewhere, and return the names they have here. Another
+    /// table of the same name must not change the look of either.
+    pub(crate) fn adopt_tables(
+        &mut self,
+        luts: &LutLibrary,
+        used: Vec<String>,
+    ) -> Result<HashMap<String, String>> {
+        let mut names: HashMap<String, String> = HashMap::new();
+        for name in used {
+            let Some(lut) = luts.get(&name).filter(|_| !names.contains_key(&name)) else {
+                continue;
+            };
+            let taken = |n: &str| self.luts().get(n).is_some_and(|l| l != lut);
+            let mut free = name.clone();
+            let mut n = 2;
+            while taken(&free) {
+                free = format!("{name} {n}");
+                n += 1;
+            }
+            if self.luts().get(&free).is_none() {
+                self.add_lut(&free, lut.clone())?;
+            }
+            names.insert(name, free);
+        }
+        Ok(names)
+    }
+}
+
 /// How sure it is that two clips are the same shot: kind of match, then frames
 /// in common.
 fn resemblance(a: &Clip, b: &Clip) -> Option<(u8, u32)> {
@@ -388,7 +397,7 @@ pub(crate) fn correctors(g: &mut Grade) -> impl Iterator<Item = &mut Corrector> 
     g.graph.nodes.iter_mut().filter_map(|n| n.corrector_mut())
 }
 
-fn tables(g: &Grade) -> impl Iterator<Item = String> {
+pub(crate) fn tables(g: &Grade) -> impl Iterator<Item = String> {
     let nodes = g.graph.nodes.iter().filter_map(|n| n.corrector());
     nodes.filter_map(|c| Some(c.lut.as_ref()?.name.clone()))
 }

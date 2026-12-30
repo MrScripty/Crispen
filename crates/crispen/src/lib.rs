@@ -22,6 +22,7 @@ mod cuts;
 mod effects;
 mod engine;
 mod export;
+mod grades;
 mod live;
 mod masks;
 #[cfg(feature = "objects")]
@@ -54,6 +55,9 @@ pub use crispen_segment as segment;
 pub use cuts::{CUT_THRESHOLD, Cuts};
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
 pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};
+pub use grades::{
+    GRADE_EXTENSION, GradeSource, grade_path, grade_picture, grades_folder, saved_grades,
+};
 pub use live::{LiveColor, LiveObjects, LivePicture};
 pub use masks::MaskLibrary;
 #[cfg(feature = "objects")]
@@ -120,15 +124,20 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The folder that neural networks are read from: `CRISPEN_MODELS`, or a per-user default.
 pub fn model_folder() -> PathBuf {
+    data_folder("CRISPEN_MODELS", "models")
+}
+
+/// The folder that a variable names, or else one for the user's data.
+fn data_folder(variable: &str, name: &str) -> PathBuf {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    if let Some(folder) = var("CRISPEN_MODELS") {
+    if let Some(folder) = var(variable) {
         return folder.into();
     }
     let data = var("XDG_DATA_HOME")
         .or_else(|| var("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    data.unwrap_or_default().join("crispen/models")
+    data.unwrap_or_default().join("crispen").join(name)
 }
 
 pub(crate) fn not_found(kind: &'static str, name: impl ToString) -> Error {

@@ -262,6 +262,20 @@ fn write(
         .map_err(|e| encode_error(path, e))
 }
 
+/// Width, height and pixels of a small PNG or JPEG picture in memory.
+pub fn decode_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<[u8; 4]>), IoError> {
+    let fail = |e: image::ImageError| decode_error(Path::new("preview"), e);
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| fail(e.into()))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    let image = reader.decode().map_err(fail)?;
+    let (w, h) = (image.width(), image.height());
+    Ok((w, h, group(image.into_rgba8().into_raw())))
+}
+
 /// Encode an 8-bit picture in memory, for sending instead of storing.
 pub fn encode_rgba8(
     format: StillFormat,
