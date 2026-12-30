@@ -176,18 +176,28 @@ and a half and is less fine.
 
 ### AI noise reduction
 
-**AI** in the Detail tab removes noise with [DRUNet](https://github.com/cszn/DPIR),
-a neural network that keeps more fine structure than the other methods. It is
-optional: `make denoise-model` downloads its
-[130 MB file](https://huggingface.co/synthscript/drunet-color-onnx) (MIT) and checks
-it. It runs on the graphics card and needs up to 1.2 GB of its memory. A UHD frame takes
-about 1.7 seconds on an RTX 5090 Laptop with nothing else to do. Resolve's AI UltraNR is
-much faster there, at six frames per second. The result is kept, so the other tools stay
-quick while you grade a still frame.
+**AI** in the Detail tab removes noise with a neural network that keeps more fine
+structure than the other methods. There are two:
 
-The authors trained it on public photo collections. One of them, DIV2K, is offered
-for academic research only; the published network itself carries no such limit.
-Judge for yourself whether that matters for your work.
+- [FastDVDnet](https://github.com/m-tassano/fastdvdnet) for video. It also looks at two
+  frames on each side, so it does the work of the temporal part as well.
+- [DRUNet](https://github.com/cszn/DPIR) sees one picture alone. It is used for stills,
+  and for video if you turn off "AI sees other frames". It takes six times as long.
+
+Both are optional: `make denoise-model` downloads the
+[10 MB](https://github.com/m-tassano/fastdvdnet) and
+[130 MB](https://huggingface.co/synthscript/drunet-color-onnx) files (both MIT) and
+checks them. They run on the graphics card and need up to 1.4 GB of its memory. The
+result is kept, so the other tools stay quick while you grade a still frame.
+
+A camera's noise is not the same in dark and bright parts. Crispen measures from the
+picture how it depends on brightness and tells the network, so one strength suits
+most footage: start at 0.15 for light noise and 0.4 for strong noise.
+
+The authors trained them on public collections. DRUNet's include DIV2K, which is
+offered for academic research only, and FastDVDnet's are the videos of DAVIS 2017.
+The published networks themselves carry no such limit. Judge for yourself whether
+that matters for your work.
 
 ### Blackmagic RAW
 
@@ -417,10 +427,13 @@ averages in dB, higher is closer, with the best of the settings tried for each s
 | Spatial | 35.0 | 32.2 | 40.3 | 40.0 |
 | Temporal | 33.3 | 32.7 | 40.2 | 39.6 |
 | Both | 36.4 | 33.6 | 41.0 | 40.8 |
-| AI: DRUNet, UltraNR | 36.0 | 34.9 | 41.3 | **42.3** |
-| AI and temporal | **37.0** | 36.2 | 41.9 | 41.8 |
+| AI, one frame: DRUNet, UltraNR | 36.9 | 34.9 | 41.7 | **42.3** |
+| The same and temporal | **37.5** | 36.2 | 41.8 | 41.8 |
+| AI, five frames: FastDVDnet | 37.2 | | 41.6 | |
 
-UltraNR is the better choice for mild noise in single frames, and it is much faster.
+UltraNR is the better choice for mild noise in single frames. FastDVDnet, which Crispen
+uses for video, comes close to the best at both, and with the same strength for all five
+shots it loses less than 0.1.
 
 Dehazing was compared on ten shots of rooms with people, to which haze of a known
 color and thickness was added by their depth. This is how far the result is from the
@@ -518,14 +531,14 @@ and the graphics card busy, which slows both down and varies the results:
 | Noise reduction, spatial | 53 to 64 | 16 to 17 |
 | Noise reduction, temporal | 26 to 27 | 25 |
 | Noise reduction, both | 23 to 25 | 6.4 |
-| AI noise reduction | 0.5 | **6.2** |
-| AI and temporal | 0.5 | **3.2** |
+| AI noise reduction | 4.1 | **8.0 to 8.3** |
+| AI and temporal | 4.0 | 3.8 |
 
 The pictures with primaries or blur differ by less than 0.001 on average, so the work
-is the same. The noise reducers are different methods. DRUNet is a far larger
-network than Resolve's: it takes about 0.45 seconds for an HD frame and 2 for a UHD
-frame, or twice that without matrix units, so use it for the final export. (The two rows
-with AI were measured on another day than the rest.) Crispen aims at a fixed high quality in H.264
+is the same. The noise reducers are different methods. In Crispen one network does the
+work of both rows with AI; the one for single pictures exports 0.6 frames per second. Both
+are slower without matrix units. (The two rows with AI were measured on another day
+than the rest, with other programs at work.) Crispen aims at a fixed high quality in H.264
 and H.265, which made its H.265 file nearly five times as large here.
 
 Changing a grade and getting the picture back takes an agent about 40 ms with

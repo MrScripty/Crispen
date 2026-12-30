@@ -2780,6 +2780,19 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
     let mut right = area;
+    // The rows below; some of them come and go.
+    let n = &c.noise_reduction;
+    let has_ai = n.ai > 0.0;
+    let ai_over_time = has_ai && n.ai_fast;
+    let over_time = n.temporal_frames > 0 && !ai_over_time;
+    let mut height = 22.0 + 6.0 * 28.0 + 8.0 + 22.0 + 2.0 * 28.0;
+    height += if ai_over_time { 0.0 } else { 28.0 };
+    height += if over_time { 80.0 } else { 0.0 };
+    height += if has_ai { 24.0 } else { 0.0 };
+    let offset = ui.scroll("detail", left, height);
+    ui.d.push_clip(left);
+    let shown = if height > left.h { 8.0 } else { 0.0 };
+    left = rect(left.x, left.y - offset, left.w - shown, height);
     if heading(ui, left.take_top(22.0), "Noise reduction", "nr") {
         c.noise_reduction = NoiseReduction::default();
     }
@@ -2798,32 +2811,35 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut n.chroma,
         &number(0.0, 1.0, 0.0),
     );
-    let mut frames = n.temporal_frames as f32;
-    ui.slider(
-        left.take_top(28.0),
-        "Frames",
-        "nr frames",
-        &mut frames,
-        &number(0.0, 5.0, 0.0).decimals(0),
-    );
-    n.temporal_frames = frames.round() as u32;
-    if n.temporal_frames > 0 {
+    // The network that sees other frames takes the place of this.
+    if !ai_over_time {
+        let mut frames = n.temporal_frames as f32;
         ui.slider(
             left.take_top(28.0),
-            "Over time, luma",
-            "noise_reduction.temporal_luma",
-            &mut n.temporal_luma,
-            &number(0.0, 1.0, 0.5),
+            "Frames",
+            "nr frames",
+            &mut frames,
+            &number(0.0, 5.0, 0.0).decimals(0),
         );
-        ui.slider(
-            left.take_top(28.0),
-            "Over time, chroma",
-            "noise_reduction.temporal_chroma",
-            &mut n.temporal_chroma,
-            &number(0.0, 1.0, 0.5),
-        );
-        let row = left.take_top(24.0);
-        ui.check(row, "Follow motion", &mut n.temporal_motion);
+        n.temporal_frames = frames.round() as u32;
+        if over_time {
+            ui.slider(
+                left.take_top(28.0),
+                "Over time, luma",
+                "noise_reduction.temporal_luma",
+                &mut n.temporal_luma,
+                &number(0.0, 1.0, 0.5),
+            );
+            ui.slider(
+                left.take_top(28.0),
+                "Over time, chroma",
+                "noise_reduction.temporal_chroma",
+                &mut n.temporal_chroma,
+                &number(0.0, 1.0, 0.5),
+            );
+            let row = left.take_top(24.0);
+            ui.check(row, "Follow motion", &mut n.temporal_motion);
+        }
     }
     let mut radius = n.radius as f32;
     ui.slider(
@@ -2836,11 +2852,15 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     n.radius = radius.round() as u32;
     ui.slider(
         left.take_top(28.0),
-        "AI (slow)",
+        "AI",
         "noise_reduction.ai",
         &mut n.ai,
         &number(0.0, 1.0, 0.0),
     );
+    if has_ai {
+        let row = left.take_top(24.0);
+        ui.check(row, "AI sees other frames (faster)", &mut n.ai_fast);
+    }
     ui.slider(
         left.take_top(28.0),
         "Blend",
@@ -2881,6 +2901,7 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut c.skin.texture,
         &number(0.0, 1.0, 1.0),
     );
+    ui.d.pop_clip();
     if heading(ui, right.take_top(22.0), "Blur and sharpen", "blur") {
         c.blur = BlurSharpen::default();
     }

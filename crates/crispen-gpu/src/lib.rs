@@ -12,14 +12,15 @@ mod prores;
 mod renderer;
 mod staging;
 mod trouble;
+mod unet;
 
 pub use context::{Context, GpuError};
-pub use denoise::{DenoiseError, Denoiser};
+pub use denoise::{DenoiseError, Denoiser, Seen};
 pub use depth::{DEPTH_PICTURE_SIDE, DepthNetwork};
 pub use encoder::{ObjectEncoder, PICTURE_SIDE, Studied};
 pub use memory::{MOST_PICTURES, MOST_POINTERS, ObjectMemory, Remembered};
 pub use outline::{MOST_POINTS, OUTLINE_SIDE, OutlineNetwork, Outlines};
-pub use renderer::{Arrived, Frame, Pending, Pixels, Renderer, ScopeData, Source};
+pub use renderer::{Arrived, Frame, GpuEffects, Pending, Pixels, Renderer, ScopeData, Source};
 pub use trouble::{DeviceExt, Watch};
 pub use wgpu;
 

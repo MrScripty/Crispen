@@ -1212,6 +1212,7 @@ fn several_frames_and_effects_match_the_cpu() {
     };
     use crispen_core::grade::graph::Effect;
     struct Swap;
+    impl crispen_gpu::GpuEffects for Swap {}
     impl EffectHost for Swap {
         fn run(&mut self, _: &EffectCall, i: EffectInput) -> Result<Image, EffectError> {
             let EffectInput {

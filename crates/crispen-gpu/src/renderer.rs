@@ -1,10 +1,12 @@
 use std::any::Any;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use crispen_core::color::ColorSpace;
-use crispen_core::engine::plan::{EffectHost, EffectInput, NoEffects, Op, Plan, SourceFrame};
+use crispen_core::engine::plan::{
+    EffectCall, EffectError, EffectHost, EffectInput, NoEffects, Op, Plan, SourceFrame,
+};
 use crispen_core::image::Image;
 use crispen_core::prores::HEADER;
 use crispen_core::scopes::{self, Scopes};
@@ -13,6 +15,7 @@ use crispen_core::yuv::YuvFormat;
 use rayon::prelude::*;
 
 use crate::context::{Context, GpuError};
+use crate::denoise::Seen;
 use crate::prores::ProRes;
 use crate::staging::Staging;
 use crate::trouble::DeviceExt as _;
@@ -235,11 +238,18 @@ pub enum Pixels<'a> {
 /// A picture on the GPU, as decoded from its file.
 #[derive(Clone)]
 pub struct Source {
+    /// Tells apart what sources hold.
+    mark: u64,
     view: wgpu::TextureView,
     /// Keeps memory that is reused from being so too early.
     _target: Option<Arc<dyn Any + Send + Sync>>,
     pub width: u32,
     pub height: u32,
+}
+
+fn new_mark() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Source {
@@ -251,6 +261,7 @@ impl Source {
         keep: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Self {
         Self {
+            mark: new_mark(),
             view,
             _target: keep,
             width,
@@ -262,6 +273,23 @@ impl Source {
         &self.view
     }
 }
+
+/// Runs the effects of a plan, some of them on the graphics card.
+pub trait GpuEffects: EffectHost {
+    /// Hand in the work for an effect whose pictures can stay on the graphics card:
+    /// its input, and what it wants to see of other frames. `None` if it needs images.
+    fn run_here(
+        &mut self,
+        _call: &EffectCall,
+        _pictures: &[Seen],
+        _size: [u32; 2],
+        _to: &wgpu::TextureView,
+    ) -> Option<Result<(), EffectError>> {
+        None
+    }
+}
+
+impl GpuEffects for NoEffects {}
 
 struct Target {
     texture: wgpu::Texture,
@@ -284,6 +312,7 @@ impl Frame {
     /// Use the picture as input of another plan.
     pub fn source(&self) -> Source {
         Source {
+            mark: new_mark(),
             view: self.target.view.clone(),
             _target: Some(self.target.clone()),
             width: self.width,
@@ -461,6 +490,7 @@ impl Renderer {
         });
         self.staging.write_texture(bytes, &texture);
         Ok(Source {
+            mark: new_mark(),
             view: texture.create_view(&Default::default()),
             _target: None,
             width,
@@ -515,6 +545,7 @@ impl Renderer {
         let ctx = &self.ctx;
         let target = self.target([width, height]);
         let source = Source {
+            mark: new_mark(),
             view: target.view.clone(),
             _target: Some(target),
             width,
@@ -593,13 +624,13 @@ impl Renderer {
     }
 
     /// Submit a plan. `sources` are the frames listed in [`Plan::sources`].
-    /// Returns as soon as the work is queued, unless there are effects: those
-    /// run here, on images copied from the GPU and back.
+    /// Returns as soon as the work is queued, unless there are effects that need images:
+    /// those run here, on copies.
     pub fn render_with(
         &mut self,
         plan: &Plan,
         sources: &[&Source],
-        effects: &mut dyn EffectHost,
+        effects: &mut dyn GpuEffects,
     ) -> Result<Frame, GpuError> {
         let watch = self.ctx.watch();
         let done = self.submit(plan, sources, effects);
@@ -611,7 +642,7 @@ impl Renderer {
         &mut self,
         plan: &Plan,
         sources: &[&Source],
-        effects: &mut dyn EffectHost,
+        effects: &mut dyn GpuEffects,
     ) -> Result<Frame, GpuError> {
         let fits =
             |(f, s): (&SourceFrame, &&Source)| plan.textures[f.texture] == [s.width, s.height];
@@ -663,19 +694,33 @@ impl Renderer {
                 let next = ctx.device.create_command_encoder(&Default::default());
                 let before = std::mem::replace(&mut encoder, next);
                 ctx.queue.submit([before.finish()]);
-                let others = call.others.iter();
-                let others = others.map(|(f, id)| Ok((*f, self.read(&frame(*id))?)));
-                let input = EffectInput {
-                    picture: self.read(&frame(p.inputs[0].expect("an effect has an input")))?,
-                    key: call.key.map(|id| self.read(&frame(id))).transpose()?,
-                    others: others.collect::<Result<_, GpuError>>()?,
-                };
-                let image = effects.run(call, input)?;
-                if [image.width, image.height] != [w, h] {
-                    return Err(GpuError::BadPixels);
+                let input = p.inputs[0].expect("an effect has an input");
+                let marks: Vec<u64> = sources.iter().map(|s| s.mark).collect();
+                let all = std::iter::once(input).chain(call.others.iter().map(|o| o.1));
+                let targets: Vec<_> = all.map(&frame).collect();
+                let marks = plan.marks(call, &marks);
+                let seen = targets.iter().zip(marks).map(|(f, mark)| Seen {
+                    view: f.view(),
+                    mark,
+                });
+                let seen: Vec<_> = seen.collect();
+                if let Some(done) = effects.run_here(call, &seen, [w, h], &output.view) {
+                    done?;
+                } else {
+                    let others = call.others.iter();
+                    let others = others.map(|(f, id)| Ok((*f, self.read(&frame(*id))?)));
+                    let input = EffectInput {
+                        picture: self.read(&frame(input))?,
+                        key: call.key.map(|id| self.read(&frame(id))).transpose()?,
+                        others: others.collect::<Result<_, GpuError>>()?,
+                    };
+                    let image = effects.run(call, input)?;
+                    if [image.width, image.height] != [w, h] {
+                        return Err(GpuError::BadPixels);
+                    }
+                    let bytes = bytemuck::cast_slice(&image.pixels);
+                    self.staging.write_texture(bytes, &output.texture);
                 }
-                let bytes = bytemuck::cast_slice(&image.pixels);
-                self.staging.write_texture(bytes, &output.texture);
             } else {
                 let input = |slot: usize| {
                     let id = p.inputs[slot]
