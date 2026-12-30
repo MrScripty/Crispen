@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crispen::core::{ColorSpace, Image};
 use crispen::io::{PixelBuffer, StillFormat, save};
@@ -209,4 +209,55 @@ fn an_effect_gets_its_key_and_other_frames_and_gives_a_key() {
         assert!((got - want).abs() < 2e-3, "{frame}: {got} {want}");
     }
     assert!(look(2, fx, true) > 0.99, "its alpha is the node's key");
+}
+
+#[test]
+fn a_slow_effect_does_not_hold_up_a_quick_picture_and_runs_only_once() {
+    let slow = Duration::from_millis(2500);
+    let (_dir, mut s, clip) = session_with("slow", &["-DKEYER", "-DSLOW=2500"]);
+    let t = Target::clip(clip);
+    s.set_params(t, 1, &json!({"primaries": {"saturation": 1.2}}), None)
+        .unwrap();
+    let fx = s.add_effect(t, None, "org.crispen.test.keyer").unwrap();
+    s.edit_graph(t, |g| g.connect_key(Some(1), fx)).unwrap();
+    s.edit_graph(t, |g| g.connect_alpha(Some(fx))).unwrap();
+    s.add_node(t, None, NodePlacement::After).unwrap();
+
+    let time = |s: &mut Session, o: &FrameOptions| {
+        let began = Instant::now();
+        let f = s.render(clip, 0, o).unwrap();
+        (began.elapsed(), s.read(&f).unwrap())
+    };
+    let quick = FrameOptions {
+        quick: true,
+        ..FrameOptions::default()
+    };
+    // Compile what the first picture needs.
+    s.render(clip, 0, &FrameOptions::default().view(FrameView::Ungraded))
+        .unwrap();
+    let (took, _) = time(&mut s, &quick);
+    assert!(took < slow, "{took:?}");
+    assert!(s.engine().unfinished() && s.engine().working());
+    let end = Instant::now() + 20 * slow;
+    let ready = loop {
+        let (took, picture) = time(&mut s, &quick);
+        if !s.engine().unfinished() {
+            break picture;
+        }
+        assert!(took < slow, "{took:?}");
+        assert!(Instant::now() < end, "it never gets ready");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // The same picture as when waiting for it, and it was not worked out again.
+    let (took, waited) = time(&mut s, &FrameOptions::default());
+    assert!(took < slow, "{took:?}");
+    assert!(ready == waited);
+    // Nor is it for a change after the effect, but it is for one before it.
+    let last = s.project().grade(t).unwrap().graph.output;
+    for (node, again) in [(last, false), (1, true)] {
+        s.set_params(t, node, &json!({"primaries": {"saturation": 0.7}}), None)
+            .unwrap();
+        let (took, _) = time(&mut s, &FrameOptions::default());
+        assert_eq!(took >= slow, again, "{node}: {took:?}");
+    }
 }

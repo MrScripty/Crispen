@@ -2116,7 +2116,9 @@ impl Shell {
         }
         let copy = app.keeper.as_mut().and_then(|k| k.keep(s));
         let copy = copy.map(|wait| wait.as_secs_f64());
-        if !busy && !held {
+        // The picture's effects come first, then the scopes', then those of thumbnails.
+        let working = app.viewer.unfinished || s.engine().working();
+        if !busy && !held && !working {
             busy = app.thumbs.refresh(s, &self.painter);
         } else {
             app.thumbs.forget_wanted();
@@ -2132,6 +2134,9 @@ impl Shell {
             .any(|j| j.status().state == JobState::Running);
         #[cfg(not(feature = "objects"))]
         let searching = false;
+        if working || s.engine().working() {
+            return Next::After(0.05);
+        }
         if exporting || searching || app.dialog.is_some() || app.server.is_some() {
             return Next::After(0.1);
         }

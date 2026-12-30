@@ -209,6 +209,7 @@ Linux; `CRISPEN_BRAW` names another one.
   frame at a time. They can look at up to 32 other frames, use a key that is connected to
   their node, and give a key of their own, such as the transparency from a keyer. Those
   that need OpenGL, CUDA or a second picture from the program are listed as unusable.
+  While a slow one works, the window shows the picture without it.
 - Blackmagic RAW works on Linux only. R3D is not supported.
 - Other camera raw means what LibRaw reads (DNG, CR2, NEF, ARW …), one file per
   frame, in builds with the `oiio` feature.
@@ -514,14 +515,14 @@ and the graphics card busy, which slows both down and varies the results:
 | Noise reduction, spatial | 53 to 64 | 16 to 17 |
 | Noise reduction, temporal | 26 to 27 | 25 |
 | Noise reduction, both | 23 to 25 | 6.4 |
-| AI noise reduction | 0.1 | **5 to 6** |
-| AI and temporal | 0.1 | **2.6** |
+| AI noise reduction | 0.5 | **6.2** |
+| AI and temporal | 0.5 | **3.2** |
 
 The pictures with primaries or blur differ by less than 0.001 on average, so the work
 is the same. The noise reducers are different methods. DRUNet is a far larger
 network than Resolve's: it takes about 0.45 seconds for an HD frame and 2 for a UHD
 frame, or twice that without matrix units, so use it for the final export. (The two rows
-with AI were measured before it became more than three times as fast.) Crispen aims at a fixed high quality in H.264
+with AI were measured on another day than the rest.) Crispen aims at a fixed high quality in H.264
 and H.265, which made its H.265 file nearly five times as large here.
 
 Changing a grade and getting the picture back takes an agent about 40 ms with

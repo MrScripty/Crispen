@@ -13,7 +13,7 @@ use crate::registry::{KeyUse, Plugin, Registry, from_json};
 use crate::suites::{Effect, ParamValue, Picture};
 
 /// One picture to process.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Job {
     pub size: [u32; 2],
     /// Size of the picture relative to its full resolution. Effects measure
