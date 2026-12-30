@@ -1431,12 +1431,14 @@ params! {
         chroma: f32 = 0.0,
         /// 1..5 wavelet scales.
         radius: u32 = 3,
-        /// 0..1 noise to remove with a neural network, between the temporal and
-        /// the spatial part: about 0.2 for light and 0.5 for strong noise, or half
-        /// of that after the temporal part. Much
-        /// slower than the rest, so meant for finished renders. Needs a GPU and a
-        /// model file.
+        /// 0..1 noise to remove with a neural network, before the spatial part: about
+        /// 0.15 for light and 0.4 for strong noise. How the noise depends on brightness
+        /// is measured. Needs a GPU and a model file.
         ai: f32 = 0.0,
+        /// The network that also looks at two frames on each side, instead of the
+        /// temporal part. Off, one that sees single frames, takes several times as long,
+        /// and can follow the temporal part. Stills always use that one.
+        ai_fast: bool = true,
         blend: f32 = 1.0,
     }
 }

@@ -5,6 +5,7 @@
 //! nodes it has. Only spatial tools and mixers split it.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -253,10 +254,14 @@ pub enum Op {
     Effect,
 }
 
+/// Frames on each side that the fast neural noise reduction looks at.
+pub const DENOISE_REACH: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum EffectKind {
     Plugin(Effect),
-    /// Neural noise reduction for noise of this standard deviation.
+    /// Neural noise reduction for noise of this standard deviation. With other frames
+    /// it goes by [`DENOISE_REACH`] on each side, in order.
     Denoise(f32),
 }
 
@@ -282,6 +287,9 @@ pub struct EffectCall {
     /// What the node receives at other frames, which it asked for with an
     /// [`EffectReach`].
     pub others: Vec<(u32, TexId)>,
+    /// Tells what was done to the source of each of these pictures, if it was the same for
+    /// all.
+    pub made_with: Option<u64>,
 }
 
 /// Other frames that an effect wants to see for the one that is being rendered.
@@ -375,6 +383,23 @@ impl Plan {
             others.chain(c.key)
         });
         p.inputs.iter().flatten().copied().chain(more)
+    }
+}
+
+impl Plan {
+    /// Tells apart the pictures that an effect sees, its input first and then the
+    /// others, also between plans for different frames. `sources` tell apart those of the
+    /// plan. `None` for what may never come again.
+    pub fn marks(&self, call: &EffectCall, sources: &[u64]) -> Vec<Option<u64>> {
+        let mark = |frame: u32| {
+            let mut all = DefaultHasher::new();
+            let source = |s: &SourceFrame| s.matte.is_none() && s.frame == frame;
+            let source = sources.get(self.sources.iter().position(source)?)?;
+            (call.made_with?, frame, source).hash(&mut all);
+            Some(all.finish())
+        };
+        let frames = std::iter::once(call.frame).chain(call.others.iter().map(|o| o.0));
+        frames.map(mark).collect()
     }
 }
 
@@ -1838,6 +1863,87 @@ impl<'a> Builder<'a> {
         Ok(sum)
     }
 
+    /// Neural noise reduction that looks at neighbouring frames as well. Before the
+    /// first and after the last frame, time runs backwards.
+    fn fast_denoise(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        nr: &NoiseReduction,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let (at, last) = (self.frame as i64, self.rq.frames as i64 - 1);
+        let reach = DENOISE_REACH as i64;
+        let mut others: Vec<(u32, TexId)> = Vec::new();
+        for i in (-reach..=reach).filter(|i| *i != 0) {
+            let near = (at + i).abs();
+            let frame = if near > last { 2 * last - near } else { near }.max(0) as u32;
+            let known = others.iter().find(|o| o.0 == frame).map(|o| o.1);
+            let picture = match known {
+                Some(p) => p,
+                None if frame == self.frame => source,
+                None => self.neighbour(g, node, frame)?,
+            };
+            others.push((frame, picture));
+        }
+        let kind = EffectKind::Denoise(self.noise_level(nr));
+        let made_with = self.made_with(g, node);
+        Ok(self.effect(kind, source, None, others, made_with))
+    }
+
+    /// Tells what is done to a source on its way to a node, if that is the same for the
+    /// frame that is rendered and for its neighbours.
+    fn made_with(&self, g: &NodeGraph, node: &Node) -> Option<u64> {
+        let Repair { dirt, flicker, .. } = node.corrector()?.repair;
+        if dirt > 0.0 || flicker > 0.0 {
+            return None;
+        }
+        let rq = self.rq;
+        let mut all = DefaultHasher::new();
+        let framing = (rq.lens, rq.sizing, rq.source_space, rq.timeline);
+        format!("{framing:?}").hash(&mut all);
+        // It holds for the whole clip and is not changed while frames are rendered.
+        let stabilizer = rq.stabilizer.map(|s| std::ptr::from_ref(s).addr());
+        (self.size(), stabilizer).hash(&mut all);
+        let before = node.inputs.first().map(|i| (g, *i));
+        for (g, target) in self.done.iter().copied().chain(before) {
+            let mut wanted = vec![target];
+            let mut seen = Vec::new();
+            while let Some(id) = wanted.pop() {
+                if id == INPUT || seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let n = g.node(id).ok()?;
+                if g.is_on(n) && self.looks_around(n) {
+                    return None;
+                }
+                (g.is_on(n), format!("{n:?}")).hash(&mut all);
+                wanted.extend(n.inputs.iter().chain(&n.key_input));
+            }
+        }
+        Some(all.finish())
+    }
+
+    /// Whether a node looks at other frames when its own is the one that is rendered.
+    fn looks_around(&self, n: &Node) -> bool {
+        match &n.kind {
+            NodeKind::Corrector { corrector: c } => {
+                let nr = &c.noise_reduction;
+                let blurs = c.motion_blur.shutter > 0.0;
+                let repairs = c.repair.dirt > 0.0 || c.repair.flicker > 0.0;
+                blurs || repairs || uses_time(nr) || ai_uses_time(nr, self.rq.frames)
+            }
+            NodeKind::Effect { effect } => self.rq.reach.iter().any(|r| r.effect == *effect),
+            _ => false,
+        }
+    }
+
+    /// A smaller picture averages some noise away.
+    fn noise_level(&self, nr: &NoiseReduction) -> f32 {
+        nr.ai * AI_NOISE * self.scale().min(1.0) as f32
+    }
+
     /// Blur what moves between this frame and the next, or the one before at the
     /// end. The blur is the same to both sides, so either will do.
     fn motion_blur(
@@ -1933,7 +2039,11 @@ impl<'a> Builder<'a> {
                     if dirt > 0.0 && here {
                         clean = self.remove_dirt(g, n, dirt, clean)?;
                     }
-                    if uses_time(nr) && here {
+                    if ai_uses_time(nr, self.rq.frames) {
+                        if here {
+                            clean = self.fast_denoise(g, n, nr, clean)?;
+                        }
+                    } else if uses_time(nr) && here {
                         clean = self.temporal(g, n, nr, clean)?;
                     }
                     let shutter = corrector.motion_blur.shutter;
@@ -1974,7 +2084,7 @@ impl<'a> Builder<'a> {
                 }
                 let key = n.key_input.map(|k| values[&k].source);
                 let kind = EffectKind::Plugin(effect.clone());
-                Ok(Lazy::texture(self.effect(kind, source, key, others)))
+                Ok(Lazy::texture(self.effect(kind, source, key, others, None)))
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
@@ -2041,6 +2151,7 @@ impl<'a> Builder<'a> {
         input: TexId,
         key: Option<TexId>,
         others: Vec<(u32, TexId)>,
+        made_with: Option<u64>,
     ) -> TexId {
         self.effects.push(EffectCall {
             kind,
@@ -2048,6 +2159,7 @@ impl<'a> Builder<'a> {
             scale: self.scale(),
             key,
             others,
+            made_with,
         });
         let u = [self.effects.len() as u32 - 1];
         self.pass(Op::Effect, &[input], self.size(), &u, &[])
@@ -2064,10 +2176,9 @@ impl<'a> Builder<'a> {
         let size = self.size();
         let b = block as u32;
         let nr = &c.noise_reduction;
-        if nr.ai > 0.0 && nr.blend > 0.0 {
-            // A smaller picture averages some noise away.
-            let level = nr.ai * AI_NOISE * self.scale().min(1.0) as f32;
-            clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new());
+        if nr.ai > 0.0 && nr.blend > 0.0 && !ai_uses_time(nr, self.rq.frames) {
+            let level = self.noise_level(nr);
+            clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new(), None);
         }
         if nr.luma > 0.0 || nr.chroma > 0.0 {
             for i in 0..nr.radius.clamp(1, 5) {
@@ -2890,6 +3001,12 @@ impl Lazy {
         self.nodes.push(block);
         self
     }
+}
+
+/// Whether the neural noise reduction is the one that needs other frames. There have to
+/// be some.
+fn ai_uses_time(nr: &NoiseReduction, frames: u32) -> bool {
+    nr.ai_fast && nr.ai > 0.0 && nr.blend > 0.0 && frames > DENOISE_REACH
 }
 
 fn uses_time(nr: &NoiseReduction) -> bool {

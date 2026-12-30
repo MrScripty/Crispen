@@ -1149,6 +1149,68 @@ fn ai_noise_reduction_needs_a_gpu_and_keeps_its_result() {
     assert!(spread(&render(&mut s, clip, 0)) > 0.02);
 }
 
+/// An export uses again what it found out about the frame before. It must not when that
+/// has changed.
+#[test]
+fn ai_noise_reduction_over_time_is_the_same_in_exports() {
+    if std::env::var_os("CRISPEN_MODELS").is_none() {
+        eprintln!("skipped: CRISPEN_MODELS is not set");
+        return;
+    }
+    let d = Dir::new("ai-time");
+    let path = d.sequence(6, |n, x, y| {
+        let h = (x * 73 + y * 179 + n * 311).wrapping_mul(2654435761) >> 16;
+        // Something moves.
+        let light = if (x + 4 * n) % 64 < 32 { 0.3 } else { 0.6 };
+        [light + ((h & 255) as f32 / 255.0 - 0.5) * 0.15; 3]
+    });
+    // The node before stays as it is, is animated, or looks at other frames itself.
+    for before in ["nothing", "animated", "temporal"] {
+        let mut s = Session::new();
+        let clip = s.import(&path, None).unwrap();
+        let t = Target::clip(clip);
+        let noisy = render(&mut s, clip, 3);
+        let mut node = 1;
+        if before != "nothing" {
+            node = s.add_node(t, Some(1), NodePlacement::After).unwrap();
+        }
+        if before == "animated" {
+            for (frame, v) in [(0, 0.9), (5, 1.3)] {
+                let linear = Interpolation::Linear;
+                s.set_keyframe(t, 1, "primaries.contrast", frame, Some(v), linear)
+                    .unwrap();
+            }
+        }
+        if before == "temporal" {
+            let patch = json!({"noise_reduction": {"temporal_frames": 1}});
+            s.set_params(t, 1, &patch, None).unwrap();
+        }
+        let patch = json!({"noise_reduction": {"ai": 0.3}});
+        s.set_params(t, node, &patch, None).unwrap();
+        let request = ExportRequest {
+            clip,
+            followed_by: Vec::new(),
+            path: d.0.join(format!("{before}.####.exr")),
+            format: ExportFormat::Still(StillFormat::Exr32),
+            range: None,
+            output: None,
+            fit: None,
+            eyes: Eyes::default(),
+            light: LightInfo::Unknown,
+            overwrite: false,
+        };
+        assert_eq!(wait(&s.start_export(request).unwrap()), JobState::Done);
+        for frame in 0..6 {
+            let want = render(&mut s, clip, frame);
+            let got = d.0.join(format!("{before}.{frame:04}.exr"));
+            let got = Media::open(&got).unwrap().read(0).unwrap().to_image();
+            let off = difference(&want, &got);
+            assert!(off < 1e-3, "{before}, frame {frame}: {off}");
+        }
+        assert!(difference(&render(&mut s, clip, 3), &noisy) > 0.03);
+    }
+}
+
 #[test]
 fn a_color_chart_corrects_the_camera() {
     use crispen::core::chart::reference;

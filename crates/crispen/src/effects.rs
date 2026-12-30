@@ -25,6 +25,29 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 type Outcome = Result<Image, String>;
 
+/// The networks for noise reduction: the one for single pictures, and the one that sees
+/// its neighbours as well. Opened when first needed.
+#[cfg(feature = "gpu")]
+#[derive(Clone, Default)]
+struct Networks(Arc<Mutex<[Option<Arc<crispen_gpu::Denoiser>>; 2]>>);
+
+#[cfg(feature = "gpu")]
+impl Networks {
+    fn get(
+        &self,
+        ctx: &crispen_gpu::Context,
+        fast: bool,
+    ) -> Result<Arc<crispen_gpu::Denoiser>, String> {
+        let mut networks = lock(&self.0);
+        let place = &mut networks[fast as usize];
+        if let Some(n) = place {
+            return Ok(n.clone());
+        }
+        let n = crispen_gpu::Denoiser::open(ctx, &crate::model_folder(), fast);
+        Ok(place.insert(n.map_err(|e| e.to_string())?.into()).clone())
+    }
+}
+
 struct Kept {
     key: u64,
     result: Outcome,
@@ -85,7 +108,7 @@ type Asked = (
 pub(crate) struct Effects {
     /// Shared with siblings.
     #[cfg(feature = "gpu")]
-    network: Arc<Mutex<Option<Arc<crispen_gpu::Denoiser>>>>,
+    networks: Networks,
     #[cfg(feature = "ofx")]
     registry: Option<Arc<crispen_ofx::Registry>>,
     #[cfg(feature = "ofx")]
@@ -118,7 +141,7 @@ impl Effects {
         let mut new = Self::default();
         #[cfg(feature = "gpu")]
         {
-            new.network = self.network.clone();
+            new.networks = self.networks.clone();
         }
         #[cfg(feature = "ofx")]
         new.set_registry(self.registry().clone());
@@ -160,7 +183,7 @@ impl Effects {
     /// Let go of everything on the graphics card.
     #[cfg(feature = "gpu")]
     pub fn let_go(&mut self) {
-        *lock(&self.network) = None;
+        *lock(&self.networks.0) = Default::default();
     }
 
     /// The other frames that a plug-in wants to see, none if it cannot run.
@@ -215,7 +238,7 @@ struct Work {
     #[cfg(feature = "gpu")]
     gpu: Option<crispen_gpu::Context>,
     #[cfg(feature = "gpu")]
-    network: Arc<Mutex<Option<Arc<crispen_gpu::Denoiser>>>>,
+    networks: Networks,
     #[cfg(feature = "ofx")]
     plugins: Arc<Mutex<crispen_ofx::Effects>>,
 }
@@ -282,19 +305,12 @@ impl Work {
             #[cfg(feature = "gpu")]
             EffectKind::Denoise(level) if self.gpu.is_some() => {
                 let ctx = self.gpu.as_ref().expect("just checked");
-                let mut network = lock(&self.network);
-                let ready = match &*network {
-                    Some(n) => n.clone(),
-                    None => {
-                        let n = crispen_gpu::Denoiser::open(ctx, &crate::model_folder());
-                        let n = n.map_err(|e| e.to_string())?;
-                        network.insert(n.into()).clone()
-                    }
-                };
-                drop(network);
+                let ready = self.networks.get(ctx, !input.others.is_empty())?;
+                let mut pictures: Vec<_> = input.others.iter().map(|(_, i)| i).collect();
+                pictures.insert(pictures.len() / 2, &input.picture);
                 let result = match self.background {
-                    true => ready.run_in_background(&input.picture, *level),
-                    false => ready.run(&input.picture, *level),
+                    true => ready.run_in_background(&pictures, *level),
+                    false => ready.run(&pictures, *level),
                 };
                 result.map_err(|e| e.to_string())
             }
@@ -325,7 +341,7 @@ impl EffectHost for Host<'_> {
             #[cfg(feature = "gpu")]
             gpu: self.gpu.clone(),
             #[cfg(feature = "gpu")]
-            network: self.effects.network.clone(),
+            networks: self.effects.networks.clone(),
             #[cfg(feature = "ofx")]
             plugins: self.effects.plugins.clone(),
         };
@@ -334,7 +350,7 @@ impl EffectHost for Host<'_> {
             message,
         };
         let e = &mut *self.effects;
-        // Noise reduction is so slow that a still in an export is worth a look.
+        // Noise reduction is only here for stills, where it is worth a look.
         if e.passing && matches!(call.kind, EffectKind::Plugin(_)) {
             return work.run(&input).map_err(failed);
         }
@@ -374,5 +390,37 @@ impl EffectHost for Host<'_> {
         }
         e.unfinished = true;
         Ok(input.picture.clone())
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl crispen_gpu::GpuEffects for Host<'_> {
+    fn run_here(
+        &mut self,
+        call: &EffectCall,
+        pictures: &[crispen_gpu::Seen],
+        size: [u32; 2],
+        to: &crispen_gpu::wgpu::TextureView,
+    ) -> Option<Result<(), EffectError>> {
+        let EffectKind::Denoise(level) = call.kind else {
+            return None;
+        };
+        // Results that may be wanted again are kept as images.
+        if !self.effects.passing || self.frames == 1 {
+            return None;
+        }
+        let ctx = self.gpu.as_ref()?;
+        let mut pictures = pictures.to_vec();
+        let own = pictures.remove(0);
+        pictures.insert(pictures.len() / 2, own);
+        let network = self.effects.networks.get(ctx, pictures.len() > 1);
+        let done = network.and_then(|n| {
+            let done = n.run_here(&pictures, size, level, to);
+            done.map_err(|e| e.to_string())
+        });
+        Some(done.map_err(|message| EffectError {
+            plugin: call.kind.name().to_owned(),
+            message,
+        }))
     }
 }

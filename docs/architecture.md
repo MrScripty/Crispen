@@ -100,6 +100,14 @@ little at a time, so that following never waits long.
 card has units that multiply matrices, large layers and attention to a whole grid take
 the shaders in `matrices.wgsl`, which do the same as those in `layers.wgsl`.
 
+Networks for noise reduction have layers of their own (`unet.rs`), since they work at
+the picture's full size, tile by tile. `denoise.rs` lays out the two networks, and
+`denoise_ends.wgsl` holds what happens around them: a histogram of how much pixels differ
+from their neighbours at each brightness tells how strong the noise is there, and the
+network gets that as an input. FastDVDnet cleans three times three frames and then the
+three results. Two of these are the same for the next frame, so they are kept with a mark
+that tells the source and what was done to it (`Plan::marks`).
+
 Without the file for that, or without a graphics card, `memory.rs` in `crispen-segment`
 does the work with less. It keeps what the first half found at some places on it, and at the places elsewhere that resemble it most. If the
 object goes out of sight, these tell where in the next frames it may be back. That
@@ -158,11 +166,12 @@ A host's own picture enters at the same place (`live.rs`): a path that starts wi
 `live:` stands for the latest one, and object mattes are counted from the numbers
 that came with it.
 
-An OpenFX node hands the picture to its plug-in through `EffectHost`, a trait
-the renderers know nothing more about. On the GPU this costs a copy to the CPU
-and back. Before a frame is planned, plug-ins are asked which other frames they need,
-and the plan then has them rendered up to that node. A key that is connected to the node
-goes along, and the alpha that comes back is the node's own key.
+An OpenFX node hands the picture to its plug-in through `EffectHost`, a trait the
+renderers know nothing more about. On the GPU this costs a copy to the CPU and back,
+except for AI noise reduction in an export, which stays there (`GpuEffects`). Before a
+frame is planned, plug-ins are asked which other frames they need, and the plan then
+has them rendered up to that node. A key that is connected to the node goes along, and
+the alpha that comes back is the node's own key.
 
 Results of effects are kept, up to 1 GB, and found again by what went in, so a change
 after an effect does not run it again. With `FrameOptions::quick`, which the window uses,

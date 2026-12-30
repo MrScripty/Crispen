@@ -42,14 +42,17 @@ better-model:
 		dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230 sam2.1_large/model.safetensors \
 		| sha256sum --check
 
-# The network for AI noise reduction, which is optional.
-DENOISE_SOURCE := https://huggingface.co/synthscript/drunet-color-onnx/resolve/a2b9fccfa27b197f44a3876c567f5e48970c44a7/drunet_color.onnx
+# The networks for AI noise reduction, which are optional: one for video, and one for stills.
+VIDEO_NOISE_SOURCE := https://raw.githubusercontent.com/m-tassano/fastdvdnet/fb9449bd328a57423650fba7d86364e0cda648e2/model.pth
+STILL_NOISE_SOURCE := https://huggingface.co/synthscript/drunet-color-onnx/resolve/a2b9fccfa27b197f44a3876c567f5e48970c44a7/drunet_color.onnx
 
 denoise-model:
 	mkdir -p "$(MODEL_FOLDER)"
 	cd "$(MODEL_FOLDER)" && \
-	curl --fail --location --remote-name "$(DENOISE_SOURCE)" && \
+	curl --fail --location --output fastdvdnet.pth "$(VIDEO_NOISE_SOURCE)" && \
+	curl --fail --location --remote-name "$(STILL_NOISE_SOURCE)" && \
 	printf '%s  %s\n' \
+		9d9d8413c33e3d9d961d07c530237befa1197610b9d60602ff42fd77975d2a17 fastdvdnet.pth \
 		2ae3ab5eb15daac2ee79be984d584b908ce7f0f60b27be87d005f728c2aa0087 drunet_color.onnx \
 		| sha256sum --check
 
