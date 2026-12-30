@@ -287,9 +287,20 @@ fn grow(@builtin(global_invocation_id) id: vec3<u32>) {
 fn down(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let n = i32(A.u0.x);
+    let size = textureDimensions(t0);
     var sum = vec4<f32>(0.0);
-    for (var j = 0; j < n; j++) {
-        for (var i = 0; i < n; i++) { sum += load(t0, vec2<i32>(id.xy) * n + vec2<i32>(i, j)); }
+    if all(A.size.xy * A.u0.x == size) {
+        for (var j = 0; j < n; j++) {
+            for (var i = 0; i < n; i++) { sum += load(t0, vec2<i32>(id.xy) * n + vec2<i32>(i, j)); }
+        }
+    } else {
+        let step = vec2<f32>(size) / vec2<f32>(A.size.xy);
+        for (var j = 0; j < n; j++) {
+            for (var i = 0; i < n; i++) {
+                let at = vec2<f32>(id.xy) + (vec2<f32>(vec2<i32>(i, j)) + 0.5) / f32(n);
+                sum += bilinear(t0, at * step);
+            }
+        }
     }
     put(id, sum / f32(n * n));
 }
@@ -352,13 +363,30 @@ fn guide_mean(@builtin(global_invocation_id) id: vec3<u32>) {
             case 0u: {}
             case 1u: { v = vec4<f32>(v.rgb * v.a, 0.0); }
             case 2u: { v = vec4<f32>(v.rgb * v.rgb, 0.0); }
-            default: { v = vec4<f32>(v.rrg * v.gbb, 0.0); }
+            case 3u: { v = vec4<f32>(v.rrg * v.gbb, 0.0); }
+            case 4u: { v = vec4<f32>(v.rgb, 1.0) * max(v.a, 0.0); }
+            case 5u: { v = vec4<f32>(v.rgb, 1.0) * max(-v.a, 0.0); }
+            case 6u: { v = vec4<f32>(v.rgb * v.rgb * abs(v.a), 0.0); }
+            default: { v = vec4<f32>(v.rrg * v.gbb * abs(v.a), 0.0); }
         }
         let w = exp(-f32(i * i) * rate);
         sum += v * w;
         total += w;
     }
     put(id, sum / total);
+}
+
+// See least_squares in cpu.rs.
+fn least_squares(own: vec3<f32>, mixed: vec3<f32>, v: vec3<f32>, noise: f32) -> vec3<f32> {
+    let rg = mixed.x;
+    let rb = mixed.y;
+    let gb = mixed.z;
+    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
+    let d = own.r * own.b - rb * rb;
+    let e = rg * rb - own.r * gb;
+    let f = own.r * own.g - rg * rg;
+    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
+    return vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
 }
 
 // See guide_solve in cpu.rs.
@@ -373,15 +401,7 @@ fn guide_solve(@builtin(global_invocation_id) id: vec3<u32>) {
     let noise = A.f0.x + 0.002 * (own.r + own.g + own.b);
     own += noise;
     let mixed = textureLoad(t3, p, 0).rgb - m.rrg * m.gbb;
-    let rg = mixed.x;
-    let rb = mixed.y;
-    let gb = mixed.z;
-    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
-    let d = own.r * own.b - rb * rb;
-    let e = rg * rb - own.r * gb;
-    let f = own.r * own.g - rg * rg;
-    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
-    var share = vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
+    var share = least_squares(own, mixed, v, noise);
     let both = max(mean.a * (1.0 - mean.a), 1e-4);
     let explained = dot(share, v) / both;
     share *= ramp(0.02, 0.1, explained) * ramp(0.0, 0.08, both) / sqrt(max(explained, 0.02));
@@ -412,25 +432,17 @@ fn filter_solve(@builtin(global_invocation_id) id: vec3<u32>) {
     let m = mean.rgb;
     var own = textureLoad(t2, p, 0).rgb - m * m;
     let mixed = textureLoad(t3, p, 0).rgb - m.rrg * m.gbb;
-    let rg = mixed.x;
-    let rb = mixed.y;
-    let gb = mixed.z;
     var v = textureLoad(t1, p, 0).rgb - m * mean.a;
     var middle = mean.a;
     switch A.u0.x {
-        case 0u: { v = vec3<f32>(own.r, rg, rb); middle = m.r; }
-        case 1u: { v = vec3<f32>(rg, own.g, gb); middle = m.g; }
-        case 2u: { v = vec3<f32>(rb, gb, own.b); middle = m.b; }
+        case 0u: { v = vec3<f32>(own.r, mixed.xy); middle = m.r; }
+        case 1u: { v = vec3<f32>(mixed.x, own.g, mixed.z); middle = m.g; }
+        case 2u: { v = vec3<f32>(mixed.yz, own.b); middle = m.b; }
         default: {}
     }
     let noise = A.f0.x;
     own = max(own, vec3<f32>(0.0)) + noise;
-    let a = vec3<f32>(own.g * own.b - gb * gb, rb * gb - rg * own.b, rg * gb - rb * own.g);
-    let d = own.r * own.b - rb * rb;
-    let e = rg * rb - own.r * gb;
-    let f = own.r * own.g - rg * rg;
-    let whole = max(own.r * a.x + rg * a.y + rb * a.z, noise * noise * noise);
-    let share = vec3<f32>(dot(a, v), dot(vec3<f32>(a.y, d, e), v), dot(vec3<f32>(a.z, e, f), v)) / whole;
+    let share = least_squares(own, mixed, v, noise);
     put(id, vec4<f32>(share, middle - dot(share, m)));
 }
 
@@ -814,56 +826,92 @@ fn key_mix(@builtin(global_invocation_id) id: vec3<u32>) {
 const MASK_SIZE: i32 = 256;
 const DEPTH_SIZE: i32 = 512;
 
+fn on_outline(at: vec2<f32>) -> vec2<f32> {
+    let s = vec3<f32>(at, 1.0);
+    return vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
+}
+
+fn off_source(at: vec2<f32>) -> bool {
+    return any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE)));
+}
+
+fn outline_cell(at: vec2<i32>) -> f32 {
+    let c = clamp(at, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
+    return P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
+}
+
+fn outline(at: vec2<f32>) -> f32 {
+    let p = at - 0.5;
+    let i = floor(p);
+    let t = p - i;
+    let c = vec2<i32>(i);
+    return mix(
+        mix(outline_cell(c), outline_cell(c + vec2<i32>(1, 0)), t.x),
+        mix(outline_cell(c + vec2<i32>(0, 1)), outline_cell(c + vec2<i32>(1, 1)), t.x),
+        t.y,
+    );
+}
+
 @compute @workgroup_size(8, 8)
 fn object_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
-    let s = vec3<f32>(site(id), 1.0);
-    let at = vec2<f32>(dot(A.f0.xyz, s), dot(vec3<f32>(A.f0.w, A.f1.xy), s));
-    if any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(f32(MASK_SIZE))) {
-        put(id, vec4<f32>(0.0));
-        return;
-    }
-    let p = at - 0.5;
-    let center = vec2<i32>(round(p));
-    var total = 0.0;
-    var on = vec4<f32>(0.0);
-    var off = vec4<f32>(0.0);
-    var squares = 0.0;
-    for (var j = -2; j <= 2; j++) {
-        for (var i = -2; i <= 2; i++) {
-            let cell = center + vec2<i32>(i, j);
-            let d = vec2<f32>(cell) - p;
-            let w = exp(-0.5 * dot(d, d));
-            let g = load(t1, cell).rgb;
-            let c = clamp(cell, vec2<i32>(0), vec2<i32>(MASK_SIZE - 1));
-            let m = P[A.u0.x + u32(c.y * MASK_SIZE + c.x)];
-            total += w;
-            on += vec4<f32>(g, 1.0) * (w * m);
-            off += vec4<f32>(g, 1.0) * (w * (1.0 - m));
-            squares += dot(g, g) * w;
+    let block = A.u0.y;
+    var sum = 0.0;
+    for (var j = 0u; j < block; j++) {
+        for (var i = 0u; i < block; i++) {
+            let at = vec2<f32>(id.xy) + (vec2<f32>(vec2<u32>(i, j)) + 0.5) / f32(block);
+            if outline(on_outline(at)) > 0.5 { sum += 1.0; }
         }
     }
-    let k = on.w / total;
-    let edge = min(min(k, 1.0 - k) * 20.0, 1.0);
-    if edge < 1e-3 { put(id, vec4<f32>(k)); return; }
-    let a = on.rgb / on.w;
-    let b = off.rgb / off.w;
-    let spread = max(squares - dot(a, a) * on.w - dot(b, b) * off.w, 0.0) / total;
+    put(id, vec4<f32>(sum / f32(block * block)));
+}
+
+// The three below are explained in cpu.rs.
+const SURE: f32 = 0.95;
+
+@compute @workgroup_size(8, 8)
+fn object_sides(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let within = textureLoad(t1, vec2<i32>(id.xy), 0).x;
+    var side = 0.0;
+    if !off_source(on_outline(site(id))) {
+        side = f32(within > SURE) - f32(within < 1.0 - SURE);
+    }
+    put(id, vec4<f32>(textureLoad(t0, vec2<i32>(id.xy), 0).rgb, side));
+}
+
+@compute @workgroup_size(8, 8)
+fn object_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let on = textureLoad(t0, p, 0);
+    let off = textureLoad(t1, p, 0);
+    let squares = textureLoad(t2, p, 0);
+    let within = squares.a;
+    let a = on.rgb / (on.a + 1e-5);
+    let b = off.rgb / (off.a + 1e-5);
+    let whole = on.a + off.a + 1e-5;
+    let own = (squares.rgb - on.a * a * a - off.a * b * b) / whole;
+    let mixed = (textureLoad(t3, p, 0).rgb - on.a * a.rrg * a.gbb - off.a * b.rrg * b.gbb) / whole;
     let d = a - b;
-    let apart = dot(d, d);
-    var here = vec3<f32>(0.0);
-    var power = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j)).rgb;
-            here += v / 9.0;
-            power += dot(v, v) / 9.0;
-        }
-    }
-    let noise = max(power - dot(here, here), 0.0) / 9.0;
-    let t = dot(here - b, d) / max(apart, 1e-9);
-    let trust = ramp(0.2, 0.7, apart / (apart + spread + 8.0 * noise + 1e-6));
-    put(id, vec4<f32>(mix(k, ramp(0.15, 0.85, t), edge * trust)));
+    let toward = least_squares(max(own, vec3<f32>(0.0)) + 1e-4, mixed, d, 1e-4);
+    let apart = max(dot(toward, d), 1e-6);
+    let trust = ramp(1.0, 9.0, apart) * min(min(on.a, off.a) * 50.0, 1.0);
+    let fit = (0.4 * (2.0 * within - 1.0) - dot(toward, b) / apart - 0.1) / 0.8;
+    let sure_on = ramp(SURE - 0.06, SURE, within);
+    let sure_off = ramp(SURE - 0.06, SURE, 1.0 - within);
+    let open = (1.0 - sure_on) * (1.0 - sure_off);
+    let k = outline(on_outline(site(id)));
+    put(id, vec4<f32>(toward / apart / 0.8 * trust * open, mix(k, fit, trust) * open + sure_on));
+}
+
+@compute @workgroup_size(8, 8)
+fn object_fit(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    if off_source(on_outline(site(id))) { put(id, vec4<f32>(0.0)); return; }
+    let fit = soft(t1, id);
+    let k = dot(fit.rgb, textureLoad(t0, vec2<i32>(id.xy), 0).rgb) + fit.a;
+    put(id, vec4<f32>(clamp(k, 0.0, 1.0)));
 }
 
 @compute @workgroup_size(8, 8)

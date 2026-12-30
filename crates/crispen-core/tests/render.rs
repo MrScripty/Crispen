@@ -909,6 +909,62 @@ fn an_object_mask_follows_the_edges_of_the_picture() {
     assert!(inverted < 0.5, "off by {inverted} pixels");
 }
 
+/// An outline of a rectangle in the middle of the picture.
+struct Middle;
+
+impl MaskSource for Middle {
+    fn mask(&self, _: &str, _: u32) -> Option<Mask> {
+        let n = mask::MASK_SIZE;
+        let near = |i: usize| ((i as f32 + 0.5) / n as f32 - 0.5).abs() < 0.2;
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| (near(i % n) && near(i / n)) as u8 as f32)
+            .collect();
+        Some(Mask::new(&values))
+    }
+}
+
+#[test]
+fn what_is_found_in_reduced_pictures_stays_in_place() {
+    // Neither size can be divided evenly by what tools reduce it by.
+    let [w, h] = [1914u32, 1078u32];
+    let src = Image::from_fn(w, h, |_, _| [0.3, 0.35, 0.4, 1.0]);
+    for (blur, post_filter) in [(0.0, 0.0), (0.2, 0.0), (0.0, 1.0)] {
+        let mut g = NodeGraph::default();
+        let c = g.corrector_mut(1).unwrap();
+        c.object.mask = "middle".into();
+        (c.object.blur, c.object.post_filter) = (blur, post_filter);
+        let rq = RenderRequest {
+            graphs: &[&g],
+            luts: &LutLibrary::default(),
+            source_size: [w, h],
+            output_size: [w, h],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &Middle,
+            frame: 0,
+            view: View::Matte { graph: 0, node: 1 },
+            frames: 1,
+            keep_timeline: false,
+        };
+        let m = cpu::render(&plan(&rq).unwrap(), &src);
+        let row = |x: u32| m.at(x, h / 2)[0] - m.at(w - 1 - x, h / 2)[0];
+        let column = |y: u32| m.at(w / 2, y)[0] - m.at(w / 2, h - 1 - y)[0];
+        let aside = (0..w / 2).map(row).sum::<f32>().abs();
+        let down = (0..h / 2).map(column).sum::<f32>().abs();
+        assert!(
+            aside < 0.2 && down < 0.2,
+            "off by {aside} and {down} pixels with {blur}, {post_filter}"
+        );
+    }
+}
+
 #[test]
 fn positions_convert_between_the_source_and_the_framed_picture() {
     let sizing = Sizing {
