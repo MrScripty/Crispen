@@ -62,6 +62,7 @@ impl Grade {
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {
+        self.graph.tidy();
         self.graph.validate()?;
         for n in &mut self.graph.nodes {
             if let Some(c) = n.corrector_mut() {

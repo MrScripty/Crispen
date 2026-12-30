@@ -361,6 +361,9 @@ impl App {
     /// The selected node's parameters at the playhead.
     pub(crate) fn shown(&self, p: &Project) -> Option<Corrector> {
         let g = p.grade(self.target()?).ok()?;
+        if self.compound(&g.graph).is_some() {
+            return None;
+        }
         at_frame(&g.graph, &g.animation, self.frame)
             .corrector(self.node)
             .ok()
@@ -423,6 +426,13 @@ impl App {
             && g.graph.node(self.node).is_err()
         {
             self.node = g.graph.output;
+        }
+        if let Some(g) = self.target().and_then(|t| p.grade(t).ok())
+            && let Some(c) = self.compound(&g.graph)
+        {
+            // Closed, it is known by the node that its image comes from.
+            self.node = g.graph.compound_end(c).unwrap_or(self.node);
+            self.viewer.picker = Picker::None;
         }
         self.still = self.still.filter(|id| p.still(*id).is_ok());
         let [first, last] = span(s, clip.id);
@@ -604,19 +614,19 @@ impl App {
                 s.set_stereo(t.clip, Some(stereo), None)?;
             }
             (Ask::Matte, Some(t)) => {
-                s.use_matte(t, self.node, first)?;
+                s.use_matte(t, self.single(s)?, first)?;
             }
             (Ask::ImportCdl, Some(t)) => {
                 let text = std::fs::read_to_string(first)
                     .map_err(|e| crispen::Error::Invalid(e.to_string()))?;
                 let list = crispen::core::cdl::Cdl::parse(&text)?;
                 if let Some(cdl) = list.first() {
-                    s.apply_cdl(t, self.node, cdl)?;
+                    s.apply_cdl(t, self.single(s)?, cdl)?;
                 }
             }
-            (Ask::ExportCdl, Some(t)) => {
-                write(crispen::core::cdl::Cdl::to_ccc(&[s.cdl(t, self.node)?]))?
-            }
+            (Ask::ExportCdl, Some(t)) => write(crispen::core::cdl::Cdl::to_ccc(&[
+                s.cdl(t, self.single(s)?)?
+            ]))?,
             (Ask::ExportFrame, Some(t)) => {
                 s.export_frame(t.clip, self.frame, first, None, true)?;
                 self.say(format!("Wrote {}", first.display()));
@@ -1118,7 +1128,7 @@ impl App {
                 && let Some(t) = self.target()
             {
                 self.act(move |a, s| {
-                    s.edit_node(t, a.node, None, |c| {
+                    s.edit_node(t, a.single(s)?, None, |c| {
                         c.lut = if on {
                             None
                         } else {
@@ -1712,7 +1722,7 @@ impl App {
             _ if middle => self.copy_grade(from),
             Some(0) => self.copy_grade(from),
             Some(1) => self.act(move |a, s| match a.target() {
-                Some(t) => s.match_shot(t, a.node, a.frame, from, 0),
+                Some(t) => s.match_shot(t, a.single(s)?, a.frame, from, 0),
                 None => Ok(()),
             }),
             Some(2) => self.act(move |a, s| {
@@ -1842,6 +1852,7 @@ impl App {
                 (Key::Char('n'), true, ..) => self.leave(s, Leaving::New),
                 (Key::Char('q'), true, ..) => self.leave(s, Leaving::Quit),
                 (Key::Char('d'), true, ..) => self.toggle_node(),
+                (Key::Char('g'), true, ..) => self.make_compound(),
                 (Key::Char('d'), false, true, _) => self.viewer.bypass ^= true,
                 (Key::Char('h'), false, true, _) => self.viewer.toggle_highlight(),
                 (Key::Char('f'), false, true, _) => self.viewer.fit(),
@@ -1931,6 +1942,10 @@ impl App {
     pub(crate) fn add_node(&mut self, at: NodePlacement) {
         self.act(move |a, s| {
             let Some(t) = a.target() else { return Ok(()) };
+            if let Some(c) = a.compound(&s.project().grade(t)?.graph) {
+                a.node = s.add_node_beside_compound(t, c, at)?;
+                return Ok(());
+            }
             let beside = Some(a.node).filter(|n| {
                 *n != INPUT && s.project().grade(t).is_ok_and(|g| g.graph.node(*n).is_ok())
             });
@@ -1943,7 +1958,13 @@ impl App {
         self.act(|a, s| {
             let Some(t) = a.target() else { return Ok(()) };
             let node = a.node;
+            let compound = a.compound(&s.project().grade(t)?.graph);
             s.edit_graph(t, |g| {
+                if let Some(c) = compound {
+                    let c = g.compound_mut(c)?;
+                    c.enabled = !c.enabled;
+                    return Ok(());
+                }
                 let n = g.node_mut(node)?;
                 n.enabled = !n.enabled;
                 Ok(())

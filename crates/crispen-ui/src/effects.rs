@@ -44,6 +44,10 @@ impl App {
                 return Ok(());
             };
             let known = |n: u32| s.project().grade(t).is_ok_and(|g| g.graph.node(n).is_ok());
+            if let Some(c) = a.compound(&s.project().grade(t)?.graph) {
+                a.node = s.add_effect_behind_compound(t, c, &plugin.id)?;
+                return Ok(());
+            }
             let after = Some(a.node).filter(|n| *n != INPUT && known(*n));
             a.node = s.add_effect(t, after, &plugin.id)?;
             Ok(())

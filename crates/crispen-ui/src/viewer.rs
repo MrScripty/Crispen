@@ -825,7 +825,7 @@ impl App {
                 match <[[f32; 2]; 4]>::try_from(points) {
                     Ok(corners) => self.act(move |a, s| {
                         let m = s.match_chart(t, node, frame, corners)?;
-                        a.node = m.node;
+                        a.reveal(s, t, m.node);
                         a.say(format!(
                             "Chart matched: mean color difference {:.1}, was {:.1}",
                             m.after, m.before
@@ -879,7 +879,7 @@ impl App {
     pub(crate) fn add_window(&mut self, w: Window) {
         self.act(move |a, s| {
             let Some(t) = a.target() else { return Ok(()) };
-            s.edit_node(t, a.node, None, |c| c.windows.push(w))?;
+            s.edit_node(t, a.single(s)?, None, |c| c.windows.push(w))?;
             a.window = s.project().grade(t)?.graph.corrector(a.node)?.windows.len() - 1;
             Ok(())
         });
