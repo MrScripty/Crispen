@@ -177,9 +177,10 @@ and a half and is less fine.
 a neural network that keeps more fine structure than the other methods. It is
 optional: `make denoise-model` downloads its
 [130 MB file](https://huggingface.co/synthscript/drunet-color-onnx) (MIT) and checks
-it. It runs on the graphics card, takes about four seconds for a UHD frame on an RTX 5090
-Laptop with nothing else to do, and needs up to 1.2 GB of graphics memory. The result is kept, so the other tools stay quick while
-you grade a still frame.
+it. It runs on the graphics card and needs up to 1.2 GB of its memory. A UHD frame takes
+about 1.7 seconds on an RTX 5090 Laptop with nothing else to do. Resolve's AI UltraNR is
+much faster there, at six frames per second. The result is kept, so the other tools stay
+quick while you grade a still frame.
 
 The authors trained it on public photo collections. One of them, DIV2K, is offered
 for academic research only; the published network itself carries no such limit.
