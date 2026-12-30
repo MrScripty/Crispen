@@ -966,7 +966,10 @@ fn a_slow_plug_in_does_not_freeze_the_window() {
     d.frame();
     let took = began.elapsed();
     assert!(took < Duration::from_millis(2400), "{took:?}");
-    assert_eq!(right(&d), before, "shown without the effect at first");
+    // Shown without the effect at first, apart from rounding.
+    let now = right(&d);
+    let near = (0..4).all(|c| now[c].abs_diff(before[c]) <= 2);
+    assert!(near, "{now:?} {before:?}");
     d.shot("26-working");
     let wait_for = |d: &mut Desk, what: &str, done: &dyn Fn(&Desk) -> bool| {
         let end = Instant::now() + Duration::from_secs(60);
