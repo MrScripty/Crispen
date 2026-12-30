@@ -455,6 +455,14 @@ right answer to measure against. On the same shots:
 
 - Three or four clicks select a whole person in both, and the selections overlap by
   69 to 93 percent. One click may mean a shirt to one and its wearer to the other.
+- 32 people in 1.3-second clips were selected with one to three clicks and followed while
+  a wall passed in front of them; Magic Mask was set to Better. Of the 25 who are in
+  view in the last frames, Crispen finds all 25 and Resolve 22: it misses one and takes
+  somebody else twice. In 4 of the 22 it goes on with another part of the person than
+  without the wall, such as the face alone. Both know that 6 others have left by then.
+  The last person is the head below.
+  Resolve is better at staying with a part: one head that came near the camera grew
+  into the whole person in Crispen.
 - Both order the picture by depth nearly alike, with a rank correlation of 0.97 to
   0.98, and 0.94 in a shot with a large blurred head in front. Edges lie in nearly
   the same places; Resolve shows a few more thin things, such as stands far away.
