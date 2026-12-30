@@ -15,8 +15,9 @@ pub const PICTURE_SIDE: usize = 1024;
 
 /// Rows and columns of tokens in the first stage.
 const GRID: u32 = 256;
-/// Groups of four channels in all results.
-pub(crate) const VIEW_GROUPS: u32 = 256 * 256 * 8 + 128 * 128 * 16 + 64 * 64 * 64;
+/// Groups of four channels in the last result, and in all.
+const COARSE_GROUPS: u32 = 64 * 64 * 64;
+pub(crate) const VIEW_GROUPS: u32 = 256 * 256 * 8 + 128 * 128 * 16 + COARSE_GROUPS;
 /// Channels and sides of the three results, finest first.
 const RESULTS: [(usize, usize); 3] = [(32, 256), (64, 128), (256, 64)];
 /// The side of the squares that share what is known about places.
@@ -125,6 +126,44 @@ impl Places {
     }
 }
 
+/// What the network made of a picture. It stays on the GPU, since the others need it there.
+#[derive(Debug, Clone)]
+pub struct Studied {
+    /// The two finer results, one after the other.
+    pub(crate) fine: wgpu::Buffer,
+    pub(crate) coarse: wgpu::Buffer,
+}
+
+impl Studied {
+    /// Whether this is of a network with the same numbers.
+    pub(crate) fn fits(&self, numbers: Numbers) -> bool {
+        let sizes = [VIEW_GROUPS - COARSE_GROUPS, COARSE_GROUPS];
+        [&self.fine, &self.coarse].map(|b| b.size())
+            == sizes.map(|s| u64::from(s) * numbers.group())
+    }
+
+    /// All results, each place by place with all its channels.
+    #[cfg(test)]
+    pub(crate) fn read(&self, ctx: &Context, numbers: Numbers) -> Vec<f32> {
+        let read = |b: &wgpu::Buffer| {
+            let groups = (b.size() / numbers.group()) as usize;
+            numbers.read(ctx, b, 0, groups).unwrap().into_flattened()
+        };
+        [read(&self.fine), read(&self.coarse)].concat()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(ctx: &Context, numbers: Numbers, fine: &[f32], coarse: &[f32]) -> Self {
+        let [fine, coarse] = [fine, coarse].map(|v| {
+            let bytes = numbers.pack(v);
+            let b = crate::layers::keeping(&ctx.device, bytes.len() as u64);
+            ctx.queue.write_buffer(&b, 0, &bytes);
+            b
+        });
+        Self { fine, coarse }
+    }
+}
+
 pub struct ObjectEncoder {
     machine: Machine,
     places: Places,
@@ -156,16 +195,15 @@ impl ObjectEncoder {
     }
 
     /// Study a picture of [`PICTURE_SIDE`]² pixels, scaled as the network expects.
-    /// The three results follow each other, each place by place with all its channels.
-    pub fn run(&self, picture: &[[f32; 4]]) -> Result<Vec<f32>, GpuError> {
+    pub fn run(&self, picture: &[[f32; 4]]) -> Result<Studied, GpuError> {
         if picture.len() != PICTURE_SIDE * PICTURE_SIDE {
             return Err(GpuError::BadPixels);
         }
         let Places { work, result, .. } = self.places;
-        let out = self
-            .machine
-            .run(&[(work, picture)], result..self.places.total())?;
-        Ok(out.into_flattened())
+        let fine = VIEW_GROUPS - COARSE_GROUPS;
+        let results = [(result, fine), (result + fine, COARSE_GROUPS)];
+        let [fine, coarse] = (self.machine).run_to_keep(&[(work, picture)], &[], results)?;
+        Ok(Studied { fine, coarse })
     }
 }
 
@@ -399,6 +437,8 @@ mod tests {
                 let e = ObjectEncoder::with_numbers(&ctx, numbers, &file).unwrap();
                 assert!(matches!(e.run(&picture[1..]), Err(GpuError::BadPixels)));
                 let out = e.run(&picture).unwrap();
+                assert!(out.fits(numbers));
+                let out = out.read(&ctx, numbers);
                 for ((part, [channel, y, x]), want) in PLACES.into_iter().zip(wanted) {
                     let start: usize = RESULTS[..part].iter().map(|(c, s)| c * s * s).sum();
                     let (channels, side) = RESULTS[part];

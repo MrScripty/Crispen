@@ -186,6 +186,16 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
     }
 }
 
+/// Holds values between two runs.
+pub(crate) fn keeping(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("kept values"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
 /// A network on the GPU, ready to run.
 pub(crate) struct Machine {
     ctx: Context,
@@ -378,25 +388,25 @@ impl Machine {
         copied.read(&self.ctx)
     }
 
-    /// The same with a result that stays on the GPU.
-    pub fn run_to_keep(
+    /// The same with results that stay on the GPU, each given as its place and its groups.
+    /// They may not be there yet, which later runs wait for.
+    pub fn run_to_keep<const N: usize>(
         &self,
         inputs: &[(u32, &[[f32; 4]])],
-        result: Range<u32>,
-    ) -> Result<wgpu::Buffer, GpuError> {
-        let _alone = self.start(inputs, &[])?;
+        kept: &[(u32, &wgpu::Buffer)],
+        results: [(u32, u32); N],
+    ) -> Result<[wgpu::Buffer; N], GpuError> {
+        let _alone = self.start(inputs, kept)?;
         let Context { device, queue, .. } = &self.ctx;
-        let [start, end] = [result.start, result.end].map(|v| u64::from(v) * self.numbers.group());
-        let kept = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kept values"),
-            size: end - start,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.values, start, &kept, 0, end - start);
+        let results = results.map(|(at, groups)| {
+            let [start, size] = [at, groups].map(|v| u64::from(v) * self.numbers.group());
+            let kept = keeping(device, size);
+            encoder.copy_buffer_to_buffer(&self.values, start, &kept, 0, size);
+            kept
+        });
         queue.submit([encoder.finish()]);
-        Ok(kept)
+        Ok(results)
     }
 
     /// Put values in their places and hand in all steps. Nobody else may use the values

@@ -1,6 +1,8 @@
 //! Runs the two halves of SAM 2.1.
 
+use std::any::Any;
 use std::path::Path;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -42,6 +44,15 @@ pub enum Network {
 }
 
 impl Network {
+    /// How many pictures are remembered besides the first one. Both were trained with six.
+    /// The small one finds hidden people as well with three, and is quicker then.
+    fn pictures(self) -> usize {
+        match self {
+            Self::Small => 3,
+            Self::Large => 6,
+        }
+    }
+
     /// The file with the whole network, for the GPU.
     fn file(self) -> (&'static str, &'static str) {
         match self {
@@ -78,6 +89,9 @@ pub(crate) type Runnable = std::sync::Arc<TypedRunnableModel>;
 /// place by place with all its channels.
 pub type Encode = Box<dyn Fn(&[[f32; 4]]) -> Result<Vec<f32>, String> + Send + Sync>;
 
+/// The same for a result that only [`Elsewhere`] can read.
+pub type Study = Box<dyn Fn(&[[f32; 4]]) -> Result<View, String> + Send + Sync>;
+
 /// Answers a question about a picture that was studied: points in it, up to [`SIDE`],
 /// and their kinds, as SAM numbers them.
 pub type Outline = Box<dyn Fn(&View, &[([f32; 2], u32)]) -> Result<Drawn, String> + Send + Sync>;
@@ -96,7 +110,7 @@ pub struct Drawn {
 
 /// Both halves of the model, run in another way, and its memory.
 pub struct Elsewhere {
-    pub study: Encode,
+    pub study: Study,
     pub outline: Outline,
     pub memory: Option<Box<dyn Memory>>,
 }
@@ -107,7 +121,7 @@ enum Way {
         decoder: Runnable,
         threads: Executor,
     },
-    Other(Elsewhere),
+    Other(Network, Elsewhere),
 }
 
 pub struct Model(Way);
@@ -115,7 +129,20 @@ pub struct Model(Way);
 /// What the model made of a picture. Outlines of any object in it are quick to
 /// get from here.
 #[derive(Debug, Clone)]
-pub struct View(pub Vec<f32>);
+pub enum View {
+    Here(Vec<f32>),
+    /// It stayed where it was made, such as on a GPU.
+    There(Arc<dyn Any + Send + Sync>),
+}
+
+impl View {
+    pub fn here(&self) -> Option<&[f32]> {
+        match self {
+            Self::Here(v) => Some(v),
+            Self::There(_) => None,
+        }
+    }
+}
 
 /// Something that suggests outlines, like [`Model`].
 pub trait Segment: Send + Sync {
@@ -253,7 +280,7 @@ impl Model {
         run: impl FnOnce(&[u8]) -> Option<Elsewhere>,
     ) -> Result<Self, SegmentError> {
         match (run(&read(folder, network.file())?), network) {
-            (Some(o), _) => Ok(Self(Way::Other(o))),
+            (Some(o), _) => Ok(Self(Way::Other(network, o))),
             (None, Network::Small) => Self::open(folder),
             (None, Network::Large) => Err(SegmentError::NoRoom),
         }
@@ -275,10 +302,11 @@ fn outline(
         Tensor::from_shape(&[1, 1, n], &kinds)?.into_tvalue(),
         Tensor::zero::<f32>(&[1, 0, 4])?.into_tvalue(),
     );
-    let mut rest = view.0.as_slice();
+    let other = || SegmentError::Model("not a view of this model".into());
+    let mut rest = view.here().ok_or_else(other)?;
     for shape in VIEW {
         let part = rest.split_off(..shape.iter().product());
-        let part = part.ok_or_else(|| SegmentError::Model("not a view of this model".into()))?;
+        let part = part.ok_or_else(other)?;
         inputs.push(Tensor::from_shape(&shape, part)?.into_tvalue());
     }
     let out = multithread_tract_scope(threads.clone(), || decoder.run(inputs))?;
@@ -305,7 +333,7 @@ impl Model {
             Way::Cpu {
                 decoder, threads, ..
             } => outline(decoder, threads, view, &points)?,
-            Way::Other(other) => (other.outline)(view, &points).map_err(SegmentError::Model)?,
+            Way::Other(_, other) => (other.outline)(view, &points).map_err(SegmentError::Model)?,
         };
         let fits = drawn.outlines.len() == drawn.scores.len() * GRID * GRID;
         if !fits || drawn.outlines.iter().any(|v| v.is_nan()) {
@@ -317,15 +345,19 @@ impl Model {
 
 impl Segment for Model {
     fn recall(&self, follow: &mut dyn FnMut(Recall)) -> bool {
-        let Way::Other(Elsewhere {
-            memory: Some(memory),
-            ..
-        }) = &self.0
+        let Way::Other(
+            network,
+            Elsewhere {
+                memory: Some(memory),
+                ..
+            },
+        ) = &self.0
         else {
             return false;
         };
         follow(Recall {
             memory: &**memory,
+            pictures: network.pictures(),
             draw: &|view, prompt| self.draw(view, prompt),
         });
         true
@@ -343,7 +375,7 @@ impl Segment for Model {
         };
         let encoder = match &self.0 {
             Way::Cpu { encoder, .. } => encoder,
-            Way::Other(other) => {
+            Way::Other(_, other) => {
                 let picture: Vec<[f32; 4]> = (0..plane)
                     .into_par_iter()
                     .map(|i| {
@@ -351,8 +383,7 @@ impl Segment for Model {
                         [r, g, b, 0.0]
                     })
                     .collect();
-                let view = (other.study)(&picture).map_err(SegmentError::Model)?;
-                return Ok(View(view));
+                return (other.study)(&picture).map_err(SegmentError::Model);
             }
         };
         let mut planes = vec![0.0f32; plane * 3];
@@ -368,24 +399,18 @@ impl Segment for Model {
         for part in out.iter() {
             view.extend(part.to_plain_array_view::<f32>()?.iter());
         }
-        Ok(View(view))
+        Ok(View::Here(view))
     }
 
     fn looks(&self, view: &View) -> Option<Looks> {
         // The coarsest part has seen most of the picture around each place.
         let [_, channels, side, _] = VIEW[2];
         let part = view
-            .0
+            .here()?
             .last_chunk::<{ VIEW[2][1] * VIEW[2][2] * VIEW[2][3] }>()?;
-        let values = match &self.0 {
-            Way::Other(_) => part.to_vec(),
-            Way::Cpu { .. } => {
-                let places = side * side;
-                let at = |i: usize| part[i % channels * places + i / channels];
-                (0..part.len()).map(at).collect()
-            }
-        };
-        Looks::new(side, values)
+        let places = side * side;
+        let at = |i: usize| part[i % channels * places + i / channels];
+        Looks::new(side, (0..part.len()).map(at).collect())
     }
 
     fn outlines(&self, view: &View, prompt: &Prompt) -> Result<Vec<Candidate>, SegmentError> {

@@ -8,7 +8,7 @@
 use std::f32::consts::TAU;
 
 use crate::context::{Context, GpuError};
-use crate::encoder::{PICTURE_SIDE, VIEW_GROUPS};
+use crate::encoder::{PICTURE_SIDE, Studied, VIEW_GROUPS};
 use crate::layers::{Kind, Layers, Machine, NOTHING, Step};
 use crate::network::Numbers;
 
@@ -63,6 +63,7 @@ const ALL_TOKENS: [u32; 2] = [TOKENS, 1];
 const WHOLE: [u32; 2] = [SIDE; 2];
 
 pub struct OutlineNetwork {
+    numbers: Numbers,
     machine: Machine,
     own: Vec<f32>,
     /// For the places of points: how the waves run, and what is added for each kind.
@@ -108,6 +109,7 @@ impl OutlineNetwork {
         let no_point = l.named(&format!("{prompt}.not_a_point_embed.weight"), count)?;
         let parts = l.finish()?;
         Some(Self {
+            numbers,
             machine: Machine::new(ctx, numbers, parts, CHANNELS / HEADS, TOTAL)?,
             own,
             waves,
@@ -119,8 +121,8 @@ impl OutlineNetwork {
     /// Outlines for points in a picture that the encoder has studied. Points are places
     /// in that picture and their kinds: 0 not on the object, 1 on it, 2 and 3 the top
     /// left and bottom right corner of an area around it.
-    pub fn run(&self, view: &[f32], points: &[([f32; 2], u32)]) -> Result<Outlines, GpuError> {
-        let fits = view.len() == VIEW_GROUPS as usize * 4
+    pub fn run(&self, view: &Studied, points: &[([f32; 2], u32)]) -> Result<Outlines, GpuError> {
+        let fits = view.fits(self.numbers)
             && points.len() <= MOST_POINTS
             && points.iter().all(|p| p.1 < 4);
         if !fits {
@@ -139,12 +141,9 @@ impl OutlineNetwork {
         }
         let count = [[(tokens.len() / CHANNELS as usize) as f32, 0.0, 0.0, 0.0]];
         tokens.resize((TOKENS * CHANNELS) as usize, 0.0);
-        let inputs = [
-            (FINE, view.as_chunks().0),
-            (GIVEN, tokens.as_chunks().0),
-            (COUNT, &count),
-        ];
-        let out = self.machine.run(&inputs, RESULT..TOTAL)?;
+        let inputs = [(GIVEN, tokens.as_chunks().0), (COUNT, &count)];
+        let view = [(FINE, &view.fine), (PICTURE, &view.coarse)];
+        let out = self.machine.run_with(&inputs, &view, RESULT..TOTAL)?;
         let (scores, places) = out.split_at(4);
         let (places, own) = places.split_at(OUTLINE_SIDE * OUTLINE_SIDE);
         let own = own.as_flattened().as_chunks::<{ CHANNELS as usize }>().0;
@@ -388,7 +387,9 @@ fn look(
 
 #[cfg(test)]
 mod tests {
-    use crispen_segment::{Drawn, Elsewhere, GRID, Model, Network, Prompt, SIDE, Segment};
+    use std::sync::Arc;
+
+    use crispen_segment::{Drawn, Elsewhere, GRID, Model, Network, Prompt, SIDE, Segment, View};
 
     use super::*;
     use crate::encoder::ObjectEncoder;
@@ -430,14 +431,15 @@ mod tests {
         let on_cpu = answers(&Model::open(folder).unwrap());
         for numbers in [Numbers::of(&ctx.device), Numbers::Single] {
             let model = Model::open_with(folder, Network::Small, |f| {
-                let study = ObjectEncoder::new(&ctx, f).unwrap();
+                let study = ObjectEncoder::with_numbers(&ctx, numbers, f).unwrap();
                 let outline = OutlineNetwork::with_numbers(&ctx, numbers, f).unwrap();
-                let bad = outline.run(&[0.0; 8], &[]);
+                let bad = outline.run(&Studied::of(&ctx, numbers, &[0.0; 8], &[0.0; 8]), &[]);
                 assert!(matches!(bad, Err(GpuError::BadPixels)));
                 Some(Elsewhere {
-                    study: Box::new(move |p| study.run(p).map_err(|e| e.to_string())),
+                    study: Box::new(move |p| Ok(View::There(Arc::new(study.run(p).unwrap())))),
                     outline: Box::new(move |view, points| {
-                        let o = outline.run(&view.0, points).map_err(|e| e.to_string())?;
+                        let View::There(view) = view else { panic!() };
+                        let o = outline.run(view.downcast_ref().unwrap(), points).unwrap();
                         Ok(Drawn {
                             scores: o.scores,
                             outlines: o.outlines,

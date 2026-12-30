@@ -8,10 +8,8 @@
 
 use std::f32::consts::TAU;
 
-use rayon::prelude::*;
-
 use crate::context::{Context, GpuError};
-use crate::encoder::{PICTURE_SIDE, VIEW_GROUPS};
+use crate::encoder::{PICTURE_SIDE, Studied};
 use crate::layers::{Kind, Layers, Machine, NOTHING, PART, PARTS, Step};
 use crate::network::Numbers;
 use crate::outline::OUTLINE_SIDE;
@@ -31,7 +29,6 @@ const TOKENS_EACH: usize = (CHANNELS / KEPT) as usize;
 const KEYS: u32 =
     MOST_PICTURES as u32 * PLACES + (MOST_POINTERS * TOKENS_EACH).next_multiple_of(8) as u32;
 const GRIDS: u32 = MOST_PICTURES as u32 + 1;
-const COARSE: usize = (PLACES * CHANNELS) as usize;
 
 const WHOLE: [u32; 2] = [SIDE; 2];
 const ALL_KEYS: [u32; 2] = [KEYS, 1];
@@ -111,12 +108,11 @@ pub struct Remembered {
 }
 
 pub struct ObjectMemory {
+    numbers: Numbers,
     back: Machine,
     note: Machine,
     there: Answer,
     pointer: Answer,
-    /// What the encoder adds to a picture for which there is no memory.
-    no_memory: Vec<f32>,
     /// What is added where the object is out of sight, and its pointer.
     hidden: Vec<f32>,
     no_pointer: Vec<f32>,
@@ -125,8 +121,6 @@ pub struct ObjectMemory {
     ages: Vec<f32>,
     /// Takes the age of a pointer to the channels that are kept.
     pointer_ages: (Vec<f32>, Vec<f32>),
-    /// What is added for places in a new picture.
-    new_places: Vec<f32>,
 }
 
 impl ObjectMemory {
@@ -144,7 +138,12 @@ impl ObjectMemory {
         let (count, kept) = (CHANNELS as usize, KEPT as usize);
         let there = Answer::new(&l, "mask_decoder.pred_obj_score_head", 1)?;
         let pointer = Answer::new(&l, "object_pointer_proj", count)?;
+        // The encoder adds this to every picture, as if there were no memory.
         let no_memory = l.named("no_memory_embedding", count)?;
+        let bare = |place: &[f32], share: f32| -> Vec<f32> {
+            let both = place.iter().zip(no_memory.iter().cycle());
+            both.map(|(p, n)| share * p - n).collect()
+        };
         let hidden = l.named("occlusion_spatial_embedding_parameter", kept)?;
         let no_pointer = l.named("no_object_pointer", count)?;
         let ages = l.named("memory_temporal_positional_encoding", MOST_PICTURES * kept)?;
@@ -153,22 +152,22 @@ impl ObjectMemory {
             l.named(&format!("{layer}.weight"), kept * count)?,
             l.named(&format!("{layer}.bias"), kept)?,
         );
-        look_back(&mut l)?;
+        let places = places(count);
+        look_back(&mut l, &bare(&places, 0.1))?;
         let back = l.finish()?;
         let mut l = Layers::of_safetensors(file)?;
-        take_note(&mut l)?;
+        take_note(&mut l, &bare(&places, 0.0))?;
         let note = l.finish()?;
         Some(Self {
+            numbers,
             back: Machine::new(ctx, numbers, back, CHANNELS, BACK_TOTAL)?,
             note: Machine::new(ctx, numbers, note, CHANNELS, NOTE_TOTAL)?,
             there,
             pointer,
-            no_memory,
             hidden,
             no_pointer,
             ages,
             pointer_ages,
-            new_places: places(count),
         })
     }
 
@@ -179,33 +178,22 @@ impl ObjectMemory {
         first.map_or(f32::MIN, |n| self.there.of(n)[0])
     }
 
-    /// The coarse part of a view, without what the encoder added to it.
-    fn bare(&self, view: &[f32]) -> Result<Vec<f32>, GpuError> {
-        if view.len() != VIEW_GROUPS as usize * 4 {
-            return Err(GpuError::BadPixels);
-        }
-        let mut coarse = view[view.len() - COARSE..].to_vec();
-        let places = coarse.par_chunks_exact_mut(CHANNELS as usize);
-        places.for_each(|p| p.iter_mut().zip(&self.no_memory).for_each(|(v, a)| *v -= a));
-        Ok(coarse)
-    }
-
     /// Remember a picture and the object in it. `outline` has [`OUTLINE_SIDE`]² numbers
     /// that are positive on the object, and `note` is what the network said about it;
     /// without one, the object is out of sight. `given` outlines come from the user.
     pub fn remember(
         &self,
-        view: &[f32],
+        view: &Studied,
         outline: &[f32],
         note: Option<&[f32]>,
         given: bool,
     ) -> Result<Remembered, GpuError> {
-        if outline.len() != OUTLINE_SIDE * OUTLINE_SIDE
+        if !view.fits(self.numbers)
+            || outline.len() != OUTLINE_SIDE * OUTLINE_SIDE
             || note.is_some_and(|n| n.len() != CHANNELS as usize)
         {
             return Err(GpuError::BadPixels);
         }
-        let coarse = self.bare(view)?;
         // Nothing at all is far outside of the object everywhere.
         let (nothing, seen) = (vec![-1e3; outline.len()], vec![0.0; KEPT as usize]);
         let (outline, hidden) = match note {
@@ -213,12 +201,13 @@ impl ObjectMemory {
             None => (&nothing[..], &self.hidden),
         };
         let inputs = [
-            (COARSE_AT, coarse.as_chunks().0),
             (OUTLINE, outline.as_chunks().0),
             (GIVEN, &[[given as u8 as f32; 4]]),
             (HIDDEN, hidden.as_chunks().0),
         ];
-        let places = (self.note).run_to_keep(&inputs, NOTE..NOTE + PLACES * KEPT / 4)?;
+        let kept = [(COARSE_AT, &view.coarse)];
+        let results = [(NOTE, PLACES * KEPT / 4)];
+        let [places] = self.note.run_to_keep(&inputs, &kept, results)?;
         let pointer = note.map_or_else(|| self.no_pointer.clone(), |n| self.pointer.of(n));
         Ok(Remembered { places, pointer })
     }
@@ -228,18 +217,17 @@ impl ObjectMemory {
     /// have to be in the order of time.
     pub fn recall(
         &self,
-        view: &[f32],
+        view: &Studied,
         given: (&Remembered, u32),
         pictures: &[&Remembered],
         pointers: &[(&Remembered, u32)],
-    ) -> Result<Vec<f32>, GpuError> {
-        if pictures.len() >= MOST_PICTURES || pointers.len() >= MOST_POINTERS {
+    ) -> Result<Studied, GpuError> {
+        if !view.fits(self.numbers)
+            || pictures.len() >= MOST_PICTURES
+            || pointers.len() >= MOST_POINTERS
+        {
             return Err(GpuError::BadPixels);
         }
-        let mut now = self.bare(view)?;
-        let there = now.par_iter_mut().zip(&self.new_places);
-        there.for_each(|(v, p)| *v += 0.1 * p);
-
         let kept = KEPT as usize;
         let grids = pictures.len() + 1;
         let mut ages = self.ages[(MOST_PICTURES - 1) * kept..].to_vec();
@@ -247,10 +235,10 @@ impl ObjectMemory {
             ages.extend(&self.ages[age * kept..][..kept]);
         }
         let remembered = std::iter::once(given.0).chain(pictures.iter().copied());
-        let remembered: Vec<_> = (0..)
+        let remembered = (0..)
             .map(|i| MEMORY + i * PLACES * KEPT / 4)
-            .zip(remembered.map(|r| &r.places))
-            .collect();
+            .zip(remembered.map(|r| &r.places));
+        let kept: Vec<_> = remembered.chain([(NOW, &view.coarse)]).collect();
         let (mut memory, mut placed) = (Vec::new(), Vec::new());
         for (r, age) in std::iter::once(&given).chain(pointers) {
             let age = self.pointer_age(*age);
@@ -262,16 +250,15 @@ impl ObjectMemory {
         let tokens = (pointers.len() + 1) * TOKENS_EACH;
         let count = [[grids as f32, tokens as f32, 0.0, 0.0]];
         let inputs = [
-            (NOW, now.as_chunks().0),
             (MEMORY + behind, memory.as_chunks().0),
             (PLACED + behind, placed.as_chunks().0),
             (AGES, ages.as_chunks().0),
             (COUNT, &count),
         ];
-        let coarse = (self.back).run_with(&inputs, &remembered, NOW..NOW + PLACES * GROUPS)?;
-        let mut out = view[..view.len() - COARSE].to_vec();
-        out.extend(coarse.as_flattened());
-        Ok(out)
+        let results = [(NOW, PLACES * GROUPS)];
+        let [coarse] = self.back.run_to_keep(&inputs, &kept, results)?;
+        let fine = view.fine.clone();
+        Ok(Studied { fine, coarse })
     }
 
     fn pointer_age(&self, age: u32) -> Vec<f32> {
@@ -328,7 +315,10 @@ fn turns() -> Vec<f32> {
     all.flat_map(|a| [a.cos(), a.sin()]).collect()
 }
 
-fn look_back(l: &mut Layers) -> Option<()> {
+/// `added` goes to the new picture.
+fn look_back(l: &mut Layers, added: &[f32]) -> Option<()> {
+    let added = l.vectors(added);
+    l.sum(WHOLE, CHANNELS, [NOW, NOTHING, added], NOW);
     let turns = l.vectors(&turns()) / 4;
     // Pictures are remembered without their places and ages.
     let s = Step {
@@ -410,7 +400,10 @@ fn look_back(l: &mut Layers) -> Option<()> {
     )
 }
 
-fn take_note(l: &mut Layers) -> Option<()> {
+/// `added` goes to the picture.
+fn take_note(l: &mut Layers, added: &[f32]) -> Option<()> {
+    let added = l.vectors(added);
+    l.sum(WHOLE, CHANNELS, [COARSE_AT, NOTHING, added], COARSE_AT);
     let bend = |l: &mut Layers, size, channels, at| {
         l.sum(size, channels, [at, NOTHING, NOTHING], at);
         l.last().special = 1;
@@ -480,6 +473,9 @@ fn take_note(l: &mut Layers) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoder::VIEW_GROUPS;
+
+    const COARSE: usize = (PLACES * CHANNELS) as usize;
 
     #[test]
     fn other_files_are_refused() {
@@ -503,14 +499,14 @@ mod tests {
             return;
         };
         let view = |t: f32| {
-            let mut v = vec![0.0; VIEW_GROUPS as usize * 4 - COARSE];
-            v.extend((0..COARSE).map(|i| {
+            let coarse = (0..COARSE).map(|i| {
                 let (p, c) = (i / 256, (i % 256) as f32);
                 let (x, y) = ((p % 64) as f32, (p / 64) as f32);
                 0.8 * (0.09 * x + c + t).sin() * (0.07 * y + 0.3 * c).cos()
-            }));
-            v
+            });
+            coarse.collect::<Vec<f32>>()
         };
+        let fine = vec![0.0; VIEW_GROUPS as usize * 4 - COARSE];
         let disc = |more: f32| {
             let at = |i: usize| ((i % 256) as f32 - 100.0, (i / 256) as f32 - 120.0);
             let value = move |i| 8.0 + more - 0.2 * at(i).0.hypot(at(i).1);
@@ -521,12 +517,13 @@ mod tests {
         let ctx = Context::headless().unwrap();
         for (numbers, limit) in [(Numbers::of(&ctx.device), 0.03), (Numbers::Single, 0.002)] {
             let m = ObjectMemory::with_numbers(&ctx, numbers, &file).unwrap();
+            let view = |t| Studied::of(&ctx, numbers, &fine, &view(t));
             let a = m.remember(&view(0.0), &disc(0.0), Some(&note), true);
             let b = m.remember(&view(0.2), &disc(0.0), None, false);
             let c = m.remember(&view(0.3), &disc(1.7), Some(&half), false);
             let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
             let out = m.recall(&view(0.5), (&a, 3), &[&b, &c], &[(&c, 1), (&b, 2)]);
-            let out = &out.unwrap()[VIEW_GROUPS as usize * 4 - COARSE..];
+            let out = &out.unwrap().read(&ctx, numbers)[fine.len()..];
             let read = |r: &Remembered| {
                 let groups = (PLACES * KEPT / 4) as usize;
                 let places = numbers.read(&ctx, &r.places, 0, groups).unwrap();
@@ -566,7 +563,8 @@ mod tests {
                 check("pointer", a.pointer[c], want);
             }
             check("presence", m.presence(&note), 0.61429);
-            let short = m.remember(&[], &disc(0.0), None, false);
+            let short = Studied::of(&ctx, numbers, &fine, &[0.0; 4]);
+            let short = m.remember(&short, &disc(0.0), None, false);
             assert!(matches!(short, Err(GpuError::BadPixels)));
         }
     }

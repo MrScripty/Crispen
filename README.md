@@ -163,9 +163,8 @@ so it can pay to select with it and turn it off to follow.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. Following went through 13 to 18 frames of a UHD clip per second,
-or 6 with the larger network,
-while Resolve's Magic Mask did 24 to 25, or 21 to 22 when set to Better. Depth took a
+same one a few hundredths. Following went through 19 to 20 frames of a UHD clip per
+second, or 7 with the larger network, while Resolve's Magic Mask did 24 to 25, or 21 to 22 when set to Better. Depth took a
 twentieth of a second a frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
 it went through 4 to 5 frames per second. Without a graphics card the first click takes
@@ -464,9 +463,8 @@ right answer to measure against. On the same shots:
 - 80 people in 1.3-second clips were selected with one to three clicks and followed while
   a wall passed in front of them; Magic Mask was set to Better, Crispen was not. Of the 68
   who are in view in the last frames, Crispen finds all 68 and Resolve 62: it misses two
-  and takes somebody else four times. Of 11 others who have left by then, Resolve takes
-  somebody else for one, and Crispen for none. The last person is the head below. Crispen
-  was developed with 32 of these people; the other 48 came afterwards, and there it is 43 of
+  and takes somebody else four times. Of 11 others who have left by then, each takes
+  somebody else for one. The last person is the head below. Crispen was developed with 32 of these people; the other 48 came afterwards, and there it is 43 of
   43 against 40. Whether a person was found was judged by comparison with the same clip
   without the wall, and by eye where that was unclear.
 - Resolve is better at staying with a part: one head that came near the camera grew
