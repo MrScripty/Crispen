@@ -56,6 +56,13 @@ impl Staging {
         }
     }
 
+    /// Let go of all buffers.
+    pub fn clear(&self) {
+        for spare in [&self.up, &self.down, &self.work] {
+            spare.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
     /// Fill a buffer and submit commands that read it.
     fn send(
         &self,
@@ -71,10 +78,10 @@ impl Staging {
                 mapped_at_creation: true,
             })
         });
-        let mut memory = buffer
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("spare buffers are mapped");
+        // Spare buffers are mapped. New ones are, unless memory is full.
+        let Ok(mut memory) = buffer.slice(..).get_mapped_range_mut() else {
+            return;
+        };
         fill(memory.slice(..));
         drop(memory);
         buffer.unmap();

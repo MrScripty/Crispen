@@ -18,6 +18,7 @@ use crate::export::{ExportFormat, ExportJob, ExportRequest, numbered};
 use crate::live::is_live;
 use crate::masks::{ClipMasks, MaskLibrary, SavedDepth, SavedObject};
 use crate::project::*;
+use crate::recovery::Lost;
 use crate::{Error, Result, not_found, shared};
 
 const HISTORY: usize = 200;
@@ -50,6 +51,42 @@ struct ProjectFile {
     objects: Vec<SavedObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     depths: Vec<SavedDepth>,
+}
+
+/// What goes into a project file. Cheap to make, and may be written on another thread.
+pub(crate) struct Copy {
+    project: Arc<Project>,
+    luts: Arc<LutLibrary>,
+    masks: Arc<MaskLibrary>,
+}
+
+impl Copy {
+    /// Write a project file. One that was there before stays whole if this fails.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let fail = |message: String| Error::Project {
+            path: path.display().to_string(),
+            message,
+        };
+        let luts = self.luts.names().map(|n| {
+            (
+                n.to_owned(),
+                self.luts.get(n).expect("listed by the library").to_cube(),
+            )
+        });
+        let file = ProjectFile {
+            project: (*self.project).clone(),
+            luts: luts.collect(),
+            objects: self.masks.save(&self.project),
+            depths: self.masks.save_depths(&self.project),
+        };
+        let text = serde_json::to_string_pretty(&file).map_err(|e| fail(e.to_string()))?;
+        let partial = path.with_extension(format!("partial-{}", std::process::id()));
+        let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            fail(e.to_string())
+        })
+    }
 }
 
 /// A project being worked on.
@@ -197,36 +234,31 @@ impl Session {
         Ok(())
     }
 
+    /// Go on with what a program that ended had not saved. It still is unsaved here.
+    pub fn recover(&mut self, lost: &Lost) -> Result<()> {
+        let (project, luts, masks) = read_project(&lost.copy())?;
+        self.replace(project, luts, masks, lost.saved_as.clone());
+        self.saved = Arc::default();
+        Ok(())
+    }
+
     pub fn save(&mut self, path: &Path) -> Result<()> {
-        let fail = |message: String| Error::Project {
-            path: path.display().to_string(),
-            message,
-        };
-        let luts = self.luts.names().map(|n| {
-            (
-                n.to_owned(),
-                self.luts.get(n).expect("listed by the library").to_cube(),
-            )
-        });
         // Counted first, so that outlines found meanwhile stay unsaved changes.
         let changes = self.masks.changes();
-        let file = ProjectFile {
-            project: (*self.project).clone(),
-            luts: luts.collect(),
-            objects: self.masks.save(&self.project),
-            depths: self.masks.save_depths(&self.project),
-        };
-        let text = serde_json::to_string_pretty(&file).map_err(|e| fail(e.to_string()))?;
-        let partial = path.with_extension(format!("partial-{}", std::process::id()));
-        let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&partial);
-            return Err(fail(e.to_string()));
-        }
+        self.copy().write(path)?;
         self.saved = self.project.clone();
         self.saved_masks = changes;
         self.path = Some(path.to_owned());
         Ok(())
+    }
+
+    /// All that a project file holds, as it is now.
+    pub(crate) fn copy(&self) -> Copy {
+        Copy {
+            project: self.project.clone(),
+            luts: self.luts.clone(),
+            masks: self.masks.clone(),
+        }
     }
 
     /// Change the project as one undo step. Nothing changes when `f` or the

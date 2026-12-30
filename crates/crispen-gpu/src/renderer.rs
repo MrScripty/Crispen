@@ -11,11 +11,11 @@ use crispen_core::scopes::{self, Scopes};
 use crispen_core::spare;
 use crispen_core::yuv::YuvFormat;
 use rayon::prelude::*;
-use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
 use crate::prores::ProRes;
 use crate::staging::Staging;
+use crate::trouble::DeviceExt as _;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
@@ -357,6 +357,31 @@ impl Renderer {
         &self.ctx
     }
 
+    /// Let go of all memory that is not needed right now, and of what could not be made
+    /// for want of memory.
+    pub fn clear(&mut self) {
+        self.pool = Mutex::default();
+        self.luts_key = 0;
+        self.staging.clear();
+        for b in [&mut self.params, &mut self.luts, &mut self.uniforms] {
+            *b = Upload::new(&self.ctx.device, b.usage);
+        }
+        // Memory returns once nothing uses it any more.
+        if let Err(e) = self.wait() {
+            tracing::warn!("{e}");
+        }
+    }
+
+    /// Fail if anything went wrong on the graphics card meanwhile.
+    fn watched<T>(&self, f: impl FnOnce() -> Result<T, GpuError>) -> Result<T, GpuError> {
+        let watch = self.ctx.watch();
+        let done = f();
+        self.ctx
+            .check(watch)
+            .inspect_err(|_| self.staging.clear())?;
+        done
+    }
+
     fn check_size(&self, [width, height]: [u32; 2]) -> Result<(), GpuError> {
         let limits = self.ctx.device.limits();
         let side = limits.max_texture_dimension_2d;
@@ -372,6 +397,10 @@ impl Renderer {
 
     /// Copy a picture to the GPU without changing its precision.
     pub fn upload(&self, width: u32, height: u32, pixels: Pixels) -> Result<Source, GpuError> {
+        self.watched(|| self.place(width, height, pixels))
+    }
+
+    fn place(&self, width: u32, height: u32, pixels: Pixels) -> Result<Source, GpuError> {
         self.check_size([width, height])?;
         let has_unorm16 = self
             .ctx
@@ -452,6 +481,10 @@ impl Renderer {
         frame: &[u8],
         layout: &YuvFormat,
     ) -> Result<Option<Source>, GpuError> {
+        self.watched(|| self.place_prores(frame, layout))
+    }
+
+    fn place_prores(&self, frame: &[u8], layout: &YuvFormat) -> Result<Option<Source>, GpuError> {
         let ctx = &self.ctx;
         let prores = ctx
             .pipelines
@@ -560,6 +593,18 @@ impl Renderer {
     /// Returns as soon as the work is queued, unless there are effects: those
     /// run here, on images copied from the GPU and back.
     pub fn render_with(
+        &mut self,
+        plan: &Plan,
+        sources: &[&Source],
+        effects: &mut dyn EffectHost,
+    ) -> Result<Frame, GpuError> {
+        let watch = self.ctx.watch();
+        let done = self.submit(plan, sources, effects);
+        self.ctx.check(watch).inspect_err(|_| self.clear())?;
+        done
+    }
+
+    fn submit(
         &mut self,
         plan: &Plan,
         sources: &[&Source],
@@ -759,6 +804,10 @@ impl Renderer {
 
     /// Wait for a measurement and copy it back.
     pub fn read_scopes(&self, data: &ScopeData) -> Result<Scopes, GpuError> {
+        self.watched(|| self.fetch_scopes(data))
+    }
+
+    fn fetch_scopes(&self, data: &ScopeData) -> Result<Scopes, GpuError> {
         self.read_buffer(&data.buffer, |bytes| {
             let words: &[u32] = bytemuck::cast_slice(bytes);
             let (histogram, rest) = words.split_at(scopes::LEVELS * 4);
@@ -826,6 +875,10 @@ impl Renderer {
 
     /// Wait for a frame and copy it back at full precision.
     pub fn read(&self, frame: &Frame) -> Result<Image, GpuError> {
+        self.watched(|| self.fetch(frame))
+    }
+
+    fn fetch(&self, frame: &Frame) -> Result<Image, GpuError> {
         let row = frame.width * 16;
         let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let staging = self.staging(stride as u64 * frame.height as u64)?;
@@ -915,6 +968,10 @@ impl Renderer {
 
     /// [`Self::read_yuv`] without waiting, so another frame can start meanwhile.
     pub fn start_yuv(&self, picture: &Source, f: &YuvFormat) -> Result<Option<Pending>, GpuError> {
+        self.watched(|| self.begin_yuv(picture, f))
+    }
+
+    fn begin_yuv(&self, picture: &Source, f: &YuvFormat) -> Result<Option<Pending>, GpuError> {
         let copy = |from: &[u8]| {
             let mut to = spare::take(from.len());
             const PART: usize = 1 << 18;
@@ -969,6 +1026,15 @@ impl Renderer {
     /// [`Self::encode_prores`] without waiting, so another frame can start
     /// meanwhile.
     pub fn start_prores(
+        &self,
+        picture: &Source,
+        layout: &YuvFormat,
+        colors: [u8; 3],
+    ) -> Result<Option<Pending>, GpuError> {
+        self.watched(|| self.begin_prores(picture, layout, colors))
+    }
+
+    fn begin_prores(
         &self,
         picture: &Source,
         layout: &YuvFormat,
@@ -1063,12 +1129,12 @@ impl Renderer {
 
     /// Wait for a frame and copy it back as 8-bit RGBA.
     pub fn read_rgba8(&self, frame: &Frame) -> Result<Vec<u8>, GpuError> {
-        self.quantized(frame, 8, copied)
+        self.watched(|| self.quantized(frame, 8, copied))
     }
 
     /// Wait for a frame and copy it back as 16-bit RGBA.
     pub fn read_rgba16(&self, frame: &Frame) -> Result<Vec<u16>, GpuError> {
-        self.quantized(frame, 16, |b| copied(bytemuck::cast_slice(b)))
+        self.watched(|| self.quantized(frame, 16, |b| copied(bytemuck::cast_slice(b))))
     }
 
     /// Block until everything submitted so far has finished.

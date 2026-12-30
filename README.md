@@ -86,6 +86,8 @@ and everything runs on the CPU.
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth
 - **Keying cleanup** despill for green, blue and other screens
+- **Recovery** copies of unsaved work every few seconds, offered at the next start after
+  a crash or a power cut
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
   as one eye, side by side, top and bottom, anaglyph or difference
 - **3D scenes** seen from any side or through their cameras; graded as a whole, or object by

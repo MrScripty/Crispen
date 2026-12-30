@@ -97,6 +97,8 @@ pub(crate) struct Viewer {
     other: Option<Rendered>,
     pixels: Option<Arc<Image>>,
     error: Option<String>,
+    /// When to try again after an error of the graphics card, which may pass.
+    pub again: Option<f64>,
 }
 
 const MODES: [&str; 7] = [
@@ -371,17 +373,22 @@ impl App {
             eyes: v.eyes,
             hdr: self.hdr.on,
         };
-        if v.drawn.as_ref() == Some(&request) {
+        let due = v.again.is_some_and(|t| t <= self.now);
+        if v.drawn.as_ref() == Some(&request) && !due {
             return;
         }
+        let had_trouble = v.again.take().is_some();
         let mut o = FrameOptions::fit(size[0], size[1]);
         o.output = stand_in;
         o.eyes = v.eyes;
-        v.error = None;
         v.pixels = None;
+        let mut failed = Vec::new();
         match s.render(clip, self.frame, &o.clone().view(view)) {
             Ok(f) => v.image = Some(f),
-            Err(e) => v.error = Some(e.to_string()),
+            Err(e) => {
+                v.image = None;
+                failed.push(e);
+            }
         }
         let other = match v.compare {
             None => Ok(None),
@@ -392,9 +399,17 @@ impl App {
         };
         match other {
             Ok(f) => v.other = f,
-            Err(e) => v.error = Some(e.to_string()),
+            Err(e) => failed.push(e),
         }
         v.drawn = Some(request);
+        v.error = failed.last().map(ToString::to_string);
+        if failed.iter().any(|e| matches!(e, crispen::Error::Gpu(_))) {
+            v.again = Some(self.now + 2.0);
+        } else if had_trouble {
+            // These had no memory either.
+            self.thumbs.clear();
+            self.scopes.measured = None;
+        }
     }
 
     fn viewer_header(

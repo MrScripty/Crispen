@@ -8,7 +8,7 @@ use crispen::core::color::{ColorSpace, Transfer};
 use crispen::core::grade::{Corrector, KeyShape, QualifierMode};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
-use crispen::{Engine, Session, Target};
+use crispen::{Engine, Keeper, Session, Target};
 use crispen_rpc::{Shared, lock};
 use crispen_ui::Shell;
 use crispen_ui::app::Ask;
@@ -99,6 +99,10 @@ impl Desk {
             Err(e) if std::env::var_os("CRISPEN_REQUIRE_GPU").is_some() => panic!("{e}"),
             Err(_) => return None,
         };
+        Some(Self::with(ctx, name))
+    }
+
+    fn with(ctx: Context, name: &str) -> Self {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = screen(&ctx, format);
         let dir = std::env::temp_dir().join(format!("crispen-ui-{name}-{}", std::process::id()));
@@ -111,14 +115,14 @@ impl Desk {
         };
         let session: Shared = Arc::new(Mutex::new(Session::with_engine(engine)));
         let shell = Shell::new(&ctx, format, session.clone());
-        Some(Self {
+        Self {
             shell,
             ctx,
             target,
             input: Input::default(),
             session,
             dir,
-        })
+        }
     }
 
     fn frame(&mut self) {
@@ -356,6 +360,107 @@ fn every_panel_draws_and_edits_reach_the_project() {
         Corrector::default(),
         "looking around must not change the grade"
     );
+}
+
+#[test]
+fn unsaved_work_is_offered_after_a_crash() {
+    let Some(mut d) = Desk::new("recovery") else {
+        return;
+    };
+    let copies = d.dir.join("copies");
+    let file = exr(&d.dir, "a.exr", 0.0);
+    d.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    d.import(&[file]);
+    let written = || {
+        let folders = std::fs::read_dir(&copies).unwrap().flatten();
+        (folders.map(|f| f.path().join("copy.crispen"))).any(|f| f.exists())
+    };
+    for _ in 0..200 {
+        d.frame();
+        if written() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(written(), "a copy within seconds");
+    d.settle();
+
+    // The program ends without closing.
+    let dir = d.dir.clone();
+    let Some(mut next) = Desk::new("recovered") else {
+        return;
+    };
+    next.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    next.settle();
+    assert!(lock(&next.session).project().clips.is_empty());
+    let none = Keeper::new(&copies).unwrap();
+    assert!(none.lost().is_empty(), "still held by the first");
+    d.shell
+        .app
+        .keep_copies(Keeper::new(&dir.join("others")).unwrap());
+    next.shell.app.keep_copies(Keeper::new(&copies).unwrap());
+    next.settle();
+    next.shot("60-recovery");
+    next.click(1458.0, 51.0);
+    next.settle();
+    {
+        let s = lock(&next.session);
+        assert_eq!(s.project().clips.len(), 1);
+        assert!(s.is_modified(), "until the user saves it");
+    }
+    next.shot("61-recovered");
+}
+
+#[test]
+fn a_full_graphics_card_leaves_the_window_usable() {
+    // This device takes a hundredth of the memory for all of it.
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+    d.memory_budget_thresholds.for_resource_creation = Some(1);
+    let Ok(ctx) = Context::new(wgpu::Instance::new(d), None) else {
+        return eprintln!("skipped: no graphics card with memory of its own");
+    };
+    let watch = ctx.watch();
+    let mut d = Desk::with(ctx.clone(), "full");
+    if ctx.check(watch).is_err() {
+        return eprintln!("skipped: the graphics card is full");
+    }
+    let size = [8192, 4096];
+    let image = crispen::core::Image {
+        width: size[0],
+        height: size[1],
+        pixels: vec![[0.2, 0.4, 0.6, 1.0]; (size[0] * size[1]) as usize],
+    };
+    let large = {
+        let mut s = lock(&d.session);
+        let large = crispen::LivePicture {
+            color: crispen::LiveColor::Image(Arc::new(image)),
+            space: ColorSpace::LINEAR_SRGB,
+            objects: None,
+        };
+        s.set_live("large", large).unwrap()
+    };
+    let small = exr(&d.dir, "a.exr", 0.0);
+    d.import(&[small]);
+    d.settle();
+    let before = d.pixels();
+    lock(&d.session).import(&large, None).unwrap();
+    d.settle();
+    d.click(166.0, 590.0);
+    d.settle();
+    // It tries again from time to time.
+    for _ in 0..3 {
+        d.input.time += 3.0;
+        d.settle();
+    }
+    d.shot("62-full");
+    assert!(ctx.check(watch).is_err(), "it did not fit");
+    d.click(56.0, 590.0);
+    d.settle();
+    d.shot("63-usable");
+    // Apart from the clip that came in, and the dither.
+    let close = |(a, b): &(&[u8; 4], &[u8; 4])| (0..4).all(|i| a[i].abs_diff(b[i]) < 4);
+    let same = d.pixels().iter().zip(&before).filter(close).count();
+    assert!(same * 100 > before.len() * 98, "{same} of {}", before.len());
 }
 
 #[test]

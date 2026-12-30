@@ -221,6 +221,21 @@ into a copy of the graph before it is planned, so neither renderers nor plug-ins
 know about keyframes. `Grade::change_node` is the one place where an edit at a
 frame turns into keys.
 
+## When things go wrong
+
+`Keeper` writes a copy of unsaved work on another thread, at most every ten seconds.
+Each program holds a lock on a folder of its own in `~/.local/state/crispen/recovery`.
+The system lets go of it however the program ends, so the next start finds what was
+left behind and offers it. Saving or quitting deletes the copy. Host programs can use
+`Keeper` in the same way.
+
+wgpu reports a full graphics card outside of the call that caused it, and would end the
+program. `Context` notes such errors, and `watch` and `check` tell whether any came up
+in between, so that calls can return them. A renderer then lets go of all that it keeps,
+since what could not be made cannot be used, and the engine tries the frame once more.
+Do not use wgpu's own `create_buffer_init`, which panics; `crispen_gpu::DeviceExt` has
+one that does not.
+
 ## Shared nodes
 
 A shared node is an ordinary corrector that carries a name. After every edit the

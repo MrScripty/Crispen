@@ -584,7 +584,40 @@ impl Engine {
         })
     }
 
+    /// Render a frame. If the graphics card runs out of memory, everything kept there is
+    /// let go before a second attempt.
     pub(crate) fn render(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
+        #[cfg(feature = "gpu")]
+        for last in [false, true] {
+            let Backend::Gpu(r) = &self.backend else {
+                break;
+            };
+            let (ctx, watch) = (r.context().clone(), r.context().watch());
+            let done = self.render_eyes(shot, o);
+            let Err(e) = ctx.check(watch) else {
+                return done;
+            };
+            // Some of what is kept may be unusable.
+            drop(done);
+            self.let_go();
+            if last {
+                return Err(e.into());
+            }
+        }
+        self.render_eyes(shot, o)
+    }
+
+    #[cfg(feature = "gpu")]
+    fn let_go(&mut self) {
+        self.cache.clear();
+        self.stages.clear();
+        self.denoise = Default::default();
+        if let Backend::Gpu(r) = &mut self.backend {
+            r.clear();
+        }
+    }
+
+    fn render_eyes(&mut self, shot: &Shot, o: &FrameOptions) -> Result<Rendered> {
         let Some(stereo) = &shot.clip.stereo else {
             return self.render_eye(shot, o);
         };
@@ -894,7 +927,11 @@ impl Engine {
         space: ColorSpace,
     ) -> Option<crispen_gpu::ScopeData> {
         match (&self.backend, frame) {
-            (Backend::Gpu(r), Rendered::Gpu(f)) => Some(r.measure(f, space)),
+            (Backend::Gpu(r), Rendered::Gpu(f)) => {
+                let watch = r.context().watch();
+                let counts = r.measure(f, space);
+                r.context().check(watch).ok().map(|()| counts)
+            }
             _ => None,
         }
     }

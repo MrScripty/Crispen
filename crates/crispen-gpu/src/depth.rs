@@ -63,7 +63,7 @@ impl DepthNetwork {
         rest.resize((ROW[0] - SIDE * SIDE) as usize * count, 0.0);
         let parts = l.finish()?;
         Some(Self {
-            machine: Machine::new(ctx, numbers, parts, HEAD, TOTAL),
+            machine: Machine::new(ctx, numbers, parts, HEAD, TOTAL)?,
             rest: rest.as_chunks().0.to_vec(),
         })
     }

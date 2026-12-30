@@ -11,6 +11,7 @@ mod outline;
 mod prores;
 mod renderer;
 mod staging;
+mod trouble;
 
 pub use context::{Context, GpuError};
 pub use denoise::{DenoiseError, Denoiser};
@@ -19,6 +20,7 @@ pub use encoder::{ObjectEncoder, PICTURE_SIDE};
 pub use memory::{MOST_PICTURES, MOST_POINTERS, ObjectMemory, Remembered};
 pub use outline::{MOST_POINTS, OUTLINE_SIDE, OutlineNetwork, Outlines};
 pub use renderer::{Arrived, Frame, Pending, Pixels, Renderer, ScopeData, Source};
+pub use trouble::{DeviceExt, Watch};
 pub use wgpu;
 
 /// WGSL `encode` and `decode` for a `Tf`, which holds a
