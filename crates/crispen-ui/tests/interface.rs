@@ -670,12 +670,12 @@ fn sequences_play_track_and_animate() {
     }
     d.shell.app.secondary = 4;
     d.settle();
-    d.click(1084.0, 841.0);
+    d.click(1084.0, 871.0);
     (0..16).for_each(|_| d.frame());
     d.shot("19-tracking");
     let w = d.grade().windows[0].clone();
     assert_eq!(d.shell.app.frame, 11);
-    let moved = w.placed(11).0[0] - w.center[0];
+    let moved = w.placed(11).center[0] - w.center[0];
     let expected = 11.0 * 0.008 / 1.7778;
     assert!(
         (moved - expected).abs() < 0.004,

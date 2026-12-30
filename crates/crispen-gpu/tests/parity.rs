@@ -328,6 +328,38 @@ fn every_tool_matches_the_reference() {
                 },
             ];
         }),
+        Case::new("windows in perspective", |c| {
+            c.primaries.gain.master = 1.3;
+            let bent = |shape, mode, stretch, tilt| Window {
+                shape,
+                mode,
+                rotation: 10.0,
+                track: vec![TrackSample {
+                    scale: 1.2,
+                    rotation: 15.0,
+                    stretch,
+                    tilt,
+                    ..TrackSample::still(0)
+                }],
+                ..Default::default()
+            };
+            let round = WindowShape::Circle { softness: 0.0 };
+            let soft = [0.02, 0.0, 0.0, 0.1];
+            let edges = WindowShape::Linear { softness: soft };
+            let corners = vec![[-1.0, -1.0], [1.0, -0.6], [0.3, 0.2], [0.9, 1.0]];
+            let outline = WindowShape::Polygon {
+                points: corners,
+                softness: 0.03,
+            };
+            let gradient = WindowShape::Gradient { softness: 0.4 };
+            c.windows = vec![
+                bent(round, WindowMode::Add, [-0.3, 0.1], [0.8, -0.3]),
+                bent(edges, WindowMode::Subtract, [-0.5, 0.0], [1.5, 0.2]),
+                bent(outline, WindowMode::Add, [0.1, -0.4], [-0.5, 0.9]),
+                // Its horizon crosses the picture.
+                bent(gradient, WindowMode::Intersect, [0.2, 0.0], [0.5, 3.0]),
+            ];
+        }),
         Case::new("qualifier cleanup", |c| {
             c.qualifier.enabled = true;
             (c.qualifier.hue_center, c.qualifier.hue_width) = (0.1, 0.2);

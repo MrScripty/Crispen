@@ -98,6 +98,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("windows.shape.softness", 0.0, 16.0),
     ("windows.shape.points", -100.0, 100.0),
     ("windows.track.scale", 0.0, 1000.0),
+    ("windows.track.stretch", -1.0, 1.0),
+    ("windows.track.tilt", -100.0, 100.0),
     ("object.shrink_grow", -0.25, 0.25),
     ("object.blur", 0.0, 0.25),
     ("object.post_filter", 0.0, 1.0),

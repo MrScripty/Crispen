@@ -2601,8 +2601,17 @@ impl<'a> Builder<'a> {
     fn pack_window(&mut self, at: usize, w: &Window) {
         let [width, height] = self.size().map(|v| v as f32);
         let aspect = width / height;
-        let (center, size, rotation) = w.placed(self.frame);
+        let Placed {
+            center,
+            size,
+            rotation,
+            plane,
+        } = w.placed(self.frame);
         let size = size.map(|s| s.max(1e-4));
+        if let Some(m) = &plane {
+            self.params[at + window::BENT] = 1.0;
+            self.put(at + window::PLANE, &math::to_f32(&math::inverse(m)));
+        }
         let (kind, soft, outline) = match &w.shape {
             WindowShape::Linear { softness } => (0.0, *softness, Vec::new()),
             WindowShape::Circle { softness } => (1.0, [*softness; 4], Vec::new()),
@@ -2640,7 +2649,9 @@ impl<'a> Builder<'a> {
             at + window::POINTS,
             &[self.params.len() as f32, outline.len() as f32],
         );
-        let reach = soft[0].max(1.0 / height) * 0.5;
+        // In perspective a pixel may cover more of the window's far side.
+        let edge = if plane.is_some() { 16.0 } else { 1.0 };
+        let reach = soft[0].max(edge / height) * 0.5;
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for p in &outline {
             for i in 0..2 {

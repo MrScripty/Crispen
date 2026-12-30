@@ -38,7 +38,7 @@ mod shared;
 mod stabilize;
 mod timeline;
 
-pub use analysis::{ChartMatch, Level, Sample};
+pub use analysis::{ChartMatch, Level, Sample, TrackMotions, WindowTracker};
 pub use conform::{Conformed, Traced};
 pub use crispen_core as core;
 pub use crispen_core::engine::plan::Eyes;

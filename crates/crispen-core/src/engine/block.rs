@@ -107,6 +107,9 @@ block! {
         // Lowest and highest corner of an outline with its soft edge. Nothing beyond
         // them is selected.
         BOUNDS: 4,
+        // Whether the window is seen in perspective, and then from offsets to its
+        // center to its own axes.
+        BENT: 1, PLANE: 9,
     }
 }
 

@@ -15,7 +15,7 @@ use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
     CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, JobState, LightInfo,
-    NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
+    NodePlacement, Project, Scope, Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -115,6 +115,8 @@ pub(crate) struct Tracking {
     pub node: NodeId,
     pub window: usize,
     pub forward: bool,
+    /// Made on the first step.
+    pub tracker: Option<WindowTracker>,
     pub key: String,
 }
 
@@ -142,6 +144,8 @@ pub struct App {
     pub(crate) nodes: crate::nodes::Canvas,
     pub(crate) still: Option<StillId>,
     pub(crate) tracking: Option<Tracking>,
+    /// What the window tracker follows.
+    pub(crate) follows: TrackMotions,
     /// The clip whose movement is being measured, and the undo step's key.
     pub hdr_added: bool,
     /// 0 for hue and saturation, then the chroma and luma grids.
@@ -271,6 +275,7 @@ impl App {
             nodes: Default::default(),
             still: None,
             tracking: None,
+            follows: TrackMotions::default(),
             hdr_added: false,
             warp_grid: 0,
             layers: Default::default(),

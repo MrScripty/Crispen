@@ -70,7 +70,7 @@ and everything runs on the CPU.
   pins; color slice with balance and depth;
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
-  curve and gradient windows with tracking; objects selected with a click and
+  curve and gradient windows that follow what is under them, also in perspective; objects selected with a click and
   followed through the shot, also after they were hidden; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
@@ -431,6 +431,22 @@ Lens blur averages linear light, as a lens does, and the discs have smooth edges
 Resolve averages the encoded signal and offers its Highlights slider to make up for
 the bright lights that this loses. Crispen has no counterpart for its shapes such as
 hearts, or for blurring the colors apart.
+
+Window trackers followed a flat sign through five made-up clips of 960×540 and 40
+frames, in which its true position is known. The window lies a little inside the sign.
+This is how far its worst corner is off, in pixels:
+
+| | Crispen, middle frame | Crispen, worst frame | Resolve, middle frame | Resolve, worst frame |
+|---|---|---|---|---|
+| Turning away sideways | **0.1** | **0.3** | 16 | 27 |
+| Tipping over | **0.1** | **0.1** | 13 | 25 |
+| Coming closer while turning | **0.2** | **0.5** | 31 | 72 |
+| Something passes in front | **0.1** | **0.2** | 17 | 24 |
+| Fast, with motion blur | **5** | **16** | 19 | 37 |
+
+"Middle" is the median over the frames. Resolve ran its Cloud Tracker with 3D on, which
+moves, turns, scales and shears a window, but does not make its far side smaller.
+Real things are rarely this flat, so expect less from both.
 
 Selecting objects and estimating depth use neural networks in both, and there is no
 right answer to measure against. On the same shots:

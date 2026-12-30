@@ -19,7 +19,7 @@ use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
 use crispen::scene3d::{Object, SceneCamera};
 use crispen::{
     CUT_THRESHOLD, ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, LightInfo,
-    NodePlacement, Rendered, Scope, ScopeKind, Session, Target, plot,
+    NodePlacement, Rendered, Scope, ScopeKind, Session, Target, TrackMotions, plot,
 };
 #[cfg(feature = "objects")]
 use crispen::{JobState, ObjectJob, ObjectStatus, Search};
@@ -557,13 +557,14 @@ methods! {
         s.pick_qualifier(target(p.clip, p.scope), p.node, p.frame, &p.points, mode, how)?;
         node_result(s, p.clip, p.scope, p.node)
     };
-    /// Make a window follow the picture content under it from one frame to another, forward or backward. Returns the last frame that could be tracked.
+    /// Make a window follow the picture content under it from one frame to another, forward or backward, also in perspective. Returns the last frame that could be tracked.
     edit track_window(TrackWindow) = |s, p| {
         let info = s.media_info(p.clip)?;
         if p.from.max(p.to) >= info.frames {
             return Err(RpcError::new(RpcError::INVALID_PARAMS, format!("the clip has {} frames", info.frames)));
         }
-        let reached = s.track_window(target(p.clip, p.scope), p.node, p.window as usize, p.from, p.to)?;
+        let motions = TrackMotions { pan: p.pan, tilt: p.tilt, zoom: p.zoom, rotate: p.rotate, perspective: p.perspective };
+        let reached = s.track_window(target(p.clip, p.scope), p.node, p.window as usize, [p.from, p.to], motions)?;
         data(json!({"reached": reached, "complete": reached == p.to}))
     };
 
@@ -763,6 +764,9 @@ params! {
     OcioView { config: Option<PathBuf>, display: String, view: String, encoding: String, }
 }
 
+fn yes() -> bool {
+    true
+}
 fn first_node() -> NodeId {
     1
 }
@@ -1033,6 +1037,13 @@ params! {
         /// Position in the node's window list.
         #[serde(default)] window: u32,
         from: u32, to: u32,
+        /// Follow movement across and up or down, growth and rotation.
+        #[serde(default = "yes")] pan: bool,
+        #[serde(default = "yes")] tilt: bool,
+        #[serde(default = "yes")] zoom: bool,
+        #[serde(default = "yes")] rotate: bool,
+        /// Follow surfaces that turn in space, such as signs, screens and walls.
+        #[serde(default = "yes")] perspective: bool,
     }
     SelectObject {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,

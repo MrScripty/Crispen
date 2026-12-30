@@ -9,7 +9,7 @@ use super::curve::Curve;
 use super::graph::BlendMode;
 use crate::color::ColorSpace;
 use crate::engine::point::{LUMA, segment_distance};
-use crate::math::dot;
+use crate::math::{Mat3, dot, inverse, mul, mul_vec};
 
 macro_rules! params {
     ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $fdoc:literal])* $field:ident : $ty:ty = $default:expr,)* }) => {
@@ -962,6 +962,113 @@ pub struct TrackSample {
     pub scale: f32,
     /// Degrees.
     pub rotation: f32,
+    /// How much the content became wider than high, and how much it leans, seen before
+    /// the rotation.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stretch: [f32; 2],
+    /// Perspective: how much smaller the content gets per picture height to the right
+    /// and down, seen before the rotation.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tilt: [f32; 2],
+}
+
+fn is_zero(v: &[f32; 2]) -> bool {
+    *v == [0.0; 2]
+}
+
+impl TrackSample {
+    /// A window that has not moved.
+    pub fn still(frame: u32) -> Self {
+        Self {
+            frame,
+            dx: 0.0,
+            dy: 0.0,
+            scale: 1.0,
+            rotation: 0.0,
+            stretch: [0.0; 2],
+            tilt: [0.0; 2],
+        }
+    }
+
+    /// From offsets to the untracked center to offsets to the tracked one, both in
+    /// picture heights.
+    pub fn plane(&self) -> Mat3 {
+        let (sin, cos) = (self.rotation as f64).to_radians().sin_cos();
+        // A stretch of 1 would flatten the window to a line.
+        let [p, q] = self.stretch.map(f64::from);
+        let k = 0.98 / p.hypot(q).max(0.98);
+        let (p, q, s) = (p * k, q * k, self.scale as f64);
+        let turn = [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]];
+        let shape = [
+            [s * (1.0 + p), s * q, 0.0],
+            [s * q, s * (1.0 - p), 0.0],
+            [self.tilt[0] as f64, self.tilt[1] as f64, 1.0],
+        ];
+        mul(&turn, &shape)
+    }
+
+    /// The sample with this plane, which must leave the center in place. `None` for
+    /// planes seen from the side or from behind.
+    pub fn from_plane(frame: u32, [dx, dy]: [f32; 2], m: &Mat3) -> Option<Self> {
+        let turn = (m[1][0] - m[0][1]).atan2(m[0][0] + m[1][1]);
+        let (sin, cos) = turn.sin_cos();
+        let xx = cos * m[0][0] + sin * m[1][0];
+        let xy = cos * m[0][1] + sin * m[1][1];
+        let yy = cos * m[1][1] - sin * m[0][1];
+        let scale = (xx + yy) * 0.5;
+        let stretch = [(xx - yy) * 0.5 / scale, xy / scale];
+        let fine = scale > 0.0 && stretch[0].hypot(stretch[1]) < 0.95;
+        fine.then(|| Self {
+            frame,
+            dx,
+            dy,
+            scale: scale as f32,
+            rotation: turn.to_degrees() as f32,
+            stretch: stretch.map(|v| v as f32),
+            tilt: [m[2][0] as f32, m[2][1] as f32],
+        })
+    }
+}
+
+/// Where a window is at one frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// Fractions of the picture's width and height.
+    pub center: [f32; 2],
+    /// Half extents in picture heights.
+    pub size: [f32; 2],
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    /// From offsets along the window's own axes to offsets from the center in the
+    /// picture, both in picture heights. Only for windows seen in perspective; others
+    /// are just turned.
+    pub plane: Option<Mat3>,
+}
+
+impl Placed {
+    /// What `plane` says, for any window.
+    pub fn matrix(&self) -> Mat3 {
+        self.plane.unwrap_or_else(|| {
+            let (sin, cos) = (self.rotation as f64).to_radians().sin_cos();
+            [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
+        })
+    }
+
+    /// A position in the window's space of −1..1 as an offset from the center in the
+    /// picture, in picture heights.
+    pub fn outward(&self, p: [f32; 2]) -> [f32; 2] {
+        let at = [0, 1].map(|k| (p[k] * self.size[k]) as f64);
+        let [x, y, w] = mul_vec(&self.matrix(), [at[0], at[1], 1.0]);
+        // What lies behind the horizon is far away instead.
+        [x, y].map(|v| (v / w.max(0.02)) as f32)
+    }
+
+    /// The other way. `None` behind the horizon.
+    pub fn inward(&self, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
+        let [u, v, w] = mul_vec(&inverse(&self.matrix()), [x as f64, y as f64, 1.0]);
+        let at = [u, v].map(|v| (v / w) as f32);
+        (w > 1e-6).then(|| [at[0] / self.size[0], at[1] / self.size[1]])
+    }
 }
 
 params! {
@@ -1034,19 +1141,30 @@ pub fn curve_lines(points: &[[f32; 6]], scale: [f32; 2]) -> Vec<[f32; 2]> {
 }
 
 impl Window {
-    /// Placement at a frame: center, size and rotation with tracking applied.
-    pub fn placed(&self, frame: u32) -> ([f32; 2], [f32; 2], f32) {
-        let Some(t) = self.track_at(frame) else {
-            return (self.center, self.size, self.rotation);
-        };
-        (
-            [self.center[0] + t.dx, self.center[1] + t.dy],
-            self.size.map(|s| s * t.scale),
-            self.rotation + t.rotation,
-        )
+    /// Placement at a frame, with tracking applied.
+    pub fn placed(&self, frame: u32) -> Placed {
+        let t = self.track_at(frame).unwrap_or(TrackSample::still(frame));
+        let flat = t.stretch == [0.0; 2] && t.tilt == [0.0; 2] || t.scale < 1e-5;
+        Placed {
+            center: [self.center[0] + t.dx, self.center[1] + t.dy],
+            size: self.size.map(|s| s * t.scale),
+            rotation: self.rotation + t.rotation,
+            plane: (!flat).then(|| {
+                // The scale is part of the size already.
+                let (sin, cos) = (self.rotation as f64).to_radians().sin_cos();
+                let k = 1.0 / t.scale as f64;
+                let own = [
+                    [cos * k, -sin * k, 0.0],
+                    [sin * k, cos * k, 0.0],
+                    [0.0, 0.0, 1.0],
+                ];
+                mul(&t.plane(), &own)
+            }),
+        }
     }
 
-    fn track_at(&self, frame: u32) -> Option<TrackSample> {
+    /// The tracked movement at a frame, between samples by interpolation.
+    pub fn track_at(&self, frame: u32) -> Option<TrackSample> {
         let i = self.track.partition_point(|s| s.frame <= frame);
         let after = self.track.get(i);
         let before = i.checked_sub(1).map(|j| &self.track[j]);
@@ -1060,6 +1178,8 @@ impl Window {
                     dy: m(a.dy, b.dy),
                     scale: m(a.scale, b.scale),
                     rotation: m(a.rotation, b.rotation),
+                    stretch: [0, 1].map(|k| m(a.stretch[k], b.stretch[k])),
+                    tilt: [0, 1].map(|k| m(a.tilt[k], b.tilt[k])),
                 })
             }
             (Some(s), None) | (None, Some(s)) => Some(*s),
@@ -1638,5 +1758,68 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "mist": Mist,
         "grain": Grain,
         "lut": LutRef,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_samples_describe_planes() {
+        let t = TrackSample {
+            dx: 0.1,
+            dy: -0.05,
+            scale: 1.4,
+            rotation: -35.0,
+            stretch: [-0.3, 0.2],
+            tilt: [0.4, -0.7],
+            ..TrackSample::still(7)
+        };
+        let back = TrackSample::from_plane(7, [t.dx, t.dy], &t.plane()).unwrap();
+        let of = |t: &TrackSample| {
+            let ([a, b], [c, d]) = (t.stretch, t.tilt);
+            [t.scale, t.rotation, a, b, c, d]
+        };
+        assert!(
+            of(&t)
+                .iter()
+                .zip(of(&back))
+                .all(|(a, b)| (a - b).abs() < 1e-4),
+            "{back:?}"
+        );
+        // Seen from behind.
+        let m = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(TrackSample::from_plane(0, [0.0; 2], &m).is_none());
+
+        let w = Window {
+            rotation: 20.0,
+            size: [0.3, 0.2],
+            track: vec![t],
+            ..Default::default()
+        };
+        let at = w.placed(7);
+        for p in [[0.0, 0.0], [1.0, -1.0], [-0.5, 0.7]] {
+            let q = at.inward(at.outward(p)).unwrap();
+            assert!((q[0] - p[0]).hypot(q[1] - p[1]) < 1e-4, "{p:?} {q:?}");
+        }
+        // The window's own rotation and size come first, then the plane.
+        let (sin, cos) = 20.0f32.to_radians().sin_cos();
+        let [x, y] = [0.3 * cos + 0.2 * sin, 0.3 * sin - 0.2 * cos];
+        let [a, b, w] = mul_vec(&t.plane(), [x as f64, y as f64, 1.0]);
+        let q = at.outward([1.0, -1.0]);
+        assert!((q[0] as f64 - a / w).hypot(q[1] as f64 - b / w) < 1e-5);
+    }
+
+    #[test]
+    fn tracks_without_perspective_stay_as_they_were() {
+        let old = r#"{"frame":3,"dx":0.1,"dy":0.0,"scale":1.1,"rotation":5.0}"#;
+        let t: TrackSample = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&t).unwrap(), old);
+        let w = Window {
+            track: vec![t],
+            ..Default::default()
+        };
+        assert!(w.placed(3).plane.is_none());
     }
 }
