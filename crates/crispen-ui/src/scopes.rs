@@ -16,7 +16,7 @@ pub(crate) struct Panel {
     /// 1, 2 or 4 at once.
     count: usize,
     gain: f32,
-    measured: Option<(u64, u32, u32, u32, u32)>,
+    pub measured: Option<(u64, u32, u32, u32, u32)>,
     pub data: Option<(ScopeData, [u32; 2])>,
 }
 

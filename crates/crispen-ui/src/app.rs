@@ -191,7 +191,7 @@ pub struct App {
     pub(crate) look: (u64, u64),
     pub quit: bool,
     pub hdr: Hdr,
-    now: f64,
+    pub(crate) now: f64,
 }
 
 /// Showing pictures brighter than SDR white.
@@ -2136,7 +2136,12 @@ impl Shell {
             return Next::After(0.1);
         }
         let message = app.message.as_ref().map(|(_, until)| until - input.time);
-        match message.into_iter().chain(copy).reduce(f64::min) {
+        let again = app.viewer.again.map(|t| t - input.time);
+        match [message, copy, again]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+        {
             Some(wait) => Next::After(wait.max(0.05)),
             None => Next::Idle,
         }

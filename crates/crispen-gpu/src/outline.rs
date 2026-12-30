@@ -111,7 +111,7 @@ impl OutlineNetwork {
         let no_point = l.named(&format!("{prompt}.not_a_point_embed.weight"), count)?;
         let parts = l.finish()?;
         Some(Self {
-            machine: Machine::new(ctx, numbers, parts, CHANNELS / HEADS, TOTAL),
+            machine: Machine::new(ctx, numbers, parts, CHANNELS / HEADS, TOTAL)?,
             own,
             waves,
             kinds,

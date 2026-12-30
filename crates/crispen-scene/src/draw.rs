@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use crispen_core::Image;
+use crispen_gpu::DeviceExt as _;
 use crispen_gpu::{Context, GpuError, Source, wgpu};
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
-use wgpu::util::DeviceExt;
 
 use crate::light::{LEVELS, SHARES, Surroundings, mirror_shares};
 use crate::pose::Pose;
@@ -510,7 +510,8 @@ impl SharedScene {
         });
         let table = |label, side: usize, format, texels: &[u8]| {
             let side = side as u32;
-            let t = device.create_texture_with_data(
+            let t = wgpu::util::DeviceExt::create_texture_with_data(
+                device,
                 &ctx.queue,
                 &wgpu::TextureDescriptor {
                     label: Some(label),

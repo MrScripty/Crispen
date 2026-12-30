@@ -10,10 +10,10 @@ use bytemuck::{Pod, Zeroable};
 use crispen_core::Image;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
-use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
 use crate::network::{Numbers, for_units, tensors};
+use crate::trouble::DeviceExt as _;
 
 /// Name and SHA-256 of the file with the network's weights.
 const FILE: (&str, &str) = (
@@ -248,6 +248,7 @@ impl Denoiser {
         };
         network.build();
 
+        let watch = ctx.watch();
         let device = &ctx.device;
         let limits = device.limits();
         let room = limits
@@ -332,10 +333,12 @@ impl Denoiser {
                 cache: None,
             })
         };
+        let pipelines = entries.map(pipeline).collect();
+        ctx.check(watch)?;
         Ok(Self {
             ctx: ctx.clone(),
             layout,
-            pipelines: entries.map(pipeline).collect(),
+            pipelines,
             weights,
             numbers,
             steps: network.steps,
@@ -402,7 +405,8 @@ impl Denoiser {
         let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         if values.as_ref().is_none_or(|b| b.size() < needed) {
             *values = None;
-            *values = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            let watch = self.ctx.watch();
+            let new = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("denoise values"),
                 size: needed,
                 usage: wgpu::BufferUsages::STORAGE
@@ -410,6 +414,8 @@ impl Denoiser {
                     | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }));
+            self.ctx.check(watch)?;
+            *values = new;
         }
         let values = values.as_ref().expect("just made");
         let stride = (size_of::<Layer>() as u32)

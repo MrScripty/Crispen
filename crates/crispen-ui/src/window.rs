@@ -105,10 +105,12 @@ impl Open {
         config.view_formats.clear();
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
+        let watch = ctx.watch();
         surface.configure(&ctx.device, &config);
         let session = crispen::Session::with_engine(crispen::Engine::on_gpu(&ctx));
         let session: Shared = Arc::new(std::sync::Mutex::new(session));
         let mut shell = Shell::new(&ctx, config.format, session);
+        ctx.check(watch).map_err(|e| e.to_string())?;
         // On these systems the surface has a defined brightness (scRGB).
         // Metal's does not, because wgpu leaves its color space unset.
         let backend = ctx.adapter.get_info().backend;
@@ -154,7 +156,12 @@ impl Open {
                 return Next::Soon;
             }
             // Occluded or busy; try again shortly.
-            Now::Timeout | Now::Occluded | Now::Validation => return Next::After(0.05),
+            Now::Timeout | Now::Occluded => return Next::After(0.05),
+            // Its pictures could not be made, probably for want of memory.
+            Now::Validation => {
+                self.surface.configure(&self.ctx.device, &self.config);
+                return Next::After(0.5);
+            }
         };
         let view = frame.texture.create_view(&Default::default());
         let size = [self.config.width, self.config.height];

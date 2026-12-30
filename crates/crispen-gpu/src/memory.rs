@@ -159,8 +159,8 @@ impl ObjectMemory {
         take_note(&mut l)?;
         let note = l.finish()?;
         Some(Self {
-            back: Machine::new(ctx, numbers, back, CHANNELS, BACK_TOTAL),
-            note: Machine::new(ctx, numbers, note, CHANNELS, NOTE_TOTAL),
+            back: Machine::new(ctx, numbers, back, CHANNELS, BACK_TOTAL)?,
+            note: Machine::new(ctx, numbers, note, CHANNELS, NOTE_TOTAL)?,
             there,
             pointer,
             no_memory,

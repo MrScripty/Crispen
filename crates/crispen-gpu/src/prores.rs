@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use crispen_core::prores::{self, FrameLayout, HEADER, SCAN, STEPS};
-use wgpu::util::DeviceExt;
 
 use crate::staging::Staging;
+use crate::trouble::DeviceExt as _;
 
 /// Matches `Frame` in `prores.wgsl`.
 #[repr(C)]

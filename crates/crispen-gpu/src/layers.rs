@@ -7,10 +7,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
-use wgpu::util::DeviceExt as _;
 
 use crate::context::{Context, GpuError};
 use crate::network::{Numbers, for_units, tensors};
+use crate::trouble::DeviceExt as _;
 
 pub(crate) const NOTHING: u32 = u32::MAX;
 /// Work handed to the GPU at once, so that the system stays responsive.
@@ -187,13 +187,15 @@ impl Machine {
         u64::from(values) * numbers.group() <= most
     }
 
+    /// `None` if the graphics card has no room for it.
     pub fn new(
         ctx: &Context,
         numbers: Numbers,
         (mut weights, mut steps): (Vec<f32>, Vec<(Kind, Step)>),
         head: u32,
         mut values: u32,
-    ) -> Self {
+    ) -> Option<Self> {
+        let watch = ctx.watch();
         let device = &ctx.device;
         let units = ctx.matrix_units().filter(|_| numbers == Numbers::Half);
         if units.is_some() {
@@ -306,7 +308,8 @@ impl Machine {
                 },
             ],
         });
-        Self {
+        ctx.check(watch).ok()?;
+        Some(Self {
             ctx: ctx.clone(),
             numbers,
             pipelines: ENTRIES
@@ -321,7 +324,7 @@ impl Machine {
             head,
             patient: false,
             busy: Mutex::new(()),
-        }
+        })
     }
 
     /// Put values in their places, run all steps, and return a range of the values.
@@ -890,7 +893,8 @@ mod tests {
         }
         steps.push((Kind::Blend, s));
         let run = |numbers, range| {
-            let m = Machine::new(&ctx, numbers, (vec![0.0; 16], steps.clone()), 256, total);
+            let m =
+                Machine::new(&ctx, numbers, (vec![0.0; 16], steps.clone()), 256, total).unwrap();
             m.run(&[(0, &input)], range).unwrap()
         };
         let of = |numbers| run(numbers, dst..total);

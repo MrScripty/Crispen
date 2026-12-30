@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use crispen::core::color::{ColorSpace, Gamut, Transfer};
 use crispen::core::math::to_f32;
 use crispen::core::scopes;
-use crispen::gpu::wgpu;
+use crispen::gpu::{Context, wgpu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -490,6 +490,7 @@ pub struct Inputs<'a> {
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub struct Painter {
+    ctx: Context,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
@@ -552,7 +553,7 @@ impl Painter {
         self.pipeline = pipeline(&self.device, &self.layout, &self.module, format);
     }
 
-    pub fn new(ctx: &crispen::gpu::Context, format: wgpu::TextureFormat) -> Self {
+    pub fn new(ctx: &Context, format: wgpu::TextureFormat) -> Self {
         let device = ctx.device.clone();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui"),
@@ -656,6 +657,7 @@ impl Painter {
                 (scopes::WORDS * 4) as u64,
                 wgpu::BufferUsages::STORAGE,
             ),
+            ctx: ctx.clone(),
             queue: ctx.queue.clone(),
             layout,
             module,
@@ -710,12 +712,19 @@ impl Painter {
         d.items.append(&mut d.above);
         let bytes: &[u8] = bytemuck::cast_slice(&d.items);
         if bytes.len() as u64 > self.items.size() {
-            self.items = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let watch = self.ctx.watch();
+            let larger = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("items"),
                 size: (bytes.len() as u64).next_power_of_two(),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            if self.ctx.check(watch).is_err() {
+                // Skip this frame rather than keep a buffer that does not work.
+                d.font.dirty = true;
+                return;
+            }
+            self.items = larger;
         }
         self.queue.write_buffer(&self.items, 0, bytes);
         self.frame = (self.frame + 1) % 64;

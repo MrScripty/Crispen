@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::trouble::Trouble;
+
 /// A device shared by renderers and, optionally, a user interface.
 #[derive(Clone)]
 pub struct Context {
@@ -9,6 +11,7 @@ pub struct Context {
     pub queue: wgpu::Queue,
     /// Compiled once per device and shared by every renderer on it.
     pub(crate) pipelines: Arc<crate::renderer::Pipelines>,
+    pub(crate) trouble: Arc<Trouble>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +30,10 @@ pub enum GpuError {
     BadPixels,
     #[error(transparent)]
     Effect(#[from] crispen_core::engine::plan::EffectError),
+    #[error("the memory of the graphics card is full; closing other programs that use it helps")]
+    OutOfMemory,
+    #[error("the graphics card reported an error: {0}")]
+    Failed(String),
     #[error("reading back from the GPU failed: {0}")]
     Readback(String),
 }
@@ -97,6 +104,9 @@ impl Context {
             }))?;
         drop(opening);
         tracing::info!(adapter = %adapter.get_info().name, "opened GPU");
+        let trouble = Arc::new(Trouble::default());
+        let noted = trouble.clone();
+        device.on_uncaptured_error(Arc::new(move |e| noted.note(e)));
         let pipelines = Arc::new(crate::renderer::Pipelines::new(&device));
         Ok(Self {
             instance,
@@ -104,6 +114,7 @@ impl Context {
             device,
             queue,
             pipelines,
+            trouble,
         })
     }
 
