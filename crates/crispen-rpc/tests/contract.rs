@@ -546,7 +546,8 @@ fn objects_need_the_model_and_are_then_selected() {
     let r = Running::start("no-model");
     r.ok("import_media", json!({"path": r.picture()}));
     let e = r.err("select_object", select.clone());
-    assert!(e.message.contains("vision_encoder.onnx"), "{e:?}");
+    // Which of its files depends on whether there is a graphics card.
+    assert!(e.message.contains("sam2.1_small"), "{e:?}");
     let none = r.ok("get_object", json!({"clip": 1, "node": 1}));
     assert_eq!(
         (&none["object"]["mask"], &none["frames"]),

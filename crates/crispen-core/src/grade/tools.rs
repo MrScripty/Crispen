@@ -1206,6 +1206,9 @@ params! {
         enabled: bool = true,
         /// Names the outlines; set by selecting an object. Empty for none.
         mask: String = String::new(),
+        /// Select and follow with a larger network, which outlines more things correctly
+        /// and takes longer. Outlines that are there already stay as they are.
+        better: bool = false,
         /// The points the object was selected with.
         points: Vec<ObjectPoint> = Vec::new(),
         /// The frame that `points` belong to.

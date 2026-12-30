@@ -1,5 +1,5 @@
 //! Time how fast an object is followed:
-//! `CRISPEN_MODELS=folder cargo run --release --features objects --example follow -- clip.mov x y [frames]`
+//! `CRISPEN_MODELS=folder cargo run --release --features objects --example follow -- clip.mov x y [frames] [better]`
 //! where `x` and `y` place the object on the first frame, from 0 to 1.
 
 use std::time::{Duration, Instant};
@@ -18,6 +18,8 @@ fn main() -> crispen::Result<()> {
         y: number(2).unwrap_or(0.5),
         exclude: false,
     };
+    let better = args.last().is_some_and(|a| a == "better");
+    s.edit_node(at, 1, None, |c| c.object.better = better)?;
     let long = Duration::from_secs(3600);
     println!(
         "{:?}",

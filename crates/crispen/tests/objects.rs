@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crispen::core::grade::ObjectPoint;
+use crispen::core::grade::{Corrector, ObjectPoint};
 use crispen::core::{ColorSpace, Image};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::segment::{
@@ -281,16 +281,24 @@ fn the_same_ball_is_found_again_among_others() {
     let t = Target::clip(clip);
     let on = |y: f32| click(60.0 / 320.0, y / 180.0)[0];
     let at = [on(60.0), on(40.0), on(80.0)];
-    finish(s.select_object(t, 1, 0, &at, false).unwrap());
-    let status = finish(s.track_object(t, 1, 0, 13).unwrap());
-    assert_eq!((status.lost, status.missed), (false, 0));
-    for f in 0..14 {
-        let m = matte(&mut s, t, f);
-        if (5..9).contains(&f) {
-            assert!(m.pixels.iter().all(|p| p[0] == 0.0), "frame {f}");
-        } else {
-            let e = error(&m, |x, y| red(f, x, y).is_some());
-            assert!(e < 0.15, "frame {f}: {e}");
+    for better in [false, true] {
+        if better && !folder.join("sam2.1_large/model.safetensors").exists() {
+            eprintln!("skipped: the larger network is not there");
+            continue;
+        }
+        let set = |c: &mut Corrector| c.object.better = better;
+        s.edit_node(t, 1, None, set).unwrap();
+        finish(s.select_object(t, 1, 0, &at, false).unwrap());
+        let status = finish(s.track_object(t, 1, 0, 13).unwrap());
+        assert_eq!((status.lost, status.missed), (false, 0));
+        for f in 0..14 {
+            let m = matte(&mut s, t, f);
+            if (5..9).contains(&f) {
+                assert!(m.pixels.iter().all(|p| p[0] == 0.0), "{better}, frame {f}");
+            } else {
+                let e = error(&m, |x, y| red(f, x, y).is_some());
+                assert!(e < 0.15, "{better}, frame {f}: {e}");
+            }
         }
     }
 }

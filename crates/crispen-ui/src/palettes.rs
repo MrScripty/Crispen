@@ -1427,6 +1427,10 @@ impl App {
         if ui.toggle(row.column(3, 5, 6.0), "Invert", o.invert) {
             o.invert ^= true;
         }
+        // Selects with the larger network.
+        if ui.toggle(row.column(4, 5, 6.0), "Better", o.better) {
+            o.better ^= true;
+        }
         r.take_top(10.0);
         let Some(t) = self.target() else { return };
         let node = self.node;
@@ -1496,7 +1500,10 @@ impl App {
             if let Some(j) = &latest {
                 j.cancel();
             }
-            *o = ObjectMask::default();
+            *o = ObjectMask {
+                better: o.better,
+                ..Default::default()
+            };
         }
         r.take_top(6.0);
         let row = r.take_top(24.0);

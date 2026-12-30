@@ -236,22 +236,29 @@ impl Engine {
         (kind != crispen_gpu::wgpu::DeviceType::Cpu).then(|| r.context())
     }
 
+    /// Whether there is a GPU that networks can run on.
+    #[cfg(all(feature = "objects", feature = "gpu"))]
+    pub(crate) fn runs_networks(&self) -> bool {
+        self.network_gpu().is_some()
+    }
+
+    #[cfg(all(feature = "objects", not(feature = "gpu")))]
+    pub(crate) fn runs_networks(&self) -> bool {
+        false
+    }
+
     /// Finds objects on this engine's GPU, if it can.
     #[cfg(all(feature = "objects", feature = "gpu"))]
-    pub(crate) fn object_network(
-        &self,
-        files: crispen_segment::Files,
-    ) -> Option<crispen_segment::Elsewhere> {
+    pub(crate) fn object_network(&self, file: &[u8]) -> Option<crispen_segment::Elsewhere> {
         let ctx = self.network_gpu()?;
-        let ([study, study_weights], [outline, outline_weights]) = (files.study, files.outline);
         let ((study, outline), memory) = rayon::join(
             || {
                 rayon::join(
-                    || crispen_gpu::ObjectEncoder::new(ctx, study, study_weights),
-                    || crispen_gpu::OutlineNetwork::new(ctx, outline, outline_weights),
+                    || crispen_gpu::ObjectEncoder::new(ctx, file),
+                    || crispen_gpu::OutlineNetwork::new(ctx, file),
                 )
             },
-            || crispen_gpu::ObjectMemory::new(ctx, files.memory?),
+            || crispen_gpu::ObjectMemory::new(ctx, file),
         );
         let (study, outline) = (study?, outline?);
         Some(crispen_segment::Elsewhere {
@@ -282,10 +289,7 @@ impl Engine {
     }
 
     #[cfg(all(feature = "objects", not(feature = "gpu")))]
-    pub(crate) fn object_network(
-        &self,
-        _: crispen_segment::Files,
-    ) -> Option<crispen_segment::Elsewhere> {
+    pub(crate) fn object_network(&self, _: &[u8]) -> Option<crispen_segment::Elsewhere> {
         None
     }
 
@@ -987,10 +991,10 @@ impl crispen_segment::Memory for Remembering {
         &self,
         view: &crispen_segment::View,
         outline: &[f32],
-        note: Option<&[f32]>,
+        note: &[f32],
         given: bool,
     ) -> std::result::Result<crispen_segment::Kept, String> {
-        let r = self.0.remember(&view.0, outline, note, given);
+        let r = self.0.remember(&view.0, outline, Some(note), given);
         Ok(Arc::new(r.map_err(|e| e.to_string())?))
     }
 
