@@ -214,9 +214,9 @@ Linux; `CRISPEN_BRAW` names another one.
   outline until it is back. That works well with the network's memory, which needs a
   graphics card, and less well without. A click on a head may
   select the whole person; exclude a point on the body, and the outline stays with the
-  head, also when more of the person comes into view. What was hidden can come back as
-  something similar, such as another person's hat or an arm. Where one goes wrong,
-  click again there and continue.
+  head, also when more of the person comes into view. What was hidden can still
+  come back as something similar, such as another person's hat or an arm. Where one goes
+  wrong, click again there and continue.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
   the picture. They hold while both eyes can be seen. Retouching smooths skin,
   brightens eyes and colors lips; it does not reshape a face or remove single marks,
