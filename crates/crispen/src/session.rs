@@ -1299,6 +1299,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("glow", c.glow.amount > 0.0);
     drop("skin smoothing", c.skin.amount > 0.0);
     drop("dehaze", c.dehaze.amount != 0.0);
+    drop("patch", c.patch.enabled);
     drop("screen key", c.screen.enabled);
     drop("lens blur", c.lens_blur.radius > 0.0);
     drop("mist", c.mist.amount > 0.0);
@@ -1319,6 +1320,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("relighting", c.relight.enabled);
     drop("node sizing", !c.sizing.is_neutral());
     c.windows.clear();
+    c.patch = d.patch;
     (c.object, c.matte, c.sizing) = (d.object, d.matte, d.sizing);
     (c.depth, c.relight, c.screen) = (d.depth, d.relight, d.screen);
     (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);

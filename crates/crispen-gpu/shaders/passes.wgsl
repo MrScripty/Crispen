@@ -646,6 +646,64 @@ fn dehaze(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(t, o), 1.0));
 }
 
+// ── Patches ─────────────────────────────────────────────────────────────────
+
+const PATCH_EDGE: f32 = 0.02;
+
+// The other place that a patch comes from.
+fn away(p: vec2<i32>) -> vec4<f32> {
+    if A.u0.x != 0u { return vec4<f32>(0.0); }
+    return load(t0, mirrored(p + vec2<i32>(A.f0.xy)));
+}
+
+@compute @workgroup_size(8, 8)
+fn patch_gap(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let n = A.u0.y;
+    let size = textureDimensions(t0);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0u; j < n; j++) {
+        for (var i = 0u; i < n; i++) {
+            let p = vec2<i32>((id.xy * n + vec2<u32>(i, j)) * size / (A.size.xy * n));
+            if textureLoad(t1, p, 0).a < PATCH_EDGE {
+                sum += vec4<f32>(textureLoad(t0, p, 0).rgb - away(p).rgb, 1.0);
+            }
+        }
+    }
+    put(id, sum / f32(n * n));
+}
+
+@compute @workgroup_size(8, 8)
+fn patch_relax(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let known = textureLoad(t0, vec2<i32>(id.xy), 0);
+    if A.u0.x != 0u {
+        put(id, vec4<f32>(known.rgb / max(known.a, 1e-6), 1.0));
+        return;
+    }
+    let k = vec2<f32>(textureDimensions(t1)) / vec2<f32>(A.size.xy);
+    let at = site(id);
+    let four = bilinear(t1, (at - vec2<f32>(1.0, 0.0)) * k).rgb
+        + bilinear(t1, (at + vec2<f32>(1.0, 0.0)) * k).rgb
+        + bilinear(t1, (at - vec2<f32>(0.0, 1.0)) * k).rgb
+        + bilinear(t1, (at + vec2<f32>(0.0, 1.0)) * k).rgb;
+    put(id, vec4<f32>(known.rgb + (1.0 - known.a) * 0.25 * four, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn patch_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let x = textureLoad(t0, p, 0);
+    if textureLoad(t1, p, 0).a <= 0.0 {
+        put(id, x);
+        return;
+    }
+    var o = away(p).rgb;
+    if A.u0.y != 0u { o += soft(t2, id).rgb; }
+    put(id, vec4<f32>(o, x.a));
+}
+
 // ── Green and blue screens ──────────────────────────────────────────────────
 
 // The channel that a screen shines in.

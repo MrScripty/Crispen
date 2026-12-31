@@ -452,6 +452,18 @@ fn every_tool_matches_the_reference() {
         }),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
+        Case::new("patch", |c| {
+            (c.patch.enabled, c.patch.source) = (true, [0.3, -0.7]);
+            c.windows.push(Window::default());
+        }),
+        Case::new("patch without another place", |c| {
+            (c.patch.enabled, c.patch.fill) = (true, PatchFill::Smooth);
+            c.windows.push(Window::default());
+        }),
+        Case::new("cloned patch", |c| {
+            (c.patch.enabled, c.patch.fill) = (true, PatchFill::Clone);
+            c.windows.push(Window::default());
+        }),
         Case::new("even out", |c| {
             c.even_out.color = [0.4, 0.2, 0.12];
             (c.even_out.hue, c.even_out.saturation) = (0.7, 0.6);

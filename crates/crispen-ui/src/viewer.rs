@@ -7,7 +7,7 @@ use crispen::core::engine::point::segment_distance;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Corrector, Curve, Placed, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
+    Corrector, Curve, PatchFill, Placed, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
 };
 use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
@@ -655,6 +655,9 @@ impl App {
         if self.secondary == crate::palettes::DEPTH && self.viewer.picker == Picker::None {
             self.light(ui, s, p, image);
         }
+        if self.secondary == crate::palettes::KEY && self.viewer.picker == Picker::None {
+            self.patch_place(ui, s, p, image);
+        }
         if self.secondary != crate::palettes::WINDOWS || self.viewer.picker != Picker::None {
             return;
         }
@@ -697,6 +700,55 @@ impl App {
             ui.d.line(ray(9.0), ray(13.0), 1.5, WARN);
         }
         ui.dot(at, WARN, res.hover || res.held);
+        if next != shown {
+            let merge = App::merge_key(ui);
+            self.commit(s, &shown, next, merge);
+        }
+    }
+
+    /// Where the node's patch comes from, which can be dragged.
+    fn patch_place(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, image: Rect) {
+        let Some(shown) = self.shown(p) else { return };
+        if !shown.patch.enabled || shown.patch.fill == PatchFill::Smooth {
+            return;
+        }
+        let mut next = shown.clone();
+        let [dx, dy] = shown.patch.source;
+        let there = rect(
+            image.x + dx * image.w,
+            image.y + dy * image.h,
+            image.w,
+            image.h,
+        );
+        let mut windows = shown.windows.iter().filter(|w| w.enabled).peekable();
+        let of = windows
+            .peek()
+            .map(|w| w.placed(self.frame).center)
+            .or(shown.object.points.first().map(|q| [q.x, q.y]))
+            .unwrap_or([0.5; 2]);
+        for w in windows {
+            draw_window(ui, w, self.frame, image, false);
+            draw_window(ui, w, self.frame, there, true);
+        }
+        let on = |r: Rect| [r.x + of[0] * r.w, r.y + of[1] * r.h];
+        let (from, to) = (on(there), on(image));
+        let hit = rect(from[0] - 10.0, from[1] - 10.0, 20.0, 20.0);
+        let res = ui.interact(id("patch"), hit);
+        if res.held {
+            next.patch.source = [dx + res.drag[0] / image.w, dy + res.drag[1] / image.h]
+                .map(|v| v.clamp(-1.0, 1.0));
+        }
+        if res.hover || res.held {
+            ui.s.cursor = Cursor::Drag;
+        }
+        ui.d.line(from, to, 3.0, [0.0, 0.0, 0.0, 0.35]);
+        ui.d.line(from, to, 1.4, ACCENT);
+        let back = (from[1] - to[1]).atan2(from[0] - to[0]);
+        for side in [-0.5, 0.5] {
+            let (sn, cs) = (back + side).sin_cos();
+            ui.d.line(to, [to[0] + cs * 10.0, to[1] + sn * 10.0], 1.4, ACCENT);
+        }
+        ui.dot(from, ACCENT, res.hover || res.held);
         if next != shown {
             let merge = App::merge_key(ui);
             self.commit(s, &shown, next, merge);

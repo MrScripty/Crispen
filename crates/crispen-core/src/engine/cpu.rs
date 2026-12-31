@@ -303,6 +303,50 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             }
             Op::LensPrepare => lens_prepare(q, src[0], src[1], p, x, y),
             Op::LensBlur => lens_blur(src[0], p, x, y),
+            Op::PatchGap => {
+                let n = p.u[1];
+                let place = |v: u32, i: u32, from: u32, to: u32| {
+                    ((v * n + i) as u64 * from as u64 / (to * n) as u64) as i32
+                };
+                let mut sum = [0.0; 4];
+                for (j, i) in (0..n).flat_map(|j| (0..n).map(move |i| (j, i))) {
+                    let from = src[0];
+                    let x = place(x, i, from.width, w);
+                    let y = place(y, j, from.height, h);
+                    if src[1].clamped(x, y)[3] < PATCH_EDGE {
+                        let (here, there) = (from.clamped(x, y), away(from, p, x, y));
+                        for c in 0..3 {
+                            sum[c] += here[c] - there[c];
+                        }
+                        sum[3] += 1.0;
+                    }
+                }
+                sum.map(|v| v / (n * n) as f32)
+            }
+            Op::PatchRelax => {
+                let known = at(0);
+                if p.u[0] != 0 {
+                    let k = known[3].max(1e-6);
+                    with_alpha(rgb(known).map(|v| v / k), 1.0)
+                } else {
+                    let s = src[1];
+                    let k = [s.width as f32 / w as f32, s.height as f32 / h as f32];
+                    let near = |x: f32, y: f32| s.bilinear(x * k[0], y * k[1]);
+                    let four = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)]
+                        .map(|(i, j)| near(site.x + i, site.y + j));
+                    let o = std::array::from_fn(|c| {
+                        let mean = four.iter().map(|v| v[c]).sum::<f32>() * 0.25;
+                        known[c] + (1.0 - known[3]) * mean
+                    });
+                    with_alpha(o, 1.0)
+                }
+            }
+            Op::PatchFill if at(1)[3] <= 0.0 => at(0),
+            Op::PatchFill => {
+                let there = away(src[0], p, x as i32, y as i32);
+                let even = if p.u[1] != 0 { soft(2) } else { [0.0; 4] };
+                with_alpha(std::array::from_fn(|c| there[c] + even[c]), at(0)[3])
+            }
             Op::LensApply => {
                 let b = p.u[0] as usize;
                 let size = if p.u[2] != 0 {
@@ -878,6 +922,24 @@ fn object(q: Params, p: &Pass, x: u32, y: u32) -> f32 {
         }
     }
     sum as f32 / (block * block) as f32
+}
+
+/// With less of a key than this, a pixel is around the patch and not in it.
+const PATCH_EDGE: f32 = 0.02;
+
+/// The other place that a patch comes from, mirrored at the picture's border.
+fn away(src: &Image, p: &Pass, x: i32, y: i32) -> [f32; 4] {
+    if p.u[0] != 0 {
+        return [0.0; 4];
+    }
+    let mirrored = |v: i32, size: u32| {
+        let last = 2 * size as i32 - 1;
+        if v < 0 { -1 - v } else { v.min(last - v) }
+    };
+    src.clamped(
+        mirrored(x + p.f[0] as i32, src.width),
+        mirrored(y + p.f[1] as i32, src.height),
+    )
 }
 
 /// From this share of an averaged outline on, a place is surely on one side.

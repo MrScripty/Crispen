@@ -579,6 +579,34 @@ fn nodes_are_copied_and_shared() {
 }
 
 #[test]
+fn a_patch_finds_its_place_and_can_be_moved() {
+    let Some(mut d) = Desk::new("patch") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    // A round window, dragged onto the sun, then the Key tab and "Find place".
+    d.click(893.0, 635.0);
+    d.click(713.0, 670.0);
+    d.settle();
+    d.drag([742.0, 283.0], [938.0, 222.0]);
+    let [cx, cy] = d.grade().windows[0].center;
+    d.click(1100.0, 635.0);
+    d.settle();
+    d.click(865.0, 889.0);
+    d.settle();
+    let found = d.grade().patch;
+    assert!(found.enabled && found.source != [0.1, 0.0], "{found:?}");
+    d.shot("33-patch");
+    // Drag the other place to the left.
+    let [x, y] = [cx + found.source[0], cy + found.source[1]];
+    let at = [365.0 + x * 754.0, 71.0 + y * 424.0];
+    d.drag(at, [at[0] - 30.0, at[1]]);
+    let moved = d.grade().patch.source[0] - found.source[0];
+    assert!((moved + 30.0 / 754.0).abs() < 0.01, "{moved}");
+}
+
+#[test]
 fn a_color_is_picked_for_others_to_come_closer_to() {
     let Some(mut d) = Desk::new("even") else {
         return;

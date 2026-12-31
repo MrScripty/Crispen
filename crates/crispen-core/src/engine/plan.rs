@@ -158,6 +158,18 @@ pub enum Op {
     /// it shows. `u = [node, what]`,
     /// `f = [black, white, spill, spare]`.
     ScreenKey,
+    /// What a patch differs by from the picture around it, times 1 in alpha outside of
+    /// the patch and 0 inside, averaged over blocks. Inputs: picture, key in alpha. `u =
+    /// [without another place, about how many pixels wide the blocks are]`, `f = [pixels to the other place, right and down]`.
+    PatchGap,
+    /// A step toward values that change as evenly as they can where nothing is known.
+    /// Inputs: [`Op::PatchGap`], perhaps smaller, the last step, which may be smaller. `u = [is
+    /// the first]`.
+    PatchRelax,
+    /// Cover what the key selects. Inputs: picture, key in alpha, the last
+    /// [`Op::PatchRelax`]. `u = [without another place, add the last input]`, `f` like
+    /// [`Op::PatchGap`].
+    PatchFill,
     /// Linear light for [`Op::LensBlur`] with the size of the disc in alpha, above
     /// 0 for what is in front of the focus. Inputs: picture, depth. `u = [node,
     /// factor to shrink by, uses depth]`, `f = [radius in small pixels, focus,
@@ -1186,6 +1198,45 @@ impl<'a> Builder<'a> {
         let fit = self.pass(Op::HazeSolve, &[mean], small, &[], &[1e-4]);
         let fit = self.average(fit, sigma);
         self.pass(Op::Dehaze, &[picture, fit, haze], size, &u, &[amount])
+    }
+
+    /// Cover what a key in alpha selects. Between a patch and what is around it lies a
+    /// difference; its values at the edge are carried inward by Laplace's equation, which
+    /// hides the seam. (Perez, Gangnet and Blake, "Poisson Image Editing".)
+    fn patch(&mut self, p: &Patch, picture: TexId, key: TexId) -> TexId {
+        // Coarse enough that grain at the edge does not make streaks.
+        const ROWS: u32 = 540;
+        const STEPS: usize = 6;
+        let size = self.size();
+        let smooth = (p.fill == PatchFill::Smooth) as u32;
+        let away = [0, 1].map(|i| (p.source[i] * size[i] as f32).round());
+        let even = if p.fill == PatchFill::Clone {
+            picture
+        } else {
+            let factor = size[1].div_ceil(ROWS);
+            let mut small = size.map(|s| s.div_ceil(factor));
+            let u = [smooth, factor];
+            let mut levels = vec![self.pass(Op::PatchGap, &[picture, key], small, &u, &away)];
+            while small != [1, 1] {
+                small = small.map(|s| s.div_ceil(2));
+                let last = levels[levels.len() - 1];
+                levels.push(self.pass(Op::Down, &[last], small, &[2], &[]));
+            }
+            // From coarse to fine, each size only has to add its details.
+            let mut even = None;
+            for level in levels.into_iter().rev() {
+                let size = self.textures[level];
+                let steps = if even.is_some() { STEPS } else { 1 };
+                for _ in 0..steps {
+                    let u = [even.is_none() as u32];
+                    let inputs = [level, even.unwrap_or(level)];
+                    even = Some(self.pass(Op::PatchRelax, &inputs, size, &u, &[]));
+                }
+            }
+            even.expect("there is a level")
+        };
+        let u = [smooth, (even != picture) as u32];
+        self.pass(Op::PatchFill, &[picture, key, even], size, &u, &away)
     }
 
     fn lens_blur(&mut self, c: &Corrector, block: usize, picture: TexId) -> TexId {
@@ -2306,6 +2357,19 @@ impl<'a> Builder<'a> {
             self.fit_to(clean, k, finesse.edge_fit)
         });
 
+        let selects = key.is_some() || c.qualifier.enabled || c.windows.iter().any(|w| w.enabled);
+        if c.patch.enabled && selects {
+            let ids = [
+                source,
+                source,
+                matte.unwrap_or(source),
+                key.unwrap_or(source),
+            ];
+            let u = [b, matte.is_some() as u32, key.is_some() as u32];
+            let covered = self.pass(Op::Finish, &ids, size, &u, &[]);
+            clean = self.patch(&c.patch, clean, covered);
+        }
+
         let mut g = match self.tone(c, block, clean) {
             Some(areas) => self.pass(Op::Grade, &[clean, areas], size, &[b, 1], &[]),
             None => self.pass(Op::Grade, &[clean], size, &[b], &[]),
@@ -3156,6 +3220,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.skin.amount > 0.0
         || c.dehaze.amount != 0.0
+        || c.patch.enabled
         || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
         || c.mist.amount > 0.0

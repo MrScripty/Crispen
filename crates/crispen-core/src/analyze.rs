@@ -189,9 +189,131 @@ pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
     set_levels(p, from, ends(space));
 }
 
+/// Where to take a patch from for what a key selects, as the way there in parts of the
+/// picture's size: a place that looks the same around its edge and has nothing standing
+/// out inside. `key` has one value for each pixel. `None` if there is no such place, or
+/// nothing to cover. Meant for small pictures, about [`PATCH_SEARCH`] wide.
+pub fn patch_source(image: &Image, key: &[f32]) -> Option<[f32; 2]> {
+    const AROUND: i32 = 3;
+    const SAMPLES: usize = 160;
+    let (w, h) = (image.width as i32, image.height as i32);
+    let inside = |x: i32, y: i32| (0..w).contains(&x) && (0..h).contains(&y);
+    let hidden = |x: i32, y: i32| inside(x, y) && key[(y * w + x) as usize] > 0.02;
+    let all = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+    let near = |x: i32, y: i32| {
+        (-AROUND..=AROUND).any(|j| (-AROUND..=AROUND).any(|i| hidden(x + i, y + j)))
+    };
+    let hole: Vec<_> = all().filter(|&(x, y)| hidden(x, y)).collect();
+    let edge: Vec<_> = all()
+        .filter(|&(x, y)| !hidden(x, y) && near(x, y))
+        .collect();
+    if hole.is_empty() || edge.is_empty() {
+        return None;
+    }
+    let thin = |v: Vec<(i32, i32)>| {
+        let step = v.len().div_ceil(SAMPLES);
+        v.into_iter().step_by(step).collect::<Vec<_>>()
+    };
+    let bounds = |of: fn(&(i32, i32)) -> i32| {
+        let v = || hole.iter().chain(&edge).map(of);
+        (v().min().unwrap_or(0), v().max().unwrap_or(0))
+    };
+    let ((left, right), (top, bottom)) = (bounds(|p| p.0), bounds(|p| p.1));
+    let (hole, edge) = (thin(hole), thin(edge));
+    let at = |x: i32, y: i32| {
+        let [r, g, b, _] = image.at(x as u32, y as u32);
+        [r, g, b]
+    };
+    let spread =
+        |sum: [f32; 3], squares: f32, n: f32| (squares / n - dot(sum, sum) / (n * n)).max(0.0);
+
+    let cost = |dx: i32, dy: i32| -> Option<f32> {
+        // What must be covered is no place to take a patch from.
+        if hole.iter().any(|&(x, y)| hidden(x + dx, y + dy)) {
+            return None;
+        }
+        let (mut gap, mut squares) = ([0.0; 3], 0.0);
+        let (mut there, mut light) = ([0.0; 3], 0.0);
+        for &(x, y) in &edge {
+            let (a, b) = (at(x, y), at(x + dx, y + dy));
+            let d: [f32; 3] = std::array::from_fn(|c| a[c] - b[c]);
+            gap = std::array::from_fn(|c| gap[c] + d[c]);
+            there = std::array::from_fn(|c| there[c] + b[c]);
+            squares += dot(d, d);
+            light += dot(b, b);
+        }
+        let n = edge.len() as f32;
+        // An even difference is only another light, which blending removes.
+        let uneven = spread(gap, squares, n);
+        let shift = dot(gap, gap) / (n * n);
+        let calm = spread(there, light, n);
+        let mean = there.map(|v| v / n);
+        let mut busy = 0.0;
+        for &(x, y) in &hole {
+            let b = at(x + dx, y + dy);
+            let d: [f32; 3] = std::array::from_fn(|c| b[c] - mean[c]);
+            busy += dot(d, d);
+        }
+        let busy = (busy / hole.len() as f32 - calm).max(0.0);
+        let far = (dx as f32).hypot(dy as f32) / w as f32;
+        Some(uneven + 0.1 * shift + 0.5 * busy + 1e-5 * far)
+    };
+    let best = |xs: (i32, i32), ys: (i32, i32), step: usize| {
+        let xs = xs.0.max(-left)..=xs.1.min(w - 1 - right);
+        let ys = ys.0.max(-top)..=ys.1.min(h - 1 - bottom);
+        ys.step_by(step)
+            .flat_map(|dy| xs.clone().step_by(step).map(move |dx| (dx, dy)))
+            .filter_map(|(dx, dy)| Some((cost(dx, dy)?, dx, dy)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (_, dx, dy) = best((-w, w), (-h, h), 3)?;
+    let (_, dx, dy) = best((dx - 2, dx + 2), (dy - 2, dy + 2), 1)?;
+    Some([dx as f32 / w as f32, dy as f32 / h as f32])
+}
+
+/// A good width of the picture for [`patch_source`].
+pub const PATCH_SEARCH: u32 = 320;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_comes_from_a_place_that_looks_alike() {
+        // Sky over grass, with a spot in each; and a tree in the sky.
+        let picture = |x: u32, y: u32| {
+            let [r, g, b] = match (x, y) {
+                (200..240, 10..60) => [0.2, 0.25, 0.1],
+                (_, 0..70) => [0.3, 0.4 + x as f32 * 2e-4, 0.6],
+                _ => [0.25, 0.4 + 0.1 * ((x / 4 + y / 4) % 2) as f32, 0.2],
+            };
+            [r, g, b, 1.0]
+        };
+        let image = Image::from_fn(320, 180, picture);
+        let of = |cx: f32, cy: f32| {
+            let key: Vec<f32> = (0..180 * 320)
+                .map(|i| {
+                    let (x, y) = ((i % 320) as f32, (i / 320) as f32);
+                    ((x - cx).hypot(y - cy) < 12.0) as u32 as f32
+                })
+                .collect();
+            let [dx, dy] = patch_source(&image, &key).unwrap();
+            let away = (dx * 320.0).hypot(dy * 180.0);
+            assert!(away > 23.0, "overlaps: {dx} {dy}");
+            (cx + dx * 320.0, cy + dy * 180.0)
+        };
+        let (x, y) = of(180.0, 40.0);
+        assert!((12.0..56.0).contains(&y) && !(186.0..254.0).contains(&x));
+        let (x, y) = of(100.0, 130.0);
+        assert!(y > 82.0, "{x} {y}");
+        // The checks of the grass fall into place, two either way.
+        let off = |v: f32| (v / 8.0 - (v / 8.0).round()).abs();
+        let (dx, dy) = (x - 100.0, y - 130.0);
+        assert!(off(dx) + off(dy) < 0.01 || off(dx + 4.0) + off(dy + 4.0) < 0.01);
+
+        assert_eq!(patch_source(&image, &[0.0; 320 * 180]), None);
+        assert_eq!(patch_source(&image, &[1.0; 320 * 180]), None);
+    }
 
     #[test]
     fn balance_removes_a_cast_but_not_stage_lights() {
