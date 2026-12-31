@@ -40,6 +40,22 @@ git clone https://github.com/MrScripty/Crispen.git && cd Crispen
 cargo run --release -p crispen-rpc -- serve   # no window at all
 ```
 
+### Install
+
+`make package` builds a Debian package and an archive for Linux on x86_64 in
+`target/package`:
+
+```bash
+sudo apt install ./target/package/crispen_*_amd64.deb
+# or, for one user and on other distributions:
+tar -xzf target/package/crispen-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+```
+
+Both hold the application `crispen`, `crispen-rpc` for programs and agents, and
+`crispen-models`, which downloads the networks below. They run on systems whose C
+library is at least as new as that of the one they were built on, and leave out the
+optional OpenColorIO and OpenImageIO bridges.
+
 ## Embed
 
 ```rust
@@ -157,12 +173,13 @@ Selecting objects needs [SAM 2.1 Small](https://huggingface.co/onnx-community/sa
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
 (Apache 2.0, 95 MB). Face parts need
 [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT, 0.2 MB). None is
-part of this repository. `make models` downloads all of these to `~/.local/share/crispen/models` and checks them. To keep them elsewhere,
-set `CRISPEN_MODELS` to the folder for both `make` and Crispen.
+part of this repository. `make models`, or `crispen-models` where Crispen is installed,
+downloads all of these to `~/.local/share/crispen/models` and checks them. To keep them
+elsewhere, set `CRISPEN_MODELS` to the folder for both the download and Crispen.
 
 **Better** in the Object tab selects and follows with
 [SAM 2.1 Large](https://huggingface.co/facebook/sam2.1-hiera-large) (Apache 2.0, 898 MB),
-which is optional: `make better-model` downloads it. It needs a graphics card. Of 48
+which is optional: `make better-model` or `crispen-models better` downloads it. It needs a graphics card. Of 48
 people selected with the same clicks, about three were outlined badly, against six with
 the small one. It is slower, and finds hidden people again about as well as the small one,
 so it can pay to select with it and turn it off to follow.
@@ -188,7 +205,7 @@ structure than the other methods. There are two:
 - [DRUNet](https://github.com/cszn/DPIR) sees one picture alone. It is used for stills,
   and for video if you turn off "AI sees other frames". It takes six times as long.
 
-Both are optional: `make denoise-model` downloads the
+Both are optional: `make denoise-model` or `crispen-models noise` downloads the
 [10 MB](https://github.com/m-tassano/fastdvdnet) and
 [130 MB](https://huggingface.co/synthscript/drunet-color-onnx) files (both MIT) and
 checks them. They run on the graphics card and need up to 1.4 GB of its memory. The
@@ -570,6 +587,7 @@ graphics card. Interlaced files go through FFmpeg, which is slower.
 ```bash
 cargo test                  # library, API and application
 make ci-lint ci-build       # everything, including the optional bridges
+make package                # what others install, see "Install"
 cargo run --release -p crispen-gpu --example bench
 cargo run --release -p crispen --example playback -- clip.mov
 ```
@@ -584,6 +602,10 @@ Three sets of tests need files that are not in the repository: `CRISPEN_MODELS`
 for the neural networks, `CRISPEN_BRAW_CLIP` for a Blackmagic RAW clip, and
 `CRISPEN_RESOLVE_LUTS` for the tables installed with DaVinci Resolve
 (`/opt/resolve/LUT` on Linux), which the color encodings are compared with.
+
+To release a version, set it in `Cargo.toml`, describe it in `CHANGELOG.md`, and push a
+tag such as `v0.2.0`. GitHub then builds the packages, installs them, grades a picture
+with them and prepares a draft of the release, which someone has to look at and publish.
 
 GPU tests are skipped on machines without a GPU; `CRISPEN_REQUIRE_GPU=1` makes
 them fail instead.

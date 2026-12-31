@@ -81,6 +81,14 @@ impl Open {
             .with_window_icon(icon())
             .with_inner_size(LogicalSize::new(1680.0, 980.0))
             .with_min_inner_size(LogicalSize::new(1180.0, 720.0));
+        // Desktops find the menu entry by this name.
+        #[cfg(target_os = "linux")]
+        let attributes = {
+            use winit::platform::{wayland, x11};
+            let attributes =
+                x11::WindowAttributesExtX11::with_name(attributes, "crispen", "crispen");
+            wayland::WindowAttributesExtWayland::with_name(attributes, "crispen", "crispen")
+        };
         let window = Arc::new(el.create_window(attributes).map_err(|e| e.to_string())?);
         let instance = Context::instance();
         let surface = instance

@@ -111,6 +111,10 @@ fn run() -> Result<(), String> {
             say(format_args!("{USAGE}"));
             Ok(())
         }
+        "--version" | "-V" => {
+            say(format_args!("crispen-rpc {}", env!("CARGO_PKG_VERSION")));
+            Ok(())
+        }
         other => Err(format!("unknown command {other}\n\n{USAGE}")),
     }
 }
