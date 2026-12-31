@@ -579,6 +579,25 @@ fn nodes_are_copied_and_shared() {
 }
 
 #[test]
+fn a_color_is_picked_for_others_to_come_closer_to() {
+    let Some(mut d) = Desk::new("even") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    // The Slice tab, "Pick color", then the ball in the picture.
+    d.click(245.0, 635.0);
+    d.click(60.0, 922.0);
+    d.settle();
+    d.click(590.0, 290.0);
+    d.settle();
+    let e = d.grade().even_out;
+    assert!(e.color[0] > 1.5 * e.color[2], "{e:?}");
+    assert_eq!((e.hue, e.saturation, e.luminance), (0.5, 0.5, 0.0));
+    d.shot("32-even-out");
+}
+
+#[test]
 fn a_film_look_is_chosen_and_changed() {
     let Some(mut d) = Desk::new("film") else {
         return;

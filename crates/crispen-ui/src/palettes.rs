@@ -1,14 +1,18 @@
 //! The grading tools. Each palette edits a copy of the node's parameters;
 //! the caller stores it when something changed.
 
+use crispen::core::color::Gamut;
+use crispen::core::color::render::{ToneScale, neutral_render};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
-    ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput,
-    KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur,
-    NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, ScreenKey,
-    SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves,
+    KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist,
+    MotionBlur, NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer,
+    ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
+use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
 use crispen::{
@@ -477,7 +481,11 @@ impl App {
             2 => log(ui, area, &mut c),
             3 => hdr(ui, area, &mut c.hdr, &mut self.hdr_added),
             4 => mixer(ui, area, &mut c.mixer),
-            5 => slice(ui, area, &mut c.slice),
+            5 => {
+                let mut area = area;
+                slice(ui, area.take_top(216.0), &mut c.slice);
+                self.even_out(ui, area, &mut c, p.color.timeline);
+            }
             6 => spaces(ui, area, &mut c),
             7 => self.raw(ui, s, area),
             _ => film(ui, area, &mut c),
@@ -1149,6 +1157,45 @@ impl App {
                 *d = Despill { amount: 1.0, hue };
             }
         }
+    }
+
+    /// Bringing colors closer to a picked one.
+    fn even_out(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector, timeline: ColorSpace) {
+        let mut r = r;
+        r.take_top(6.0);
+        if heading(ui, r.take_top(24.0), "Even out", "even_out") {
+            c.even_out = EvenOut::default();
+        }
+        let mut row = r.take_top(26.0);
+        let picking = self.viewer.picker == Picker::EvenOut;
+        if ui.toggle(row.take_left(100.0), "Pick color", picking) {
+            self.viewer.picker = if picking {
+                Picker::None
+            } else {
+                Picker::EvenOut
+            };
+        }
+        row.take_left(8.0);
+        let swatch = row.take_left(44.0).inset(2.0);
+        let e = &mut c.even_out;
+        if e.color == [0.0; 3] {
+            ui.d.stroke(swatch, 3.0, 1.0, LINE);
+        } else {
+            let gamut = c.color_space.unwrap_or(timeline).gamut;
+            let [r, g, b] = to_screen(gamut, e.color);
+            ui.d.fill(swatch, 3.0, [r, g, b, 1.0]);
+        }
+        row.take_left(12.0);
+        fields(
+            ui,
+            row,
+            "even_out",
+            [
+                ("Hue", "hue", &mut e.hue, UNIT),
+                ("Saturation", "saturation", &mut e.saturation, UNIT),
+                ("Luminance", "luminance", &mut e.luminance, UNIT),
+            ],
+        );
     }
 
     /// The controls for a green or blue screen.
@@ -2807,6 +2854,15 @@ fn mixer(ui: &mut Ui, r: Rect, m: &mut RgbMixer) {
             );
         }
     }
+}
+
+/// Linear light about as the picture shows it on a plain display.
+fn to_screen(gamut: Gamut, color: [f32; 3]) -> [f32; 3] {
+    let to = ColorSpace::SRGB;
+    let m = to_f32(&gamut.convert_to(to.gamut));
+    let light = apply(&m, color).map(|v| v.max(0.0));
+    let shown = neutral_render(light, &ToneScale::new(100.0));
+    shown.map(|v| to.transfer.encode(v.clamp(0.0, 1.0)))
 }
 
 fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {

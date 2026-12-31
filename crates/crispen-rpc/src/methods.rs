@@ -568,6 +568,8 @@ methods! {
     edit pick_white_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::White)?; node_result(s, p.clip, p.scope, p.node) };
     /// Clear the haze in a node, whose color is that at the picked position: the haziest, farthest place without a lamp or a lit thing in it, often just above the horizon. Sets `dehaze.color`, and `dehaze.amount` if that is 0. `dehaze` finds the color itself while it is black, so use this where that goes wrong.
     edit pick_haze(SampleColor) = |s, p| { s.pick_haze(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
+    /// Pull the colors of a node toward the one at the picked position, to even out blotchy skin or a product in uneven light. Limit the node to that thing first, with a key, a window or an object. Sets `even_out.color`, and hue and saturation to 0.5 if all amounts are 0; `even_out.luminance` flattens shading as well.
+    edit pick_even_out(SampleColor) = |s, p| { s.pick_even_out(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
     /// Adjust a node so its picture resembles the graded frame of a reference clip. Two views of the same things are matched closely; the more the pictures differ in what they show, the more careful the change. Choose frames that show the same things, and check the result with `view_frame`.
     edit match_clip(MatchClip) = |s, p| {
         s.match_shot(target(p.clip, p.scope), p.node, p.frame, p.reference, p.reference_frame)?;

@@ -1850,6 +1850,29 @@ params! {
 }
 
 params! {
+    /// Pulls the colors of a node toward one, before its other tools: evens out blotchy
+    /// skin, or a dress in uneven light. Meant for a node that is limited to things of
+    /// about that color. Hues on the other side of the color wheel stay.
+    EvenOut {
+        /// The color to come closer to, in linear light of the node's space. Black turns the tool off.
+        color: [f32; 3] = [0.0; 3],
+        /// 0..1, of the way to that color's hue.
+        hue: f32 = 0.0,
+        /// 0..1, of the way to its saturation. Shading stays.
+        saturation: f32 = 0.0,
+        /// 0..1, of the way to its brightness. This flattens shading and texture.
+        luminance: f32 = 0.0,
+    }
+}
+
+impl EvenOut {
+    pub fn is_active(&self) -> bool {
+        let used = [self.hue, self.saturation, self.luminance];
+        self.color != [0.0; 3] && used != [0.0; 3]
+    }
+}
+
+params! {
     /// Cuts out what stands in front of a green, blue or other colored screen: hair,
     /// glass, smoke and motion blur keep their transparency, and the screen's light goes
     /// from the picture. The node's key is then the subject. It finds the screen itself,
@@ -1978,6 +2001,7 @@ params! {
         motion_blur: MotionBlur = MotionBlur::default(),
         screen: ScreenKey = ScreenKey::default(),
         despill: Despill = Despill::default(),
+        even_out: EvenOut = EvenOut::default(),
         primaries: Primaries = Primaries::default(),
         log_wheels: LogWheels = LogWheels::default(),
         hdr: HdrWheels = HdrWheels::default(),
@@ -2136,6 +2160,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "motion_blur": MotionBlur,
         "screen": ScreenKey,
         "despill": Despill,
+        "even_out": EvenOut,
         "primaries": Primaries,
         "log_wheels": LogWheels,
         "hdr": HdrWheels,

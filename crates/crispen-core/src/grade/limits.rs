@@ -26,6 +26,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("screen.*", 0.0, 1.0),
     ("despill.amount", 0.0, 1.0),
     ("despill.hue", -1.0, 2.0),
+    ("even_out.color", 0.0, 16.0),
+    ("even_out.*", 0.0, 1.0),
     ("primaries.temperature", -4000.0, 4000.0),
     ("primaries.tint", -100.0, 100.0),
     ("primaries.lift.*", -4.0, 4.0),

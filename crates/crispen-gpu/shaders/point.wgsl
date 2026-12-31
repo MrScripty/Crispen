@@ -463,9 +463,42 @@ fn despill(b: u32, x: vec3<f32>) -> vec3<f32> {
     return encode(t, apply(b + N_FROM_LMS, lms * lms * lms));
 }
 
+const EVEN_DARK: f32 = 0.05;
+
+fn even_out(b: u32, x: vec3<f32>) -> vec3<f32> {
+    let t = tf(b + N_TF);
+    let c = cbrt3(apply(b + N_TO_LMS, decode(t, x)));
+    var l = dot(vec3<f32>(0.21045426, 0.7936178, -0.004072047), c);
+    let ab = vec2<f32>(
+        dot(vec3<f32>(1.9779985, -2.4285922, 0.4505937), c),
+        dot(vec3<f32>(0.025904037, 0.78277177, -0.80867577), c),
+    );
+    let to = vec2<f32>(P[b + N_EVEN], P[b + N_EVEN + 1u]);
+    let share = p3(b + N_EVEN_SHARE);
+    // atan2 of two zeros is undefined in WGSL.
+    let along = dot(ab, to);
+    let beside = ab.y * to.x - ab.x * to.y;
+    let angle = select(atan2(beside, along), 0.0, along == 0.0 && beside == 0.0);
+    let s = length(ab) / max(l, EVEN_DARK);
+    let alike = 1.0 - ramp(1.5, 2.3, abs(angle));
+    let colored = s / (s + 0.02 * share.y + 1e-9);
+    let turn = angle * (1.0 - share.x * alike) * colored;
+    l = mix(l, P[b + N_EVEN_L], share.z);
+    let e = vec2<f32>(cos(turn), sin(turn));
+    let lab = mix(s, P[b + N_EVEN_S], share.y) * max(l, EVEN_DARK)
+        * vec2<f32>(to.x * e.x - to.y * e.y, to.y * e.x + to.x * e.y);
+    let lms = l + vec3<f32>(
+        dot(vec2<f32>(0.39633778, 0.21580376), lab),
+        dot(vec2<f32>(-0.105561346, -0.06385417), lab),
+        dot(vec2<f32>(-0.08948418, -1.2914855), lab),
+    );
+    return encode(t, apply(b + N_FROM_LMS, lms * lms * lms));
+}
+
 fn before_tone(b: u32, flags: u32, x: vec3<f32>) -> vec3<f32> {
     var o = x;
     if (flags & F_DESPILL) != 0u { o = despill(b, o); }
+    if P[b + N_EVEN_L] > 0.0 { o = even_out(b, o); }
     if (flags & F_WHITE) != 0u {
         let t = tf(b + N_TF);
         o = encode(t, apply(b + N_WHITE, decode(t, o)));

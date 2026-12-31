@@ -199,6 +199,32 @@ impl Session {
         })
     }
 
+    /// Pull the colors of a node toward the one at a position. Without amounts yet, hue
+    /// and saturation come halfway.
+    pub fn pick_even_out(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        at: [f32; 2],
+    ) -> Result<()> {
+        let input = self.sample(t, node, frame, at)?.input;
+        let transfer = self.node_space(t, node)?.transfer.params();
+        let color = crispen_core::color::transfer::decode_rgb(&transfer, input);
+        if color.iter().all(|v| *v < 0.001) {
+            return Err(Error::Invalid(
+                "the picked area is too dark to tell its color".into(),
+            ));
+        }
+        self.edit_node(t, node, None, |c| {
+            let e = &mut c.even_out;
+            e.color = color.map(|v| v.clamp(0.0, 16.0));
+            if !e.is_active() {
+                (e.hue, e.saturation) = (0.5, 0.5);
+            }
+        })
+    }
+
     /// Limit a node to what stands in front of a colored screen and take the screen's
     /// light from its picture. The screen has the average color of the given positions,
     /// or without any the node finds it itself. `cut_out` also makes the finished picture

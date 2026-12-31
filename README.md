@@ -67,8 +67,8 @@ and everything runs on the CPU.
   color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
   curves; color warper for hue and saturation or chroma and luma, with a mesh or free
-  pins; color slice with balance and depth;
-  LUTs
+  pins; color slice with balance and depth; evening out, which pulls blotchy skin or a
+  product in uneven light toward a picked color; LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows, soft inside and outside by different widths where drawn,
   that follow what is under them, also in perspective, and change their outline over
