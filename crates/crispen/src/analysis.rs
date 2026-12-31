@@ -225,6 +225,30 @@ impl Session {
         })
     }
 
+    /// Cover what a node's key selects, with another place of the picture that looks like
+    /// what is around it.
+    pub fn find_patch(&mut self, t: Target, node: NodeId, frame: u32) -> Result<()> {
+        let size = analyze::PATCH_SEARCH;
+        let image = self.node_input(t, node, frame, size)?;
+        let scope = t.scope;
+        let o = FrameOptions::fit(size, size).view(FrameView::Matte { scope, node });
+        let key = self.render(t.clip, frame, &o)?;
+        let key: Vec<f32> = self.read(&key)?.pixels.iter().map(|p| p[1]).collect();
+        let Some(source) = analyze::patch_source(&image, &key) else {
+            return Err(Error::Invalid(
+                "limit the node to the thing to cover first, with a window, an object or a \
+                 key that leaves room beside it in the picture"
+                    .into(),
+            ));
+        };
+        self.edit_node(t, node, None, |c| {
+            (c.patch.enabled, c.patch.source) = (true, source);
+            if c.patch.fill == PatchFill::Smooth {
+                c.patch.fill = PatchFill::Blend;
+            }
+        })
+    }
+
     /// Limit a node to what stands in front of a colored screen and take the screen's
     /// light from its picture. The screen has the average color of the given positions,
     /// or without any the node finds it itself. `cut_out` also makes the finished picture

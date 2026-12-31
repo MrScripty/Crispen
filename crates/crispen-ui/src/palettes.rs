@@ -8,9 +8,9 @@ use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
     EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves,
     KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist,
-    MotionBlur, NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer,
-    ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode,
-    WindowShape,
+    MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode,
+    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window,
+    WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -47,6 +47,7 @@ const SECONDARY: [&str; 11] = [
 ];
 pub(crate) const WINDOWS: usize = 4;
 pub(crate) const OBJECT: usize = 5;
+pub(crate) const KEY: usize = 8;
 pub(crate) const DEPTH: usize = 10;
 
 const HALATION: Glow = Glow {
@@ -500,7 +501,7 @@ impl App {
             OBJECT => self.object(ui, s, area, &mut c),
             6 => detail(ui, area, &mut c),
             7 => self.effects(ui, s, area, &mut c),
-            8 => self.key(ui, area, &mut c),
+            KEY => self.key(ui, area, &mut c),
             DEPTH => self.depth(ui, s, area, &mut c),
             _ => self.sizing(ui, s, area, &mut c),
         }
@@ -2108,10 +2109,12 @@ impl App {
         for (on, name) in c.channels.iter_mut().zip(["Red", "Green", "Blue"]) {
             ui.check(row.take_left(68.0), name, on);
         }
-        r.take_top(10.0);
+        r.take_top(4.0);
         let rows = if c.matte.path.is_empty() { 52.0 } else { 80.0 };
         self.matte(ui, r.take_top(rows), &mut c.matte);
-        r.take_top(10.0);
+        r.take_top(4.0);
+        self.patch(ui, r.take_top(48.0), &mut c.patch);
+        r.take_top(4.0);
         ui.note(
             r.take_top(20.0),
             "ASC CDL (slope, offset, power, saturation)",
@@ -2124,6 +2127,41 @@ impl App {
         if ui.button(row.column(1, 2, 8.0), "Export CDL…") {
             self.ask(Ask::ExportCdl, "grade.ccc".into());
         }
+    }
+
+    /// Covering what the key selects.
+    fn patch(&mut self, ui: &mut Ui, mut r: Rect, p: &mut Patch) {
+        ui.note(
+            r.take_top(24.0),
+            "Patch: cover what the key selects",
+            Align::Left,
+        );
+        let mut row = r.take_top(24.0);
+        if ui.toggle(row.take_left(70.0), "Cover", p.enabled) {
+            p.enabled ^= true;
+        }
+        row.take_left(6.0);
+        let fills = [
+            ("Blend", PatchFill::Blend),
+            ("Clone", PatchFill::Clone),
+            ("Smooth", PatchFill::Smooth),
+        ];
+        let now = fills.iter().position(|f| f.1 == p.fill);
+        let names = || fills.map(|f| f.0.to_owned()).to_vec();
+        let shown = fills[now.unwrap_or(0)].0;
+        if let Some(i) = ui.dropdown(row.take_left(86.0), "patch fill", shown, names, now) {
+            p.fill = fills[i].1;
+        }
+        row.take_left(6.0);
+        if ui.button(row.take_left(90.0), "Find place") {
+            let (node, frame) = (self.node, self.frame);
+            self.act(move |a, s| a.target().map_or(Ok(()), |t| s.find_patch(t, node, frame)));
+        }
+        row.take_left(12.0);
+        let far = number(-1.0, 1.0, 0.0).decimals(3).speed(0.001);
+        let [x, y] = &mut p.source;
+        ui.field(row.column(0, 2, 10.0), "X", "patch.source.0", x, &far);
+        ui.field(row.column(1, 2, 10.0), "Y", "patch.source.1", y, &far);
     }
 
     /// A key from another file.

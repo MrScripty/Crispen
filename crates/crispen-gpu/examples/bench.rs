@@ -98,6 +98,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("lens blur", |c| c.lens_blur.radius = 0.02),
         ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
+        ("patch", |c| {
+            c.patch.enabled = true;
+            c.windows.push(Default::default());
+        }),
         ("even out", |c| {
             c.even_out.color = [0.4, 0.2, 0.12];
             (c.even_out.hue, c.even_out.saturation) = (0.7, 0.6);

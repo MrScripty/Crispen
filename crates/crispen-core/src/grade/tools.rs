@@ -1849,6 +1849,34 @@ params! {
     }
 }
 
+/// What a [`Patch`] covers things with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PatchFill {
+    /// Another place of the picture, in the light and color of the edge around the patch.
+    #[default]
+    Blend,
+    /// Another place as it is.
+    Clone,
+    /// A smooth transition between the edges, for small things on plain ground.
+    Smooth,
+}
+
+params! {
+    /// Covers what the node's key selects, such as a blemish or a sign, before the node's
+    /// other tools. Windows, objects and keys say where, and their tracks make the patch
+    /// follow. Without any of those it does nothing.
+    Patch {
+        enabled: bool = false,
+        /// `blend` (another place in the light around the patch), `clone` (another place
+        /// as it is) or `smooth` (only what is around the patch).
+        fill: PatchFill = PatchFill::Blend,
+        /// How far away the other place is, to the right and down, in parts of the
+        /// picture's width and height.
+        source: [f32; 2] = [0.1, 0.0],
+    }
+}
+
 params! {
     /// Pulls the colors of a node toward one, before its other tools: evens out blotchy
     /// skin, or a dress in uneven light. Meant for a node that is limited to things of
@@ -2001,6 +2029,7 @@ params! {
         motion_blur: MotionBlur = MotionBlur::default(),
         screen: ScreenKey = ScreenKey::default(),
         despill: Despill = Despill::default(),
+        patch: Patch = Patch::default(),
         even_out: EvenOut = EvenOut::default(),
         primaries: Primaries = Primaries::default(),
         log_wheels: LogWheels = LogWheels::default(),
@@ -2160,6 +2189,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "motion_blur": MotionBlur,
         "screen": ScreenKey,
         "despill": Despill,
+        "patch": Patch,
         "even_out": EvenOut,
         "primaries": Primaries,
         "log_wheels": LogWheels,

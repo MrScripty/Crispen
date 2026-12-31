@@ -1971,6 +1971,55 @@ fn despill_neutralizes_the_screen_and_spares_other_colors() {
 }
 
 #[test]
+fn a_patch_covers_something_in_the_light_around_it() {
+    // A textured wall in uneven light with a dark spot.
+    let wall = |x: u32, y: u32| {
+        let light = 0.3 + 0.3 * x as f32 / 239.0 + 0.1 * y as f32 / 159.0;
+        let texture = 0.02 * ((x * 7 + y * 3) % 5) as f32 / 5.0;
+        [light + texture, light * 0.9 + texture, light * 0.7, 1.0]
+    };
+    let clean = Image::from_fn(240, 160, wall);
+    let spot = |x: u32, y: u32| (x as f32 - 119.5).hypot(y as f32 - 79.5);
+    let src = Image::from_fn(240, 160, |x, y| {
+        if spot(x, y) < 14.0 {
+            [0.1, 0.05, 0.2, 1.0]
+        } else {
+            wall(x, y)
+        }
+    });
+    let patched = |fill, with_window| {
+        let g = edited(|c| {
+            (c.patch.enabled, c.patch.fill) = (true, fill);
+            c.patch.source = [0.25, 0.1];
+            if with_window {
+                c.windows.push(Window {
+                    shape: WindowShape::Circle { softness: 0.1 },
+                    size: [0.13, 0.13],
+                    ..Window::default()
+                });
+            }
+        });
+        srgb(&g, &src)
+    };
+    let off = |out: &Image| {
+        let mut worst = 0.0f32;
+        for (o, c) in out.pixels.iter().zip(&clean.pixels) {
+            worst = (0..3).fold(worst, |w, i| w.max((o[i] - c[i]).abs()));
+        }
+        worst
+    };
+    // The other place is a good deal brighter, and the texture repeats elsewhere.
+    let blend = off(&patched(PatchFill::Blend, true));
+    let smooth = off(&patched(PatchFill::Smooth, true));
+    let clone = off(&patched(PatchFill::Clone, true));
+    assert!(blend < 0.03, "{blend}");
+    assert!(smooth < 0.03, "{smooth}");
+    assert!((0.06..0.12).contains(&clone), "{clone}");
+    // Without anything that says where, there is nothing to cover.
+    assert!(max_error(&src, &patched(PatchFill::Blend, false)) < 0.001);
+}
+
+#[test]
 fn colors_come_closer_to_a_picked_one() {
     // Blotchy skin in light and shade, a grey, and a blue that is no skin.
     let colors: [[f32; 3]; 6] = [

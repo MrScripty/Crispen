@@ -570,6 +570,8 @@ methods! {
     edit pick_haze(SampleColor) = |s, p| { s.pick_haze(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
     /// Pull the colors of a node toward the one at the picked position, to even out blotchy skin or a product in uneven light. Limit the node to that thing first, with a key, a window or an object. Sets `even_out.color`, and hue and saturation to 0.5 if all amounts are 0; `even_out.luminance` flattens shading as well.
     edit pick_even_out(SampleColor) = |s, p| { s.pick_even_out(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
+    /// Cover what a node's key selects, such as a blemish, a sign or a cable, with a place found nearby that looks alike, blended into the light around it. Limit the node to that thing first, a little larger than it is, with a window (track it if the shot moves) or an object. Sets `patch`; for another place change `patch.source`, and for small things on plain ground try `patch.fill` `smooth`.
+    edit find_patch(NodeFrame) = |s, p| { s.find_patch(target(p.clip, p.scope), p.node, p.frame)?; node_result(s, p.clip, p.scope, p.node) };
     /// Adjust a node so its picture resembles the graded frame of a reference clip. Two views of the same things are matched closely; the more the pictures differ in what they show, the more careful the change. Choose frames that show the same things, and check the result with `view_frame`.
     edit match_clip(MatchClip) = |s, p| {
         s.match_shot(target(p.clip, p.scope), p.node, p.frame, p.reference, p.reference_frame)?;

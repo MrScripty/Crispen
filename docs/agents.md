@@ -78,6 +78,10 @@ crispen-rpc call get_exports
   with `tone_map` `none`.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
+- `find_patch` covers what a node selects: a sign, a cable, a blemish. Put a window or an
+  object on it first, a little larger than the thing, and track it if the shot moves.
+  Look at the result: if the patch shows, set another `patch.source`, or `patch.fill`
+  to `smooth` for something small on plain ground.
 - `pick_even_out` pulls a node's colors toward the picked one: blotchy skin, a dress in
   mixed light. Limit the node to that thing first. `even_out.hue` and
   `even_out.saturation` keep the shading, `even_out.luminance` flattens it.

@@ -100,7 +100,8 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt and flicker removal; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  dirt and flicker removal; patches that cover what a window, object or key selects and
+  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
@@ -261,6 +262,8 @@ Linux; `CRISPEN_BRAW` names another one.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
+- A patch needs another place in the same frame that looks like what is around the
+  covered thing. In front of a varied background there is none, and the patch shows
 - Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze
   too. Limit the node or lower the amount there, or pick the haze's color, which
   helps most with dim haze.
@@ -546,6 +549,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
+| Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
 Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own
