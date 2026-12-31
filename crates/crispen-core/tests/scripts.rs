@@ -69,12 +69,9 @@ fn judged(name: &str, p: &Image) -> Option<Vec<[f32; 3]>> {
     send.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&out);
     assert!(done.status.success());
-    let floats: Vec<f32> = done
-        .stdout
-        .chunks_exact(4)
-        .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-    Some(floats.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+    let words = done.stdout.as_chunks::<4>().0;
+    let floats: Vec<f32> = words.iter().map(|b| f32::from_ne_bytes(*b)).collect();
+    Some(floats.as_chunks::<3>().0.to_vec())
 }
 
 #[test]
