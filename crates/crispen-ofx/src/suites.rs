@@ -3,8 +3,11 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::ThreadId;
+
+use rayon::prelude::*;
 
 use crate::props::*;
 
@@ -188,6 +191,28 @@ pub struct Picture {
     pub time: f64,
     /// Whether there is only alpha, or red, green, blue and alpha.
     pub alpha: bool,
+}
+
+impl Picture {
+    /// A name for what it shows. Plug-ins that keep results tell pictures apart by it, so
+    /// it changes with the grade before them.
+    ///
+    /// # Safety
+    /// Its pixels must be at hand.
+    unsafe fn contents(&self) -> String {
+        let [w, h] = self.size.map(|v| v as usize);
+        let count = w * h * if self.alpha { 1 } else { 4 };
+        let values: &[u32] = unsafe { std::slice::from_raw_parts(self.data as *const u32, count) };
+        let parts = values.par_chunks(1 << 16).map(|part| {
+            let mut hash = DefaultHasher::new();
+            part.hash(&mut hash);
+            hash.finish()
+        });
+        let parts: Vec<u64> = parts.collect();
+        let mut all = DefaultHasher::new();
+        (self.size, self.scale.to_bits(), self.alpha, parts).hash(&mut all);
+        format!("{:016x}", all.finish())
+    }
 }
 
 pub struct Clip {
@@ -459,7 +484,7 @@ unsafe extern "C" fn clip_image(c: H, time: f64, _: *const RectD, out: *mut H) -
         .with("OfxImagePropField", ["OfxFieldNone"])
         .with(
             "OfxImagePropUniqueIdentifier",
-            [format!("{}@{time}", c.name).as_str()],
+            [unsafe { p.contents() }.as_str()],
         );
     unsafe { give(out, Box::into_raw(Box::new(image)).cast()) };
     OK
@@ -1152,4 +1177,26 @@ pub fn host() -> &'static HostTable {
             fetch: fetch_suite,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_named_after_what_it_shows() {
+        let name = |pixels: &[[f32; 4]], time| {
+            let picture = Picture {
+                data: pixels.as_ptr() as usize,
+                size: [2, 1],
+                scale: 1.0,
+                time,
+                alpha: false,
+            };
+            unsafe { picture.contents() }
+        };
+        let (a, b) = ([[0.1; 4], [0.2; 4]], [[0.1; 4], [0.3; 4]]);
+        assert_eq!(name(&a, 1.0), name(&a, 2.0));
+        assert_ne!(name(&a, 1.0), name(&b, 1.0));
+    }
 }

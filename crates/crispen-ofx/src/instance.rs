@@ -325,8 +325,8 @@ impl Instance {
         }
         let alpha = out.text("OfxImageEffectPropPreMultiplication");
         Ok(match alpha.as_deref() {
-            Some("OfxImageUnPreMultiplied") => Alpha::Separate,
-            Some("OfxImagePreMultiplied") => Alpha::Multiplied,
+            Some("OfxImageAlphaUnPremultiplied") => Alpha::Separate,
+            Some("OfxImageAlphaPremultiplied") => Alpha::Multiplied,
             _ => Alpha::Opaque,
         })
     }
