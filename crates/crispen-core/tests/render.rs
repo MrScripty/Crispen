@@ -2528,3 +2528,49 @@ fn a_node_leaves_the_picture_in_another_space() {
     let same = working(&changed(SpaceTransform::default()), &src);
     assert_eq!(same, working(&NodeGraph::default(), &src));
 }
+
+#[test]
+fn contrast_pop_keeps_to_its_range() {
+    // Fields of rising brightness with fine structure, then a plain edge below.
+    let src = Image::from_fn(480, 200, |x, y| {
+        let v = if y < 140 {
+            let level = [0.05, 0.25, 0.5, 0.65, 0.95][x as usize / 96];
+            level
+                + if (x / 3 + y / 3) % 2 == 0 {
+                    0.02
+                } else {
+                    -0.02
+                }
+        } else if x < 240 {
+            0.3
+        } else {
+            0.7
+        };
+        [v, v * 0.97, v * 0.94, 1.0]
+    });
+    let render = |amount: f32| {
+        let c = edited(|c| {
+            c.color_space = Some(ColorSpace::SRGB);
+            c.contrast_pop.amount = amount;
+        });
+        srgb(&c, &src)
+    };
+    // How far apart the bright and the dark squares are, against 0.04 before.
+    let structure = |i: &Image, field: u32| {
+        let at = |y| i.at(field * 96 + 49, y)[0];
+        (at(70) - at(73)).abs() / 0.04
+    };
+    let strong = render(1.0);
+    let part: Vec<f32> = (0..5).map(|f| structure(&strong, f)).collect();
+    assert!((part[0] - 1.0).abs() < 0.01 && (part[4] - 1.0).abs() < 0.01);
+    assert!((4.2..5.5).contains(&part[2]), "{part:?}");
+    assert!((4.2..5.5).contains(&part[3]), "{part:?}");
+    let soft = render(-1.0);
+    assert!((0.1..0.35).contains(&structure(&soft, 2)));
+
+    // Colors keep their differences, and far from an edge nothing changes.
+    let [r, g, b, _] = strong.at(240 + 49, 70);
+    let [r0, g0, b0, _] = src.at(240 + 49, 70);
+    assert!((r - g - (r0 - g0)).abs() < 1e-3 && (g - b - (g0 - b0)).abs() < 1e-3);
+    assert!((strong.at(150, 190)[0] - src.at(150, 190)[0]).abs() < 0.01);
+}

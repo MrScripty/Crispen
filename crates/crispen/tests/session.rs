@@ -1400,6 +1400,23 @@ fn drifting_exposure_and_white_balance_are_taken_back() {
 }
 
 #[test]
+fn a_neutral_is_picked_under_a_known_light() {
+    use crispen::core::color::LightSource;
+    let d = Dir::new("known-light");
+    let files = d.sequence(1, |_, _, _| [0.55, 0.42, 0.25]);
+    let mut s = Session::new();
+    let clip = s.import(&files, None).unwrap();
+    let t = Target::clip(clip);
+    s.edit_node(t, 1, None, |c| c.adaptation.from.light = LightSource::D50)
+        .unwrap();
+    let [r, _, b, _] = render(&mut s, clip, 0).at(100, 100);
+    assert!((r, b) != (0.55, 0.25) && b > 0.26, "{r} {b}");
+    s.pick_white(t, 1, 0, [0.5, 0.5]).unwrap();
+    let [r, g, b, _] = render(&mut s, clip, 0).at(100, 100);
+    assert!((r - g).abs() < 5e-3 && (g - b).abs() < 5e-3, "{r} {g} {b}");
+}
+
+#[test]
 fn a_shaky_clip_is_analyzed_and_steadied() {
     let d = Dir::new("shaky");
     let files = d.sequence(12, |n, x, y| {

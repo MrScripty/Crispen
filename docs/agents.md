@@ -78,6 +78,10 @@ crispen-rpc call get_exports
   with `tone_map` `none`.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
+- `adaptation` in `adjust_node` is for known lights: a scene in the light of bulbs is
+  `{"adaptation": {"from": {"light": "a"}}}`, lamps of 4300 K are
+  `{"from": {"light": "temperature", "kelvin": 4300}}`. By eye, use temperature and tint.
+- `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it
   until it is `complete`. Read `largest_drift_in_stops`: below 0.1 there was hardly

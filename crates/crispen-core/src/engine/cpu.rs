@@ -162,7 +162,10 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(point::run_grade(q, p.u[0] as usize, rgb(at(0)), area), 1.0)
             }
             Op::ToneLevel => {
-                let y = point::tone_level(q, p.u[0] as usize, rgb(soft(0)));
+                let y = match p.u[1] {
+                    0 => point::tone_level(q, p.u[0] as usize, rgb(soft(0))),
+                    _ => dot(LUMA, rgb(soft(0))),
+                };
                 [y, y * y, 0.0, 1.0]
             }
             Op::ToneSolve => {
@@ -170,6 +173,21 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let spread = (square - y * y).max(0.0);
                 let own = spread / (spread + p.f[0]);
                 [own, y * (1.0 - own), 0.0, 1.0]
+            }
+            Op::ContrastPop => {
+                let (g, [a, b, ..]) = (rgb(at(0)), soft(1));
+                let own = dot(LUMA, g);
+                let y = a * own + b;
+                let [gain, low, high, fade, ..] = p.f;
+                let mut part = 1.0;
+                if low > 0.0 {
+                    part *= ((y - low) / fade.max(1e-4) + 1.0).clamp(0.0, 1.0);
+                }
+                if high < 1.0 {
+                    part *= ((high - y) / fade.max(1e-4) + 1.0).clamp(0.0, 1.0);
+                }
+                let more = gain * part * part * (3.0 - 2.0 * part) * (own - y);
+                with_alpha(g.map(|v| v + more), 1.0)
             }
             Op::Morph => morph(src[0], p, x, y),
             Op::Grow => {

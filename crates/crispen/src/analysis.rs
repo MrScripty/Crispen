@@ -117,6 +117,22 @@ impl Session {
         Arc::new(out)
     }
 
+    /// A color of [`Self::converted`] in the light that the node's white balance gets it.
+    fn lit(
+        &self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+    ) -> Result<impl Fn([f32; 3]) -> [f32; 3] + use<>> {
+        use crispen_core::color::transfer::{decode_rgb, encode_rgb};
+        use crispen_core::math::{apply, to_f32};
+        let space = self.node_space(t, node)?;
+        let c = self.project().grade(t)?.graph.corrector(node)?;
+        let m = c.light(space.gamut, frame).map(|m| to_f32(&m));
+        let tf = space.transfer.params();
+        Ok(move |v| m.map_or(v, |m| encode_rgb(&tf, apply(&m, decode_rgb(&tf, v)))))
+    }
+
     /// Read the color at a position given as fractions of the picture.
     pub fn sample(&mut self, t: Target, node: NodeId, frame: u32, at: [f32; 2]) -> Result<Sample> {
         inside_frame(at)?;
@@ -147,7 +163,8 @@ impl Session {
             .corrector(node)?
             .primaries
             .clone();
-        if !analyze::balance_from_sample(s.input, space, &mut p) {
+        let input = self.lit(t, node, frame)?(s.input);
+        if !analyze::balance_from_sample(input, space, &mut p) {
             return Err(Error::Invalid(
                 "the picked area is too dark to balance".into(),
             ));
@@ -166,6 +183,7 @@ impl Session {
         level: Level,
     ) -> Result<()> {
         let input = self.sample(t, node, frame, at)?.input;
+        let input = self.lit(t, node, frame)?(input);
         let space = self.node_space(t, node)?;
         let mut p = self
             .project()
@@ -302,7 +320,11 @@ impl Session {
     ) -> Result<()> {
         let space = self.node_space(t, node)?;
         let image = self.node_input(t, node, frame, ANALYSIS)?;
-        let image = self.converted(&image, space);
+        let mut image = Arc::unwrap_or_clone(self.converted(&image, space));
+        let lit = self.lit(t, node, frame)?;
+        for p in &mut image.pixels {
+            [p[0], p[1], p[2]] = lit([p[0], p[1], p[2]]);
+        }
         self.edit_node(t, node, None, |c| f(&image, space, &mut c.primaries))
     }
 

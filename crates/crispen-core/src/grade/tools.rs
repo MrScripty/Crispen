@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::curve::Curve;
 use super::graph::BlendMode;
-use crate::color::{ColorSpace, ToneMap};
+use crate::color::{CatMethod, ColorSpace, Gamut, LightSource, ToneMap, light};
 use crate::engine::point::{LUMA, segment_distance};
 use crate::math::{self, Mat3, dot, inverse, mul, mul_vec};
 
@@ -1782,6 +1782,70 @@ impl SteadyLight {
 }
 
 params! {
+    /// A light, for [`Adaptation`].
+    Illuminant {
+        /// `d65`, `a` and the CIE's other lights by name, `temperature` or `xy`.
+        light: LightSource = LightSource::D65,
+        /// Of `temperature`.
+        kelvin: f32 = 6500.0,
+        /// Of `temperature`: toward magenta, or green if negative.
+        tint: f32 = 0.0,
+        /// CIE 1931 chromaticity of `xy`.
+        xy: [f32; 2] = [0.3127, 0.3290],
+    }
+}
+
+impl Illuminant {
+    pub fn chromaticity(&self) -> [f64; 2] {
+        self.light.xy().unwrap_or_else(|| match self.light {
+            LightSource::Xy => self.xy.map(|v| f64::from(v).clamp(0.01, 0.9)),
+            _ => light::black_body(self.kelvin.into(), self.tint.into()),
+        })
+    }
+}
+
+params! {
+    /// Turns the colors that things have under one light into those under another, the
+    /// way eyes adapt, before the node's other tools. Temperature and tint do the same by
+    /// eye; this is for known lights.
+    Adaptation {
+        /// `cat02`, `cat16`, `bradford`, `cmccat2000`, `von-kries` or `xyz-scale`. Greys
+        /// come out the same with each.
+        method: CatMethod = CatMethod::Cat02,
+        /// What looked white: the light on the scene, or a screen's white.
+        from: Illuminant = Illuminant::default(),
+        /// What it becomes.
+        to: Illuminant = Illuminant::default(),
+    }
+}
+
+params! {
+    /// Strengthens or softens the structure of areas within a range of brightness,
+    /// far more than `midtone_detail`. All channels change by the same. High amounts
+    /// leave halos at edges.
+    ContrastPop {
+        /// −1..1. At 1 fine structure stands out five times as much, for looks that are
+        /// meant to be harsh; 0.2 is already plain to see. At −1 most of it is gone.
+        amount: f32 = 0.0,
+        /// Up to how large structure is, as a fraction of the picture's longer side.
+        size: f32 = 0.03,
+        /// 0..1 brightness of the area where the range starts; 0 includes black.
+        low: f32 = 0.3,
+        /// 0..1 where it ends; 1 includes white.
+        high: f32 = 0.7,
+        /// 0..1 how gently it fades beyond them.
+        softness: f32 = 0.5,
+    }
+}
+
+impl ContrastPop {
+    /// What is added of the difference between a pixel and its area.
+    pub fn gain(&self) -> f32 {
+        self.amount * if self.amount > 0.0 { 4.45 } else { 0.87 }
+    }
+}
+
+params! {
     /// Highlight bloom in linear light; a red-orange tint gives halation.
     Glow {
         amount: f32 = 0.0,
@@ -2057,6 +2121,7 @@ params! {
         sizing: NodeSizing = NodeSizing::default(),
         repair: Repair = Repair::default(),
         steady: SteadyLight = SteadyLight::default(),
+        adaptation: Adaptation = Adaptation::default(),
         noise_reduction: NoiseReduction = NoiseReduction::default(),
         motion_blur: MotionBlur = MotionBlur::default(),
         screen: ScreenKey = ScreenKey::default(),
@@ -2078,6 +2143,7 @@ params! {
         depth: DepthKey = DepthKey::default(),
         relight: Relight = Relight::default(),
         key: KeyOutput = KeyOutput::default(),
+        contrast_pop: ContrastPop = ContrastPop::default(),
         blur: BlurSharpen = BlurSharpen::default(),
         skin: SkinSmoothing = SkinSmoothing::default(),
         dehaze: Dehaze = Dehaze::default(),
@@ -2109,6 +2175,17 @@ pub struct TooMany {
 }
 
 impl Corrector {
+    /// What becomes of the light at a frame before the tools for color: a matrix for
+    /// linear RGB in the node's `gamut`.
+    pub fn light(&self, gamut: Gamut, frame: u32) -> Option<Mat3> {
+        let (a, steady) = (&self.adaptation, self.steady.factors(frame));
+        let [from, to] = [&a.from, &a.to].map(Illuminant::chromaticity);
+        (from != to || steady != [1.0; 3]).then(|| {
+            let m = light::adapt(gamut, a.method, from, to);
+            math::mul(&m, &math::diag(steady.map(f64::from)))
+        })
+    }
+
     /// Whether the node has something of its own that limits it to a part of the picture.
     pub fn selects(&self) -> bool {
         self.qualifier.enabled
@@ -2228,6 +2305,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "sizing": NodeSizing,
         "repair": Repair,
         "steady": SteadyLight,
+        "adaptation": Adaptation,
         "noise_reduction": NoiseReduction,
         "motion_blur": MotionBlur,
         "screen": ScreenKey,
@@ -2249,6 +2327,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "depth": DepthKey,
         "relight": Relight,
         "key": KeyOutput,
+        "contrast_pop": ContrastPop,
         "blur": BlurSharpen,
         "skin": SkinSmoothing,
         "dehaze": Dehaze,

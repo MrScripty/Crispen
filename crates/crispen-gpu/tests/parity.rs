@@ -2,7 +2,9 @@
 //!
 //! Set `CRISPEN_REQUIRE_GPU=1` to fail instead of skipping when no GPU exists.
 
-use crispen_core::color::{Aces1Peak, Aces2Limit, ColorSpace, Gamut, Transfer};
+use crispen_core::color::{
+    Aces1Peak, Aces2Limit, CatMethod, ColorSpace, Gamut, LightSource, Transfer,
+};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{NoEffects, plan};
 use crispen_core::grade::*;
@@ -455,6 +457,24 @@ fn every_tool_matches_the_reference() {
         Case::new("steady light", |c| {
             c.primaries.temperature = 600.0;
             c.steady.stops = vec![[0.5, 0.2, -0.3]];
+        }),
+        Case::new("adaptation", |c| {
+            c.adaptation.from.light = LightSource::A;
+            c.adaptation.to.light = LightSource::Temperature;
+            (c.adaptation.to.kelvin, c.adaptation.to.tint) = (7200.0, 12.0);
+            c.adaptation.method = CatMethod::Cat16;
+            c.primaries.tint = 8.0;
+            c.steady.stops = vec![[0.2, 0.1, -0.1]];
+        }),
+        Case::new("contrast pop", |c| {
+            c.contrast_pop.amount = 0.8;
+            c.contrast_pop.low = 0.2;
+        }),
+        Case::new("contrast pop, soft", |c| {
+            c.contrast_pop.amount = -1.0;
+            (c.contrast_pop.low, c.contrast_pop.high) = (0.0, 1.0);
+            (c.contrast_pop.size, c.contrast_pop.softness) = (0.1, 0.0);
+            c.primaries.shadows = 0.4;
         }),
         Case::new("patch", |c| {
             (c.patch.enabled, c.patch.source) = (true, [0.3, -0.7]);

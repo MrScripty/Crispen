@@ -79,12 +79,15 @@ pub enum Op {
     /// [`Op::ToneSolve`]. `u = [node, has a solution]`.
     Grade,
     /// The luminance that shadows, highlights and detail go by, and its square, in a
-    /// smaller picture. `u = [node]`.
+    /// smaller picture. `u = [node, whether to take that of the picture as it is]`.
     ToneLevel,
     /// How the brightness of an area follows from that of a pixel, `a·y + b`: all
     /// of it at strong edges, little in texture. Input: averages of
     /// [`Op::ToneLevel`]. `f = [variance that counts as an edge]`.
     ToneSolve,
+    /// Structure of areas in a range of brightness. Inputs: picture, averages of
+    /// [`Op::ToneSolve`]. `f = [gain, low, high, fade]`.
+    ContrastPop,
     /// The highest value along a line. `u = [axis, reach]`, `f = [sign]`; the lowest
     /// with a sign of −1.
     Morph,
@@ -883,6 +886,8 @@ enum MatteCleaning {
 /// Differences in brightness that shadows, highlights and detail take for the edge
 /// of an area, squared, as in DaVinci Resolve.
 const TONE_EDGE: f32 = 0.01;
+/// The same for contrast pop, fitted to what DaVinci Resolve makes of real shots.
+const POP_EDGE: f32 = 0.014;
 
 /// Differences in brightness and color that skin smoothing takes for a blemish
 /// and not for an edge.
@@ -1562,19 +1567,33 @@ impl<'a> Builder<'a> {
     /// filter (He and Sun, 2015) of the picture by itself, in the sizes that DaVinci
     /// Resolve uses.
     fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
-        if !looks_around(c) {
-            return None;
-        }
+        looks_around(c).then(|| {
+            let u = [block as u32, 0];
+            self.areas(picture, c.primaries.tone_reach, u, TONE_EDGE)
+        })
+    }
+
+    /// The brightness of areas, with [`Op::ToneLevel`] and its parameters.
+    fn areas(&mut self, picture: TexId, reach: f32, u: [u32; 2], edge: f32) -> TexId {
         let size = self.size();
         let longer = size[0].max(size[1]) as f32;
-        let reach = (c.primaries.tone_reach.min(MAX_RADIUS) * longer).ceil() as u32;
+        let reach = (reach.min(MAX_RADIUS) * longer).ceil() as u32;
         let factor = (size[0] / 320).clamp(1, 4).max(reach / 32);
         let small = size.map(|s| (s / factor).max(1));
         let reach = (reach / factor).max(1);
-        let level = self.pass(Op::ToneLevel, &[picture], small, &[block as u32], &[]);
+        let level = self.pass(Op::ToneLevel, &[picture], small, &u, &[]);
         let mean = self.box_average(level, reach);
-        let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[TONE_EDGE]);
-        Some(self.box_average(fit, reach))
+        let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[edge]);
+        self.box_average(fit, reach)
+    }
+
+    /// Bring out the structure of areas in a range of brightness, or take it away.
+    fn contrast_pop(&mut self, p: &ContrastPop, picture: TexId) -> TexId {
+        let areas = self.areas(picture, p.size, [0, 1], POP_EDGE);
+        // Beyond the ends of the range by itself, the fade is as wide as in DaVinci Resolve.
+        let fade = 0.35 * p.softness.clamp(0.0, 1.0);
+        let f = [p.gain(), p.low, p.high, fade];
+        self.pass(Op::ContrastPop, &[picture, areas], self.size(), &[], &f)
     }
 
     /// Gaussian average of all four channels.
@@ -2377,6 +2396,9 @@ impl<'a> Builder<'a> {
         if c.skin.amount > 0.0 {
             g = self.smooth_skin(&c.skin, g);
         }
+        if pops(c) {
+            g = self.contrast_pop(&c.contrast_pop, g);
+        }
         if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
             g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
@@ -2619,16 +2641,13 @@ impl<'a> Builder<'a> {
             self.put_matrix(at + node::FROM_NODE, &space.gamut.convert_to(tl.gamut));
         }
 
-        flags |= self.pack_primaries(at, &c.primaries, space.gamut);
-        let steady = c.steady.factors(self.frame);
-        if steady != [1.0; 3] {
-            let mut m = math::diag(steady.map(f64::from));
-            if flags & flag::WHITE != 0 {
-                let p = &c.primaries;
-                let white = white::balance_matrix(space.gamut, p.temperature as f64, p.tint as f64);
-                m = math::mul(&white, &m);
-            }
+        flags |= self.pack_primaries(at, &c.primaries);
+        let p = &c.primaries;
+        let light = c.light(space.gamut, self.frame);
+        if p.temperature != 0.0 || p.tint != 0.0 || light.is_some() {
             flags |= flag::WHITE;
+            let white = white::balance_matrix(space.gamut, p.temperature as f64, p.tint as f64);
+            let m = light.map_or(white, |l| math::mul(&white, &l));
             self.put_matrix(at + node::WHITE, &m);
         }
         flags |= self.pack_log_wheels(at, &c.log_wheels);
@@ -2700,13 +2719,8 @@ impl<'a> Builder<'a> {
         Ok(at)
     }
 
-    fn pack_primaries(&mut self, at: usize, p: &Primaries, gamut: Gamut) -> u32 {
+    fn pack_primaries(&mut self, at: usize, p: &Primaries) -> u32 {
         let mut flags = 0;
-        if p.temperature != 0.0 || p.tint != 0.0 {
-            flags |= flag::WHITE;
-            let m = white::balance_matrix(gamut, p.temperature as f64, p.tint as f64);
-            self.put_matrix(at + node::WHITE, &m);
-        }
         let levels = p.levels();
         for (c, l) in levels[..3].iter().enumerate() {
             self.params[at + node::OFFSET + c] = l.offset;
@@ -3221,9 +3235,14 @@ fn woven(sizing: &NodeSizing, weave: f32, frame: u32) -> NodeSizing {
     s
 }
 
+fn pops(c: &Corrector) -> bool {
+    c.contrast_pop.amount != 0.0 && c.contrast_pop.size > 0.0
+}
+
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     looks_around(c)
+        || pops(c)
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.repair.flicker > 0.0
