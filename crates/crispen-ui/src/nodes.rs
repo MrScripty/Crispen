@@ -5,11 +5,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use crispen::Scope;
 use crispen::core::grade::animate::at_frame;
 use crispen::core::grade::{
-    BlendMode, CompoundId, Corrector, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind,
+    BlendMode, CompoundId, Corrector, GraphError, INPUT, Node, NodeGraph, NodeId, NodeKind, SCRIPT,
 };
 use crispen::{NodePlacement, Session, Target};
 
-use crate::app::App;
+use crate::app::{App, Ask};
 use crate::gfx::{Align, Rect, rect};
 use crate::theme::*;
 use crate::thumbs::Subject;
@@ -169,19 +169,29 @@ impl App {
             self.node = NodeId::MAX;
         }
         let Some(t) = self.target() else { return };
-        let options = || {
-            let nodes = App::placement_hint().map(|h| h.0.to_owned()).into_iter();
-            #[cfg(feature = "ofx")]
-            let nodes = nodes.chain(
-                App::plugin_names(s)
-                    .into_iter()
-                    .map(|n| format!("Effect: {n}")),
-            );
+        enum Entry {
+            Corrector(NodePlacement),
+            Script,
+            Effect(String),
+            Shared(String),
+        }
+        let entries = || {
+            let own = App::placement_hint();
+            let own = own.map(|(name, at)| (name.to_owned(), Entry::Corrector(at)));
+            let load = ("Load a script…".to_owned(), Entry::Script);
+            let effects = s.effects().into_iter().map(|e| {
+                let kind = if e.id.starts_with(SCRIPT) {
+                    "Script"
+                } else {
+                    "Effect"
+                };
+                (format!("{kind}: {}", e.label), Entry::Effect(e.id))
+            });
             let shared = s.shared_nodes().into_iter();
-            nodes
-                .chain(shared.map(|n| format!("Shared: {n}")))
-                .collect()
+            let shared = shared.map(|n| (format!("Shared: {n}"), Entry::Shared(n)));
+            own.into_iter().chain([load]).chain(effects).chain(shared)
         };
+        let options = || entries().map(|e| e.0).collect();
         if let Some(i) = ui.dropdown(
             rect(add.x, add.y + 3.0, 58.0, 22.0),
             "add node",
@@ -189,22 +199,14 @@ impl App {
             options,
             None,
         ) {
-            #[cfg(feature = "ofx")]
-            let effects = App::plugin_names(s).len();
-            #[cfg(not(feature = "ofx"))]
-            let effects = 0;
-            let own = App::placement_hint().len();
-            match App::placement_hint().get(i) {
-                Some(h) => self.add_node(h.1),
-                None if i >= own + effects => {
-                    if let Some(name) = s.shared_nodes().into_iter().nth(i - own - effects) {
-                        self.add_node(NodePlacement::After);
-                        self.share(Some(name));
-                    }
+            match entries().nth(i).map(|e| e.1) {
+                Some(Entry::Corrector(at)) => self.add_node(at),
+                Some(Entry::Script) => self.ask(Ask::Script, String::new()),
+                Some(Entry::Effect(id)) => self.add_effect(id),
+                Some(Entry::Shared(name)) => {
+                    self.add_node(NodePlacement::After);
+                    self.share(Some(name));
                 }
-                #[cfg(feature = "ofx")]
-                None => self.add_plugin(i - own),
-                #[cfg(not(feature = "ofx"))]
                 None => {}
             }
         }
@@ -758,7 +760,6 @@ impl App {
         }
         let g = at_frame(&g.graph, &g.animation, self.frame);
         let Ok(n) = g.node(node) else { return };
-        #[cfg(feature = "ofx")]
         if let Some(e) = n.effect() {
             return self.effect_node(ui, s, r, e);
         }

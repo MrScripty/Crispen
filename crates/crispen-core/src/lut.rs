@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::math::Rgb;
+use crate::script::Script;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LutKind {
@@ -57,9 +58,22 @@ impl Lut {
 
     /// Parse an Adobe/Resolve `.cube` file.
     pub fn parse_cube(text: &str) -> Result<Self, LutError> {
+        let mut all = Self::parse_all(text)?;
+        match all.len() {
+            1 => Ok(all.remove(0)),
+            _ => Err(LutError::Syntax {
+                line: 0,
+                message: "files with a 1D and a 3D table only work in scripts".into(),
+            }),
+        }
+    }
+
+    /// Parse a `.cube` file with a 1D table, a 3D table, or a 1D table that comes before a
+    /// 3D table.
+    pub fn parse_all(text: &str) -> Result<Vec<Self>, LutError> {
         let mut title = String::new();
-        let mut kind = None;
-        let (mut lo, mut hi) = ([0.0f32; 3], [1.0f32; 3]);
+        let mut sizes = [None; 2];
+        let mut domain = [([0.0f32; 3], [1.0f32; 3]); 2];
         let mut data = Vec::new();
         for (i, raw) in text.lines().enumerate() {
             let line = raw.trim();
@@ -82,6 +96,7 @@ impl Lut {
                     .and_then(|v| <[f32; 3]>::try_from(v).ok())
                     .ok_or_else(|| err("expected three numbers"))
             };
+            let which = first.starts_with("LUT_3D") as usize;
             match first {
                 "TITLE" => title = line[5..].trim().trim_matches('"').to_owned(),
                 "LUT_1D_SIZE" | "LUT_3D_SIZE" => {
@@ -89,21 +104,22 @@ impl Lut {
                         .next()
                         .and_then(|w| w.parse().ok())
                         .ok_or_else(|| err("expected a table size"))?;
-                    let k = if first == "LUT_1D_SIZE" {
-                        LutKind::OneD
-                    } else {
-                        LutKind::ThreeD
-                    };
-                    let max = if k == LutKind::OneD { 65536 } else { 129 };
+                    let max = [65536, 129][which];
                     if !(2..=max).contains(&n) {
                         return Err(LutError::Size(n));
                     }
-                    kind = Some((k, n));
+                    sizes[which] = Some(n);
                 }
-                "DOMAIN_MIN" => lo = triple(words)?,
-                "DOMAIN_MAX" => hi = triple(words)?,
+                "DOMAIN_MIN" => {
+                    let v = triple(words)?;
+                    domain = domain.map(|d| (v, d.1));
+                }
+                "DOMAIN_MAX" => {
+                    let v = triple(words)?;
+                    domain = domain.map(|d| (d.0, v));
+                }
                 "LUT_1D_INPUT_RANGE" | "LUT_3D_INPUT_RANGE" => match floats(words).as_deref() {
-                    Some([a, b]) => (lo, hi) = ([*a; 3], [*b; 3]),
+                    Some([a, b]) => domain[which] = ([*a; 3], [*b; 3]),
                     _ => return Err(err("expected two numbers")),
                 },
                 _ if first.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c)) => {
@@ -112,37 +128,43 @@ impl Lut {
                 _ => return Err(err("unrecognized keyword")),
             }
         }
-        let Some((kind, size)) = kind else {
+        let count = |which: usize, n: usize| if which == 0 { n } else { n.pow(3) };
+        let expected = (0..2).map(|w| sizes[w].map_or(0, |n| count(w, n))).sum();
+        if expected == 0 {
             return Err(LutError::Syntax {
                 line: 0,
                 message: "no LUT_1D_SIZE or LUT_3D_SIZE".into(),
             });
-        };
-        if (0..3).any(|c| hi[c] <= lo[c]) {
-            return Err(LutError::Syntax {
-                line: 0,
-                message: "domain is empty".into(),
-            });
         }
-        let expected = if kind == LutKind::OneD {
-            size
-        } else {
-            size.pow(3)
-        };
         if data.len() != expected {
             return Err(LutError::Count {
                 expected,
                 found: data.len(),
             });
         }
-        Ok(Self {
-            title,
-            kind,
-            size,
-            domain_min: lo,
-            domain_max: hi,
-            data,
-        })
+        let mut all = Vec::new();
+        for (which, kind) in [LutKind::OneD, LutKind::ThreeD].into_iter().enumerate() {
+            let Some(size) = sizes[which] else {
+                continue;
+            };
+            let (lo, hi) = domain[which];
+            if (0..3).any(|c| hi[c] <= lo[c]) {
+                return Err(LutError::Syntax {
+                    line: 0,
+                    message: "domain is empty".into(),
+                });
+            }
+            let rest = data.split_off(count(which, size));
+            all.push(Self {
+                title: title.clone(),
+                kind,
+                size,
+                domain_min: lo,
+                domain_max: hi,
+                data: std::mem::replace(&mut data, rest),
+            });
+        }
+        Ok(all)
     }
 
     pub fn to_cube(&self) -> String {
@@ -213,10 +235,11 @@ pub(crate) fn sample_3d(at: impl Fn(usize) -> Rgb, n: usize, x: Rgb) -> Rgb {
     std::array::from_fn(|k| a[k] * w[0] + b[k] * w[1] + c[k] * w[2] + d[k] * w[3])
 }
 
-/// Named tables shared by the grades of a project.
+/// Named tables and scripts shared by the grades of a project.
 #[derive(Debug, Default)]
 pub struct LutLibrary {
     luts: BTreeMap<String, Arc<Lut>>,
+    scripts: BTreeMap<String, Arc<Script>>,
     /// The last set of tables handed to a renderer. Parameter changes rarely
     /// change which tables are used, so one entry is enough.
     packed: Mutex<Option<PackedLuts>>,
@@ -234,6 +257,7 @@ impl Clone for LutLibrary {
     fn clone(&self) -> Self {
         Self {
             luts: self.luts.clone(),
+            scripts: self.scripts.clone(),
             packed: Mutex::default(),
         }
     }
@@ -264,6 +288,22 @@ impl LutLibrary {
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.luts.keys().map(String::as_str)
+    }
+
+    pub fn insert_script(&mut self, name: impl Into<String>, script: impl Into<Arc<Script>>) {
+        self.scripts.insert(name.into(), script.into());
+    }
+
+    pub fn remove_script(&mut self, name: &str) -> bool {
+        self.scripts.remove(name).is_some()
+    }
+
+    pub fn script(&self, name: &str) -> Option<&Arc<Script>> {
+        self.scripts.get(name)
+    }
+
+    pub fn scripts(&self) -> impl Iterator<Item = (&str, &Arc<Script>)> {
+        self.scripts.iter().map(|(n, s)| (n.as_str(), s))
     }
 
     /// Concatenate the named tables in order. Names must exist.

@@ -1,0 +1,57 @@
+// Loops, choices and the order in which things happen.
+enum Mode { ZERO, ONE = 4, TWO };
+
+__DEVICE__ int collatz(int n)
+{
+    int steps = 0;
+    while (n > 1)
+    {
+        n = n % 2 ? 3 * n + 1 : n / 2;
+        if (++steps >= 200) break;
+    }
+    return steps;
+}
+
+__DEVICE__ float early(float x, int way)
+{
+    if (way == ZERO) return x;
+    else if (way == ONE) { x *= 2.0f; if (x > 1.0f) return 1.0f; }
+    else return -x;
+    for (;;) { x += 0.125f; if (x > 0.75f) return x; }
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    float sum = 0.0f;
+    for (int i = 0, j = 10; i < j; i += 2, --j) {
+        if (i == p_Y % 7) continue;
+        sum += p_R * i - p_G * j;
+        for (int k = i; k > 0; k--) { if (k == 3) break; sum += 0.001f * k; }
+    }
+    int n = p_X % 9;
+    float s = 0.0f;
+    switch (n)
+    {
+        case 0: s = 1.0f; break;
+        case 1:
+        case 2: s = 2.0f;
+        case 3: { s += 0.5f; float inner = s * 2.0f; s = inner - 1.0f; }
+        case 4: s *= 1.5f; if (p_R > 0.5f) break; s += 10.0f; break;
+        case ONE + 1: for (int i = 0; i < 4; i++) { if (i == 2) continue; s += i; } break;
+        default: s = -1.0f; break;
+        case 7: s = 7.0f;
+    }
+    int count = 0, x = p_X + 1;
+    do { count++; if (count == 3) continue; x /= 2; } while (x > 0 && count < 50);
+    int i = 3;
+    int post = i++ + 10, pre = ++i * 10;
+    bool never = p_R < 100.0f || (i = 99) > 0;
+    bool both = p_X > 5 && (i += 5) > 0;
+    float chosen = p_X % 2 ? (i -= 1, 0.25f) : 0.75f;
+    int a, b;
+    a = b = p_Y;
+    a += b -= 2;
+    return make_float3(sum * 0.01f + collatz(p_X + 27 * p_Y + 1),
+                       s + early(p_G, n % 3 ? n % 3 + 3 : 0),
+                       count + 0.01f * (post + pre + i + never + both) + chosen + a * 0.1f);
+}

@@ -121,8 +121,8 @@ and everything runs on the CPU.
 - **Lightbox** all clips at once, graded or not, next to the live viewer
 - **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
   recovery; DNG and other stills
-- **Nodes** serial, parallel, layer, outside, splitter-combiner, compound and OpenFX
-  plug-ins; per-node channels and 26 blend modes; nodes shared between clips; groups
+- **Nodes** serial, parallel, layer, outside, splitter-combiner, compound, OpenFX
+  plug-ins and color scripts (`.dctl`); per-node channels and 26 blend modes; nodes shared between clips; groups
   and a timeline grade; versions, stills, keyframes; grades saved for every project
 - **Analysis** waveform, parade, vectorscope, histogram, CIE, with 1024 levels and
   the color matrix of the output (Rec.709 or Rec.2020); auto balance, auto
@@ -223,6 +223,27 @@ The authors trained them on public collections. DRUNet's include DIV2K, which is
 offered for academic research only, and FastDVDnet's are the videos of DAVIS 2017.
 The published networks themselves carry no such limit. Judge for yourself whether
 that matters for your work.
+
+### Color scripts
+
+Scripts written for DaVinci Resolve (`.dctl`) run as nodes, on the graphics card, where
+most take 1 to 3 ms for a UHD frame: Add,
+then *Load a script…*. The sliders, menus and colors that a script defines appear in its
+panel and can be keyframed. *Reload* reads a changed file again. A project and a saved
+grade keep a copy of the script with all headers and tables that it uses.
+
+- Everything in Resolve's language description works for scripts that change a picture:
+  textures, tables (`DEFINE_LUT`, `DEFINE_CUBE_LUT`), key channels, `RAND`,
+  `TIMELINE_FRAME_INDEX`, and the C that such scripts are written in, with structs,
+  arrays, pointers and macros. Mistakes are shown with their line.
+- Not supported are transitions, transforms built from ACES parameters
+  (`DEFINE_ACES_PARAM`), encrypted `.dctle` files, recursion, and pointers that change
+  what they point to. A script gets no more than 262,144 turns of its loops for a pixel;
+  one that never ends is refused, or leaves the pixel black. Their 3D tables are always
+  mixed trilinearly, which is Resolve's default.
+- A script sees the picture in the timeline's color space, as in Resolve. Other than there,
+  `RAND` gives other numbers, `_powf(0, 0)` is 1 as in C, and a result that is not a number
+  becomes black.
 
 ### Blackmagic RAW
 
@@ -332,6 +353,8 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Keys joined from a window, a qualifier, a connected node and a key mixer, each with gain, offset, inversion and Add | below 0.0001 | below 0.0001 |
 | Object mask joined with a window, a qualifier, or both | below 0.0001 | below 0.0001 |
 | Layers in all 26 blend modes, and parallel nodes | below 0.00001 | below 0.0001 for colors inside the range |
+| Color scripts: arithmetic, loops, textures, the mathematical functions and samples that come with Resolve | below 0.000001 | 0.00004, but where zero is divided by or compared with: Resolve's black is not quite zero |
+| Tables in color scripts, as Resolve mixes entries with 8-bit weights | 0.0001 to 0.0009 | 0.0083 |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 

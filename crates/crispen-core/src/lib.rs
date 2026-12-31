@@ -24,6 +24,7 @@ pub mod matching;
 pub mod math;
 pub mod prores;
 pub mod scopes;
+pub mod script;
 pub mod spare;
 pub mod stabilize;
 pub mod track;

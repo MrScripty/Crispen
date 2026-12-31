@@ -1,0 +1,28 @@
+// Whole and fractional numbers, and how they turn into each other.
+#define SQ(x) ((x) * (x))
+#define PASTE(a, b) a##b
+#define LONG_LINE(x, y) \
+    (x) * 0.5f + \
+    (y) * 0.25f
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    int a = p_X - 7, b = p_Y % 5 + 1;
+    uint u = (uint)p_X * 2654435761u;
+    int q = a / b, m = a % b;
+    float from_int = (q * 3 - m) / 2;       // divided as whole numbers
+    float mixed = (q * 3 - m) / 2.0f;
+    u ^= u >> 13;
+    u = (u << 7) | (u >> 25);
+    int bits = (~p_X & 0xF0) | ((p_Y ^ 0x5) & 07);
+    bool odd = p_X & 1;
+    float r = from_int * 0.01f + SQ(p_R - 0.5f) + (odd ? 0.125f : -0.125f);
+    float g = mixed * 1e-2f + (float)(u % 1000u) / 1000.f + .5f * bits;
+    float PASTE(va, lue) = LONG_LINE(p_G, p_B);
+    int cut = (int)(value * 10.0f - 3.0f);
+    r += cut * (p_X > p_Y) + !odd + (p_R >= p_G && p_G != p_B || p_X == 3);
+    g += -a * 0.001f - -b * 0.002f + +cut;
+    r += (float)(-u % 7u) * 0.01f + (float)(-(uint)b >> 24) * 0.001f;
+    float third = 1 / 3 + 1.0f / 3 + 7 / 2 * 0.1f;
+    return make_float3(r, g, value + third);
+}

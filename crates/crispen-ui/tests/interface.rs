@@ -1176,10 +1176,10 @@ fn plug_ins_are_nodes_with_a_panel_of_their_own() {
             .effect()
             .map(|e| e.params.clone())
     };
-    // Add, then the first entry after the six kinds of corrector node.
+    // Add, then the first entry after the six kinds of corrector node and scripts.
     d.click(1640.0, 49.0);
     d.shot("10-add-menu");
-    d.click(1640.0, 66.0 + 24.0 * 6.5);
+    d.click(1640.0, 66.0 + 24.0 * 7.5);
     d.settle();
     d.shot("11-effect");
     assert_eq!(settings(&d).expect("an effect node is selected").len(), 0);
@@ -1220,6 +1220,65 @@ fn plug_ins_are_nodes_with_a_panel_of_their_own() {
     d.drag([147.0, 703.0], [200.0, 703.0]);
     assert!(keys(&d)[0].keys[0].value > 1.0, "{:?}", keys(&d));
     d.shot("13-effect-keyed");
+}
+
+#[test]
+fn scripts_are_nodes_with_their_own_controls() {
+    let Some(mut d) = Desk::new("scripts") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    let file = d.dir.join("Split tone.dctl");
+    let text = |more: &str| {
+        format!(
+            "DEFINE_UI_PARAMS(amount, Amount, DCTLUI_SLIDER_FLOAT, 0.5, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(middle, Middle, DCTLUI_SLIDER_FLOAT, 0.4, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(mode, Mode, DCTLUI_COMBO_BOX, 0, {{ SOFT, HARD }}, {{ Soft light, Hard light }})
+DEFINE_UI_PARAMS(shade, Shadows, DCTLUI_COLOR_PICKER, 0.1, 0.4, 0.6)
+DEFINE_UI_PARAMS(light, Highlights, DCTLUI_COLOR_PICKER, 0.9, 0.6, 0.3)
+DEFINE_UI_PARAMS(flip, Swap both, DCTLUI_CHECK_BOX, 0)
+{more}
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{{
+    float y = p_R * 0.2f + p_G * 0.7f + p_B * 0.1f;
+    float k = _clampf((y - middle) * (mode == HARD ? 20.0f : 4.0f) + 0.5f, 0.0f, 1.0f);
+    float3 c = (flip ? light : shade) * (1.0f - k) + (flip ? shade : light) * k;
+    float t = amount * 0.5f;
+    return make_float3(p_R + (c.x - 0.5f) * t, p_G + (c.y - 0.5f) * t, p_B + (c.z - 0.5f) * t);
+}}"
+        )
+    };
+    std::fs::write(&file, text("")).unwrap();
+    lock(&d.session).import_script(&file).unwrap();
+    // Add, then what follows the entry that loads another one.
+    d.click(1640.0, 49.0);
+    d.shot("14-script-menu");
+    d.click(1640.0, 66.0 + 24.0 * 7.5);
+    d.settle();
+    d.shot("15-script");
+    let t = Target::clip(d.shell.app.clip.unwrap());
+    let node = d.shell.app.node;
+    let set = |d: &Desk| {
+        let s = lock(&d.session);
+        let g = &s.project().grade(t).unwrap().graph;
+        g.node(node).unwrap().effect().unwrap().params.clone()
+    };
+    d.drag([147.0, 703.0], [200.0, 703.0]);
+    let amount = set(&d)["amount"].as_f64().unwrap();
+    assert!((0.55..1.0).contains(&amount), "{amount}");
+    // Written anew, it is read again without losing that.
+    let more = "DEFINE_UI_PARAMS(added, Added later, DCTLUI_CHECK_BOX, 1)";
+    std::fs::write(&file, text(more)).unwrap();
+    let count = |d: &Desk| {
+        let s = lock(&d.session);
+        s.luts().script("Split tone").unwrap().params.len()
+    };
+    d.click(527.0, 671.0);
+    d.settle();
+    d.shot("16-script-reloaded");
+    assert_eq!(count(&d), 7);
+    assert_eq!(set(&d)["amount"].as_f64().unwrap(), amount);
 }
 
 #[test]

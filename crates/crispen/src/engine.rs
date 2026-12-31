@@ -817,7 +817,8 @@ impl Engine {
     ) -> Vec<EffectReach> {
         let mut all = Vec::new();
         for n in nodes {
-            let Some(effect) = n.effect() else { continue };
+            let effect = n.effect().filter(|e| e.script().is_none());
+            let Some(effect) = effect else { continue };
             let keyed = n.key_input.is_some();
             let frames = self.effects.frames(effect, job, keyed);
             if !frames.is_empty() {

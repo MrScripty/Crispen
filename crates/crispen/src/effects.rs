@@ -256,6 +256,9 @@ impl Work {
                 let numbers = [self.scale.to_bits(), self.fps.to_bits()];
                 (numbers, self.frame, self.frames).hash(&mut all);
             }
+            EffectKind::Script(s, params) => {
+                (s.key, self.frame, format!("{params:?}")).hash(&mut all);
+            }
             EffectKind::Denoise(level) => level.to_bits().hash(&mut all),
         }
         let mut add = |image: &Image| {
@@ -275,7 +278,6 @@ impl Work {
         all.finish()
     }
 
-    #[cfg_attr(not(any(feature = "ofx", feature = "gpu")), expect(unused_variables))]
     fn run(&self, input: &EffectInput) -> Outcome {
         match &self.kind {
             #[cfg(feature = "ofx")]
@@ -299,6 +301,9 @@ impl Work {
                     .run(id, params, &job, &more, &mut image.pixels)
                     .map_err(|e| e.to_string())?;
                 Ok(image)
+            }
+            EffectKind::Script(s, params) => {
+                Ok(s.render(&input.picture, input.key.as_ref(), self.frame, params))
             }
             #[cfg(not(feature = "ofx"))]
             EffectKind::Plugin(_) => Err("Crispen was built without OpenFX".into()),

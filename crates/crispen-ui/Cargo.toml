@@ -14,7 +14,7 @@ path = "src/main.rs"
 default = ["ofx", "objects"]
 objects = ["crispen/objects", "crispen-rpc/objects"]
 ocio = ["crispen/ocio"]
-ofx = ["crispen/ofx", "crispen-rpc/ofx", "dep:serde_json"]
+ofx = ["crispen/ofx", "crispen-rpc/ofx"]
 oiio = ["crispen/oiio"]
 
 [dependencies]
@@ -24,13 +24,10 @@ crispen.workspace = true
 crispen-rpc.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.16"
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit = "0.30"
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

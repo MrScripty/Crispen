@@ -9,6 +9,7 @@ use crispen_core::grade::animate::{merge_params, node_param};
 use crispen_core::grade::limits;
 use crispen_core::grade::*;
 use crispen_core::scopes::Scopes;
+use crispen_core::script::{Script, Sources};
 use crispen_core::{Image, Lens, Lut, LutLibrary, NoMasks, Sizing, View};
 use crispen_io::{MediaInfo, RawSettings, StillFormat};
 use serde::{Deserialize, Serialize};
@@ -69,13 +70,15 @@ fn around(
     }
 }
 
-/// The project file: the project plus its lookup tables as `.cube` text.
+/// The project file: the project plus its lookup tables as `.cube` text, and its scripts.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectFile {
     project: Project,
     #[serde(default)]
     luts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scripts: BTreeMap<String, Sources>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     objects: Vec<SavedObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -102,9 +105,12 @@ impl Copy {
                 self.luts.get(n).expect("listed by the library").to_cube(),
             )
         });
+        let scripts = self.luts.scripts();
+        let scripts = scripts.map(|(n, s)| (n.to_owned(), s.sources.clone()));
         let file = ProjectFile {
             project: (*self.project).clone(),
             luts: luts.collect(),
+            scripts: scripts.collect(),
             objects: self.masks.save(&self.project),
             depths: self.masks.save_depths(&self.project),
         };
@@ -587,7 +593,6 @@ impl Session {
         frame: Option<u32>,
         merge: Option<&str>,
     ) -> Result<()> {
-        #[cfg(feature = "ofx")]
         if self.project.grade(t)?.graph.node(node)?.effect().is_some() {
             return self.set_effect_params(t, node, patch, frame, merge);
         }
@@ -703,10 +708,7 @@ impl Session {
         value: Option<f32>,
         interpolation: Interpolation,
     ) -> Result<()> {
-        #[cfg(feature = "ofx")]
         let effect = self.keyable_effect(t, node, path)?;
-        #[cfg(not(feature = "ofx"))]
-        let effect = None;
         self.edit(None, |p| {
             let grade = p.grade_mut(t)?;
             let slot = grade.graph.node_mut(node)?;
@@ -862,31 +864,35 @@ impl Session {
         Ok(name)
     }
 
+    pub(crate) fn library(&mut self) -> &mut LutLibrary {
+        Arc::make_mut(&mut self.luts)
+    }
+
+    /// Whether this holds for any grade of the project, those of stills included.
+    pub(crate) fn any_grade(&self, f: impl Fn(&Grade) -> bool) -> bool {
+        let p = &self.project;
+        let group = |g: &Group| f(&g.pre) || f(&g.post);
+        let clip = |c: &Clip| c.versions.iter().flat_map(Version::grades).any(&f);
+        let still =
+            |s: &Still| clip(&s.clip) || f(&s.timeline) || s.group.as_ref().is_some_and(group);
+        f(&p.timeline)
+            || p.groups.values().any(group)
+            || p.clips.iter().any(|c| clip(c))
+            || p.stills.iter().any(|s| still(s))
+    }
+
     /// Remove a table that no grade uses any more.
     pub fn remove_lut(&mut self, name: &str) -> Result<()> {
         if self.luts.get(name).is_none() {
             return Err(not_found("LUT", name));
         }
         let uses = |g: &Grade| {
-            g.graph
-                .nodes
-                .iter()
-                .filter_map(Node::corrector)
-                .any(|c| c.lut.as_ref().is_some_and(|l| l.name == name))
+            let correctors = g.graph.nodes.iter().filter_map(Node::corrector);
+            let mut luts = correctors.filter_map(|c| c.lut.as_ref());
+            luts.any(|l| l.name == name)
         };
-        let group = |g: &Group| uses(&g.pre) || uses(&g.post);
-        let p = &self.project;
-        let used = p.color.output_lut.as_deref() == Some(name)
-            || uses(&p.timeline)
-            || p.groups.values().any(group)
-            || p.clips
-                .iter()
-                .any(|c| c.versions.iter().flat_map(Version::grades).any(uses))
-            || p.stills.iter().any(|s| {
-                s.clip.versions.iter().flat_map(Version::grades).any(uses)
-                    || uses(&s.timeline)
-                    || s.group.as_ref().is_some_and(group)
-            });
+        let output = self.project.color.output_lut.as_deref() == Some(name);
+        let used = output || self.any_grade(uses);
         if used {
             return Err(Error::Invalid(format!(
                 "LUT `{name}` is still used by a grade"
@@ -916,7 +922,9 @@ impl Session {
         let mut dropped = Vec::new();
         let mut graphs = shot.graphs();
         for n in graphs.iter_mut().flat_map(|(_, g)| &mut g.nodes) {
-            if n.effect().is_some() && n.enabled {
+            // Scripts that only look at colors work in a table as well.
+            let script = n.effect().and_then(|e| luts.script(e.script()?));
+            if n.effect().is_some() && n.enabled && !script.is_some_and(|s| s.color_only) {
                 n.enabled = false;
                 dropped.push("effects");
             }
@@ -1210,6 +1218,11 @@ pub(crate) fn read_project(path: &Path) -> Result<(Project, LutLibrary, MaskLibr
     for (name, text) in file.luts {
         let lut = Lut::parse_cube(&text).map_err(|e| fail(format!("LUT `{name}`: {e}")))?;
         luts.insert(name, lut);
+    }
+    for (name, sources) in file.scripts {
+        let script = Script::build(sources);
+        let script = script.map_err(|e| fail(format!("script `{name}`: {e}")))?;
+        luts.insert_script(name, script);
     }
     // Media that moved together with the project is found next to it.
     let folder = path.parent().unwrap_or(Path::new("."));
