@@ -7,6 +7,7 @@ use rayon::prelude::*;
 use super::block::{light, output};
 use super::plan::{EffectError, EffectHost, EffectInput, EffectKind, NoEffects, Op, Pass, Plan};
 use super::point::{self, LUMA, Params, Site};
+use super::texture;
 use crate::color::transfer::{decode_rgb, encode_rgb};
 use crate::depth::DEPTH_SIZE;
 use crate::image::Image;
@@ -178,6 +179,27 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let spread = (square - y * y).max(0.0);
                 let own = spread / (spread + p.f[0]);
                 [own, y * (1.0 - own), 0.0, 1.0]
+            }
+            Op::Halve => texture::halve(src[0], x, y),
+            Op::TextureBand => {
+                let [steps, weights, above, last, ..] = p.u;
+                let own = at(0);
+                let weights = &plan.params[weights as usize..][..texture::WEIGHTS];
+                let mut sum = [0.0; 3];
+                if p.f[0] != 0.0 {
+                    let how = [p.f[0], p.f[1]];
+                    sum = texture::band(own, src[1], weights, steps, how, [x, y]);
+                }
+                if above != 0 {
+                    let more = texture::double(src[2], x, y);
+                    sum = std::array::from_fn(|c| sum[c] + more[c]);
+                }
+                if last != 0 {
+                    let [_, _, tone @ .., _] = p.f;
+                    let part = texture::tone(dot(LUMA, rgb(own)), tone);
+                    sum = std::array::from_fn(|c| own[c] + part * sum[c]);
+                }
+                with_alpha(sum, 1.0)
             }
             Op::ContrastPop => {
                 let (g, [a, b, ..]) = (rgb(at(0)), soft(1));

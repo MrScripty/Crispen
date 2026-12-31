@@ -81,6 +81,7 @@ and everything runs on the CPU.
 
 - **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
   color boost, shadows, highlights, midtone detail; contrast pop by range of brightness;
+  texture in six sizes, softer or stronger, with edges left alone;
   adaptation from one light to another by name, temperature or CIE x and y; HDR zones,
   also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
@@ -426,6 +427,11 @@ Crispen differs from Resolve on purpose here:
 - Patches: with the same source, blending came as close to the covered original as
   Resolve's Patch Replacer, on nine places in real frames. Resolve leaves finding the
   source to the user.
+- Texture uses the same filter as Resolve's Texture Pop, with the same curve. Softening all
+  sizes leaves a difference of 0.0025 on average on a test picture, where the effect is
+  about 0.016. Strengthening is about a quarter stronger than in Resolve, which mixes 20
+  levels of brightness instead of working for each pixel. Near black the two differ
+  more. Separate controls for color are missing.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp
@@ -595,6 +601,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Light rays | 3.3 ms | 7.0 ms | 17 ms |
 | Lens flare | 0.9 ms | 3.1 ms | |
+| Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
+| Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |

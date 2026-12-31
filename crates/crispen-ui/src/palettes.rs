@@ -10,7 +10,7 @@ use crispen::core::grade::{
     Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
     MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill,
     Primaries, Qualifier, QualifierMode, Rays, RgbMixer, ScreenKey, SkinSmoothing, SoftClip,
-    SpaceTransform, SteadyLight, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    SpaceTransform, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -863,8 +863,9 @@ impl App {
             WINDOWS => self.windows(ui, area, &mut c),
             OBJECT => self.object(ui, s, area, &mut c),
             6 => {
-                let rest = detail(ui, area, &mut c);
-                self.steady_light(ui, s, rest, &mut c.steady);
+                if let Some(rest) = detail(ui, area, &mut c, &mut self.texture) {
+                    self.steady_light(ui, s, rest, &mut c.steady);
+                }
             }
             7 => self.effects(ui, area, &mut c),
             KEY => self.key(ui, area, &mut c),
@@ -3425,7 +3426,7 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
 }
 
 /// Returns the room that is left.
-fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) -> Rect {
+fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<Rect> {
     let mut area = r;
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
@@ -3552,7 +3553,23 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) -> Rect {
         &number(0.0, 1.0, 1.0),
     );
     ui.d.pop_clip();
-    if heading(ui, right.take_top(22.0), "Blur and sharpen", "blur") {
+    let row = right.take_top(22.0);
+    let names = rect(row.x, row.y, row.w - 26.0, row.h);
+    for (i, name) in ["Blur and sharpen", "Texture"].into_iter().enumerate() {
+        if ui.toggle(names.column(i, 2, 6.0), name, *sizes == (i == 1)) {
+            *sizes = i == 1;
+        }
+    }
+    let reset = ui.reset([row.right() - 9.0, row.center()[1]], "blur");
+    if *sizes {
+        if reset {
+            c.texture = Texture::default();
+        }
+        right.take_top(4.0);
+        texture(ui, right, &mut c.texture);
+        return None;
+    }
+    if reset {
         c.blur = BlurSharpen::default();
     }
     let b = &mut c.blur;
@@ -3623,5 +3640,82 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) -> Rect {
         &mut c.repair.flicker,
         &number(0.0, 1.0, 0.0),
     );
-    right
+    Some(right)
+}
+
+fn texture(ui: &mut Ui, r: Rect, t: &mut Texture) {
+    let mut r = r;
+    let amount = number(0.0, 1.0, 0.2);
+    ui.slider(
+        r.take_top(24.0),
+        "Strength",
+        "texture.strength",
+        &mut t.strength,
+        &amount,
+    );
+    // All sizes move together and keep their differences.
+    let mean = t.sizes().iter().sum::<f32>() / 6.0;
+    let mut all = mean;
+    let moved = ui.slider(
+        r.take_top(24.0),
+        "All sizes",
+        "texture all",
+        &mut all,
+        &SIGNED,
+    );
+    for (label, name, v) in [
+        ("Tiny", "tiny", &mut t.tiny),
+        ("Fine", "fine", &mut t.fine),
+        ("Small", "small", &mut t.small),
+        ("Medium", "medium", &mut t.medium),
+        ("Coarse", "coarse", &mut t.coarse),
+        ("Rough", "rough", &mut t.rough),
+    ] {
+        if moved {
+            *v = (*v + all - mean).clamp(-1.0, 1.0);
+        }
+        ui.slider(
+            r.take_top(24.0),
+            label,
+            &format!("texture.{name}"),
+            v,
+            &SIGNED,
+        );
+    }
+    r.take_top(4.0);
+    let row = r.take_top(24.0);
+    for (i, (label, name, v)) in [
+        ("Shad", "shadows", &mut t.shadows),
+        ("Mid", "midtones", &mut t.midtones),
+        ("High", "highlights", &mut t.highlights),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = number(0.0, 1.0, 1.0);
+        ui.field(
+            row.column(i, 3, 8.0),
+            label,
+            &format!("texture.{name}"),
+            v,
+            &n,
+        );
+    }
+    let row = r.take_top(24.0);
+    for (i, (label, name, v, home)) in [
+        ("Midtones from", "low", &mut t.low, 0.3),
+        ("to", "high", &mut t.high, 0.7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = number(0.0, 1.0, home);
+        ui.field(
+            row.column(i, 2, 8.0),
+            label,
+            &format!("texture.{name}"),
+            v,
+            &n,
+        );
+    }
 }

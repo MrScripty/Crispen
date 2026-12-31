@@ -2694,3 +2694,56 @@ fn contrast_pop_keeps_to_its_range() {
     assert!((r - g - (r0 - g0)).abs() < 1e-3 && (g - b - (g0 - b0)).abs() < 1e-3);
     assert!((strong.at(150, 190)[0] - src.at(150, 190)[0]).abs() < 0.01);
 }
+
+#[test]
+fn texture_changes_by_its_size_and_leaves_edges() {
+    // Fine squares and broad waves of the same height, and a high edge in the middle.
+    let wave = |x: u32| (x as f32 * std::f32::consts::TAU / 64.0).sin();
+    let src = Image::from_fn(512, 1080, |x, y| {
+        let fine = if (x + y) % 2 == 0 { 0.012 } else { -0.012 };
+        let v = if x < 256 { 0.35 } else { 0.65 };
+        let v = v + if y < 540 { fine } else { 0.012 * wave(x) };
+        [v, v * 0.9, v * 0.8, 1.0]
+    });
+    let render = |f: fn(&mut Texture)| {
+        let c = edited(|c| {
+            c.color_space = Some(ColorSpace::SRGB);
+            f(&mut c.texture);
+        });
+        srgb(&c, &src)
+    };
+    let fine = |i: &Image, x| (i.at(x, 200)[0] - i.at(x + 1, 200)[0]).abs() / 0.024;
+    let broad = |i: &Image, x: u32| (i.at(x + 16, 800)[0] - i.at(x + 48, 800)[0]).abs() / 0.024;
+    let smooth = render(|t| t.tiny = -1.0);
+    assert!(fine(&smooth, 128) < 0.05, "{}", fine(&smooth, 128));
+    assert!((broad(&smooth, 64) - 1.0).abs() < 0.02);
+    let flat = render(|t| (t.medium, t.coarse, t.rough) = (-1.0, -1.0, -1.0));
+    assert!((fine(&flat, 128) - 1.0).abs() < 0.05);
+    assert!(broad(&flat, 64) < 0.5, "{}", broad(&flat, 64));
+    let strong = render(|t| t.tiny = 1.0);
+    assert!((2.0..4.5).contains(&fine(&strong, 128)));
+
+    // The edge stays where it is and as sharp as it was, without halos.
+    for i in [&smooth, &flat] {
+        for (x, want) in [(240, 0.35), (252, 0.35), (260, 0.65), (272, 0.65)] {
+            let mean = (i.at(x, 200)[0] + i.at(x + 1, 200)[0]) * 0.5;
+            assert!((mean - want).abs() < 0.008, "{x}: {mean}");
+        }
+    }
+    // It can keep to the shadows.
+    let part = render(|t| (t.tiny, t.midtones, t.low, t.high) = (-1.0, 0.0, 0.5, 0.9));
+    assert!(fine(&part, 128) < 0.05 && (fine(&part, 384) - 1.0).abs() < 0.02);
+
+    // Half as large, a picture shows the same.
+    let small = Image::from_fn(256, 540, |x, y| {
+        let [a, b] = [src.at(2 * x, 2 * y), src.at(2 * x + 1, 2 * y)];
+        std::array::from_fn(|c| (a[c] + b[c]) * 0.5)
+    });
+    let c = edited(|c| {
+        c.color_space = Some(ColorSpace::SRGB);
+        (c.texture.medium, c.texture.coarse, c.texture.rough) = (-1.0, -1.0, -1.0);
+    });
+    let small = srgb(&c, &small);
+    let there = |x: u32| small.at(x / 2, 400)[0];
+    assert!((broad(&flat, 64) - (there(80) - there(112)).abs() / 0.024).abs() < 0.1);
+}

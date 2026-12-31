@@ -1846,6 +1846,60 @@ impl ContrastPop {
 }
 
 params! {
+    /// Makes texture stronger or weaker, one size at a time, and leaves edges as they
+    /// are: skin gets smoother without looking blurred, and stone rougher without
+    /// halos. The six sizes are fractions of the picture, each twice the one before.
+    /// −1 takes a size away, 1 makes it up to four times as strong.
+    Texture {
+        /// 0..1 how much contrast still counts as texture; more is an edge. Half of it
+        /// is the difference in the node's color space.
+        strength: f32 = 0.2,
+        /// Pores and grain: about 1 pixel in HD.
+        tiny: f32 = 0.0,
+        /// Blemishes, hair: 2 pixels in HD.
+        fine: f32 = 0.0,
+        /// Wrinkles, leaves: 4 pixels in HD.
+        small: f32 = 0.0,
+        /// 8 pixels in HD.
+        medium: f32 = 0.0,
+        /// 16 pixels in HD.
+        coarse: f32 = 0.0,
+        /// Shading of faces and objects: 32 pixels in HD.
+        rough: f32 = 0.0,
+        /// 0..1 how much of it shows in the shadows,
+        shadows: f32 = 1.0,
+        midtones: f32 = 1.0,
+        highlights: f32 = 1.0,
+        /// 0..1 brightness where the midtones begin
+        low: f32 = 0.3,
+        /// and where they end.
+        high: f32 = 0.7,
+    }
+}
+
+impl Texture {
+    /// The sizes from the smallest to the largest.
+    pub fn sizes(&self) -> [f32; 6] {
+        [
+            self.tiny,
+            self.fine,
+            self.small,
+            self.medium,
+            self.coarse,
+            self.rough,
+        ]
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.strength > 0.0
+            && self.sizes().iter().any(|&v| v != 0.0)
+            && [self.shadows, self.midtones, self.highlights]
+                .iter()
+                .any(|&v| v > 0.0)
+    }
+}
+
+params! {
     /// Highlight bloom in linear light; a red-orange tint gives halation.
     Glow {
         amount: f32 = 0.0,
@@ -2346,6 +2400,7 @@ params! {
         relight: Relight = Relight::default(),
         key: KeyOutput = KeyOutput::default(),
         contrast_pop: ContrastPop = ContrastPop::default(),
+        texture: Texture = Texture::default(),
         blur: BlurSharpen = BlurSharpen::default(),
         skin: SkinSmoothing = SkinSmoothing::default(),
         dehaze: Dehaze = Dehaze::default(),
@@ -2537,6 +2592,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "relight": Relight,
         "key": KeyOutput,
         "contrast_pop": ContrastPop,
+        "texture": Texture,
         "blur": BlurSharpen,
         "skin": SkinSmoothing,
         "dehaze": Dehaze,
