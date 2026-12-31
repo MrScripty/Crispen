@@ -2605,6 +2605,51 @@ fn light_rays_carry_the_light_of_their_source() {
 }
 
 #[test]
+fn a_lens_flare_follows_its_light() {
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (110..130).contains(&x) && (90..110).contains(&y);
+        let v = if lit { 2.0 } else { 0.02 };
+        [v, v, v, 1.0]
+    });
+    let render = |change: &dyn Fn(&mut Corrector)| {
+        linear_light(&src, |c| {
+            c.flare.amount = 1.0;
+            c.flare.position = [120.0 / 480.0, 100.0 / 270.0];
+            change(c);
+        })
+    };
+    let added = |i: &Image, x: u32, y: u32| i.at(x, y)[1] - src.at(x, y)[1];
+    let plain = render(&|_| ());
+    // Brightest at the light, and a reflection on the other side of the middle.
+    assert!(added(&plain, 120, 100) > 1.0);
+    let [x, y] = [120.0 + 1.7 * 120.0, 100.0 + 1.7 * 35.0];
+    let ghost = added(&plain, x as u32, y as u32) - added(&plain, x as u32 + 20, y as u32);
+    assert!(ghost > 0.05, "{ghost}");
+
+    // Only as bright as the light in the picture, and gone when that is dark.
+    let lit = render(&|c| c.flare.from_light = true);
+    let ratio = added(&lit, 300, 150) / added(&plain, 300, 150);
+    assert!((1.2..2.05).contains(&ratio), "{ratio}");
+    let dark = render(&|c| {
+        (c.flare.from_light, c.flare.position) = (true, [0.8, 0.8]);
+    });
+    assert!(added(&dark, 384, 216) < 0.1);
+
+    // With a tracked window, it goes along and is not cut off by it.
+    let windowed = render(&|c| {
+        (c.flare.follow_window, c.flare.position) = (true, [0.9, 0.9]);
+        c.windows.push(Window {
+            center: [120.0 / 480.0, 100.0 / 270.0],
+            size: [0.05, 0.05],
+            ..Window::default()
+        });
+    });
+    for (x, y) in [(120, 100), (300, 150), (x as u32, y as u32)] {
+        assert!((added(&windowed, x, y) - added(&plain, x, y)).abs() < 1e-3);
+    }
+}
+
+#[test]
 fn contrast_pop_keeps_to_its_range() {
     // Fields of rising brightness with fine structure, then a plain edge below.
     let src = Image::from_fn(480, 200, |x, y| {

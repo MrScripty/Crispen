@@ -100,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("light rays", |c| {
             (c.rays.amount, c.rays.threshold) = (1.0, 0.0)
         }),
+        ("lens flare", |c| c.flare.amount = 1.0),
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("patch", |c| {

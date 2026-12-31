@@ -508,6 +508,16 @@ fn every_tool_matches_the_reference() {
             (c.rays.from_key, c.rays.shimmer) = (true, 0.6);
             c.windows.push(Window::default());
         }),
+        Case::new("lens flare", |c| c.flare.amount = 1.0),
+        Case::new("flare of an old lens in the light of the picture", |c| {
+            c.flare = Flare::looks()[3].1.clone();
+            (c.flare.amount, c.flare.from_light) = (2.0, true);
+        }),
+        Case::new("anamorphic flare at a window", |c| {
+            c.flare = Flare::looks()[2].1.clone();
+            (c.flare.amount, c.flare.follow_window) = (1.0, true);
+            c.windows.push(Window::default());
+        }),
         Case::new("glow", |c| (c.glow.amount, c.glow.threshold) = (0.6, 0.0)),
         Case::new("film look", |c| {
             let f = &mut c.film;

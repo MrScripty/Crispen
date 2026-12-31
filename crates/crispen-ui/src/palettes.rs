@@ -6,11 +6,11 @@ use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, ColorSlice, ColorWarper, ContrastPop, Corrector, Curve,
-    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels,
-    HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES,
-    MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries,
-    Qualifier, QualifierMode, Rays, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
-    SteadyLight, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare, Ghost, GhostShape,
+    Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
+    MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill,
+    Primaries, Qualifier, QualifierMode, Rays, RgbMixer, ScreenKey, SkinSmoothing, SoftClip,
+    SpaceTransform, SteadyLight, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -446,9 +446,6 @@ fn film_looks() -> [(&'static str, FilmLook, [f32; 3]); 4] {
 
 fn light_rays(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     let mut r = r;
-    if heading(ui, r.take_top(22.0), "Light rays", "light rays") {
-        c.rays = Rays::default();
-    }
     let mut left = r.take_left(r.w * 0.5 - 10.0);
     r.take_left(20.0);
     let mut right = r;
@@ -509,6 +506,10 @@ fn light_rays(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         }
     }
     let row = right.take_top(24.0);
+    if !l.parallel {
+        ui.check(row, "Along with the window", &mut l.follow_window);
+    }
+    let row = right.take_top(24.0);
     ui.check(row, "Only from what the key selects", &mut l.from_key);
     for (label, path, v, n) in [
         ("Shimmer", "shimmer", &mut l.shimmer, UNIT),
@@ -525,6 +526,202 @@ fn light_rays(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         (2, "Speed", "speed", &mut l.speed, number(0.0, 16.0, 0.3)),
     ] {
         ui.field(row.column(i, 3, 8.0), label, &format!("rays.{path}"), v, &n);
+    }
+}
+
+fn lens_flare(ui: &mut Ui, r: Rect, l: &mut Flare, chosen: &mut usize) {
+    let mut r = r;
+    let row = r.take_top(24.0);
+    for (i, (name, look)) in Flare::looks().into_iter().enumerate() {
+        let same = Flare {
+            amount: l.amount,
+            position: l.position,
+            center: l.center,
+            follow_window: l.follow_window,
+            from_light: l.from_light,
+            ..look
+        };
+        if ui.toggle(row.column(i, 4, 6.0), name, *l == same) {
+            let amount = if l.amount > 0.0 { l.amount } else { 1.0 };
+            *l = Flare { amount, ..same };
+        }
+    }
+    r.take_top(2.0);
+    let mut area = r.take_top(150.0);
+    let mut left = area.take_left(area.w * 0.5 - 10.0);
+    area.take_left(20.0);
+    let mut right = area;
+    for (label, path, v, n) in [
+        ("Amount", "amount", &mut l.amount, number(0.0, 4.0, 0.0)),
+        ("Size", "size", &mut l.size, number(0.05, 4.0, 1.0)),
+        ("Glare", "glare", &mut l.glare, number(0.0, 0.5, 0.04)),
+        ("Spot", "spot", &mut l.spot, number(0.0, 8.0, 1.5)),
+        ("Star", "star", &mut l.star, number(0.0, 8.0, 1.0)),
+        ("Streak", "streak", &mut l.streak, number(0.0, 8.0, 0.0)),
+    ] {
+        ui.slider(left.take_top(25.0), label, &format!("flare.{path}"), v, &n);
+    }
+    let row = right.take_top(25.0);
+    for (i, name) in ["X", "Y"].into_iter().enumerate() {
+        let place = number(-4.0, 5.0, 0.25).decimals(3).speed(0.001);
+        let path = format!("flare.position.{i}");
+        ui.field(
+            row.column(i, 2, 10.0),
+            name,
+            &path,
+            &mut l.position[i],
+            &place,
+        );
+    }
+    let row = right.take_top(25.0);
+    ui.check(row.column(0, 2, 6.0), "At the window", &mut l.follow_window);
+    ui.check(row.column(1, 2, 6.0), "Lit by picture", &mut l.from_light);
+    let mut blades = l.blades as f32;
+    let row = right.take_top(25.0);
+    for (i, label, path, v, n) in [
+        (
+            0,
+            "Blades",
+            "blades",
+            &mut blades,
+            number(3.0, 18.0, 6.0).decimals(0).speed(0.05),
+        ),
+        (
+            1,
+            "Turn",
+            "rotation",
+            &mut l.rotation,
+            number(-180.0, 180.0, 10.0).decimals(0).speed(0.3),
+        ),
+        (2, "Uneven", "uneven", &mut l.uneven, UNIT),
+    ] {
+        ui.field(
+            row.column(i, 3, 8.0),
+            label,
+            &format!("flare.{path}"),
+            v,
+            &n,
+        );
+    }
+    l.blades = blades.round() as u32;
+    let row = right.take_top(25.0);
+    let size = number(0.0, 4.0, 0.35).speed(0.002);
+    for (i, label, path, v, n) in [
+        (0, "Rays", "star_size", &mut l.star_size, size),
+        (
+            1,
+            "Line",
+            "streak_size",
+            &mut l.streak_size,
+            number(0.0, 4.0, 0.8).speed(0.002),
+        ),
+        (
+            2,
+            "Wide",
+            "stretch",
+            &mut l.stretch,
+            number(0.2, 5.0, 1.0).speed(0.004),
+        ),
+    ] {
+        ui.field(
+            row.column(i, 3, 8.0),
+            label,
+            &format!("flare.{path}"),
+            v,
+            &n,
+        );
+    }
+    let tint = number(0.0, 2.0, 1.0).speed(0.004);
+    for (name, color) in [
+        ("color", &mut l.color),
+        ("streak_color", &mut l.streak_color),
+    ] {
+        let row = right.take_top(25.0);
+        for (i, label) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            let label = if name == "color" {
+                label
+            } else {
+                ["Line R", "G", "B"][i]
+            };
+            let path = format!("flare.{name}.{i}");
+            ui.field(row.column(i, 3, 8.0), label, &path, &mut color[i], &tint);
+        }
+    }
+
+    r.take_top(4.0);
+    let mut row = r.take_top(24.0);
+    ui.d.text(row.take_left(72.0), "Reflection", NORMAL, TEXT, Align::Left);
+    let buttons = row.take_right(130.0);
+    *chosen = (*chosen).min(l.ghosts.len().saturating_sub(1));
+    for i in 0..l.ghosts.len() {
+        let cell = row.take_left(26.0);
+        let cell = rect(cell.x, cell.y, cell.w - 3.0, cell.h);
+        if ui.toggle(cell, &(i + 1).to_string(), i == *chosen) {
+            *chosen = i;
+        }
+    }
+    let room = l.ghosts.len() < Flare::MAX_GHOSTS;
+    if ui.button_if(buttons.column(0, 2, 6.0), "Add", room) {
+        l.ghosts.push(Ghost::default());
+        *chosen = l.ghosts.len() - 1;
+    }
+    if ui.button_if(buttons.column(1, 2, 6.0), "Remove", !l.ghosts.is_empty()) {
+        l.ghosts.remove(*chosen);
+        *chosen = chosen.saturating_sub(1);
+    }
+    let Some(g) = l.ghosts.get_mut(*chosen) else {
+        return;
+    };
+    r.take_top(3.0);
+    let row = r.take_top(24.0);
+    for (i, (name, shape)) in [
+        ("Disc", GhostShape::Disc),
+        ("Blades", GhostShape::Blades),
+        ("Corona", GhostShape::Corona),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if ui.toggle(row.column(i, 6, 6.0), name, g.shape == shape) {
+            g.shape = shape;
+        }
+    }
+    for (i, label) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        let path = format!("flare.ghosts.{chosen}.color.{i}");
+        ui.field(
+            row.column(i + 3, 6, 10.0),
+            label,
+            &path,
+            &mut g.color[i],
+            &tint,
+        );
+    }
+    let rows = [r.take_top(24.0), r.take_top(24.0)];
+    let light = || number(0.0, 4.0, 0.05).decimals(3).speed(0.0005);
+    for (i, (label, path, v, n)) in [
+        (
+            "Place",
+            "position",
+            &mut g.position,
+            number(-4.0, 6.0, 2.0).speed(0.004),
+        ),
+        (
+            "Size",
+            "size",
+            &mut g.size,
+            number(0.001, 2.0, 0.1).decimals(3).speed(0.0005),
+        ),
+        ("Middle", "middle", &mut g.middle, light()),
+        ("Edge", "edge", &mut g.edge, light()),
+        ("Soft", "softness", &mut g.softness, number(0.0, 1.0, 0.15)),
+        ("Rainbow", "rainbow", &mut g.rainbow, SIGNED),
+        ("Cut", "cut", &mut g.cut, SIGNED),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("flare.ghosts.{chosen}.{path}");
+        ui.field(rows[i / 4].column(i % 4, 4, 10.0), label, &path, v, &n);
     }
 }
 
@@ -655,7 +852,7 @@ impl App {
             6 => spaces(ui, s, area, &mut c),
             7 => self.raw(ui, s, area),
             8 => film(ui, area, &mut c),
-            _ => light_rays(ui, area, &mut c),
+            _ => self.lights(ui, area, &mut c),
         }
         let area = body(r);
         match self.secondary {
@@ -1696,6 +1893,31 @@ impl App {
         }
         if remove {
             c.windows.remove(i);
+        }
+    }
+
+    fn lights(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        let mut row = r.take_top(24.0);
+        let reset = row.take_right(80.0);
+        row.take_right(10.0);
+        for (i, name) in ["Light rays", "Lens flare"].into_iter().enumerate() {
+            if ui.toggle(row.column(i, 2, 6.0), name, self.light_tool == i) {
+                self.light_tool = i;
+            }
+        }
+        let reset = ui.button(reset, "Reset");
+        r.take_top(4.0);
+        if self.light_tool == 0 {
+            light_rays(ui, r, c);
+            if reset {
+                c.rays = Rays::default();
+            }
+        } else {
+            lens_flare(ui, r, &mut c.flare, &mut self.ghost);
+            if reset {
+                c.flare = Flare::default();
+            }
         }
     }
 

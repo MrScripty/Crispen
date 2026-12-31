@@ -143,6 +143,25 @@ block! {
 }
 
 block! {
+    /// A lens flare, followed by its ghosts. Lengths are in pixels.
+    flare, "FL" {
+        PLACE: 2,
+        // Direction to the middle of the lens.
+        WAY: 2,
+        COLOR: 3, GLARE: 1, SPOT: 1, SPOT_SIZE: 1, STAR: 1, STAR_SIZE: 1,
+        RAYS: 1, UNEVEN: 1, BLADES: 1, TURN: 1,
+        STREAK: 3, STREAK_SIZE: 1, STRETCH: 1, COUNT: 1,
+    }
+}
+
+block! {
+    ghost, "G" {
+        SHAPE: 1, PLACE: 2, RADIUS: 1, COLOR: 3, MIDDLE: 1, EDGE: 1, SOFT: 1,
+        RAINBOW: 1, CUT: 1,
+    }
+}
+
+block! {
     /// Source to timeline.
     input, "I" { TF: 9, MATRIX: 9, TL_TF: 9, BYPASS: 1, }
 }
@@ -238,6 +257,8 @@ pub fn wgsl_constants() -> String {
     emit(light::PREFIX, light::SLOTS, light::LEN);
     emit(node::PREFIX, node::SLOTS, node::LEN);
     emit(film::PREFIX, film::SLOTS, film::LEN);
+    emit(flare::PREFIX, flare::SLOTS, flare::LEN);
+    emit(ghost::PREFIX, ghost::SLOTS, ghost::LEN);
     emit(stroke::PREFIX, stroke::SLOTS, stroke::LEN);
     emit(window::PREFIX, window::SLOTS, window::LEN);
     emit(input::PREFIX, input::SLOTS, input::LEN);
