@@ -100,7 +100,7 @@ static int keyer(const char *action, void *effect, void *in, void *out) {
         return 0;
     }
     if (!strcmp(action, "OfxImageEffectActionGetClipPreferences")) {
-        set_string(out, "OfxImageEffectPropPreMultiplication", 0, "OfxImagePreMultiplied");
+        set_string(out, "OfxImageEffectPropPreMultiplication", 0, "OfxImageAlphaPremultiplied");
         return 0;
     }
     if (!strcmp(action, "OfxImageEffectActionGetFramesNeeded")) {

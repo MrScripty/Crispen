@@ -18,7 +18,7 @@ use crate::context::{Context, GpuError};
 use crate::denoise::Seen;
 use crate::prores::ProRes;
 use crate::staging::Staging;
-use crate::trouble::DeviceExt as _;
+use crate::trouble::{DeviceExt as _, Watch};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
@@ -637,7 +637,7 @@ impl Renderer {
         effects: &mut dyn GpuEffects,
     ) -> Result<Frame, GpuError> {
         let watch = self.ctx.watch();
-        let done = self.submit(plan, sources, effects);
+        let done = self.submit(plan, sources, effects, watch);
         self.ctx.check(watch).inspect_err(|_| self.clear())?;
         done
     }
@@ -647,6 +647,7 @@ impl Renderer {
         plan: &Plan,
         sources: &[&Source],
         effects: &mut dyn GpuEffects,
+        watch: Watch,
     ) -> Result<Frame, GpuError> {
         let fits =
             |(f, s): (&SourceFrame, &&Source)| plan.textures[f.texture] == [s.width, s.height];
@@ -718,6 +719,8 @@ impl Renderer {
                         key: call.key.map(|id| self.read(&frame(id))).transpose()?,
                         others: others.collect::<Result<_, GpuError>>()?,
                     };
+                    // An effect may take long, and may keep what it finds for a picture.
+                    self.ctx.check(watch)?;
                     let image = effects.run(call, input)?;
                     if [image.width, image.height] != [w, h] {
                         return Err(GpuError::BadPixels);
