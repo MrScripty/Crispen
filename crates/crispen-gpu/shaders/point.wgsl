@@ -781,6 +781,33 @@ fn hash3(p: vec2<i32>, seed: u32) -> vec3<f32> {
     return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0 - 0.5;
 }
 
+fn cloud_layer(p: vec3<f32>, around: i32, seed: u32) -> f32 {
+    let cell = floor(p);
+    var t = p - cell;
+    t = t * t * (3.0 - 2.0 * t);
+    let c = vec3<i32>(cell);
+    var sheets: array<f32, 2>;
+    for (var k = 0; k < 2; k++) {
+        var rows: array<f32, 2>;
+        for (var j = 0; j < 2; j++) {
+            var x = vec2<i32>(c.x, c.x + 1);
+            if around > 0 { x = ((x % around) + around) % around; }
+            let s = u32(c.z + k) ^ seed;
+            rows[j] = mix(hash3(vec2<i32>(x.x, c.y + j), s).x, hash3(vec2<i32>(x.y, c.y + j), s).x, t.x);
+        }
+        sheets[k] = mix(rows[0], rows[1], t.y);
+    }
+    return mix(sheets[0], sheets[1], t.z);
+}
+
+// Uneven haze, 0..1, that changes with the third coordinate. The first repeats after
+// `around` steps, unless that is 0.
+fn clouds(p: vec3<f32>, around: i32) -> f32 {
+    let coarse = cloud_layer(p, around, 0x5bd10000u);
+    let fine = cloud_layer(p * 2.0, around * 2, 0x2f7a0000u);
+    return clamp(0.5 + 1.4 * coarse + 0.7 * fine, 0.0, 1.0);
+}
+
 fn grain(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     let uv = site / max(P[b + N_GRAIN_SIZE] * height, 1.0);
     let i = vec2<i32>(floor(uv));

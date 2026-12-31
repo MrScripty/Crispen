@@ -9,7 +9,7 @@ use crispen::core::grade::{
     Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels,
     HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES,
     MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries,
-    Qualifier, QualifierMode, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
+    Qualifier, QualifierMode, Rays, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
     SteadyLight, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
@@ -29,8 +29,8 @@ use crate::theme::*;
 use crate::ui::{Cursor, Number, Ui, id, number};
 use crate::viewer::Picker;
 
-const PRIMARY: [&str; 9] = [
-    "Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Space", "Raw", "Film",
+const PRIMARY: [&str; 10] = [
+    "Wheels", "Bars", "Log", "HDR", "Mixer", "Slice", "Space", "Raw", "Film", "Light",
 ];
 const SECONDARY: [&str; 11] = [
     "Curves",
@@ -49,6 +49,7 @@ pub(crate) const WINDOWS: usize = 4;
 pub(crate) const OBJECT: usize = 5;
 pub(crate) const KEY: usize = 8;
 pub(crate) const DEPTH: usize = 10;
+pub(crate) const LIGHT: usize = 9;
 
 const HALATION: Glow = Glow {
     amount: 0.35,
@@ -443,6 +444,90 @@ fn film_looks() -> [(&'static str, FilmLook, [f32; 3]); 4] {
     ]
 }
 
+fn light_rays(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut r = r;
+    if heading(ui, r.take_top(22.0), "Light rays", "light rays") {
+        c.rays = Rays::default();
+    }
+    let mut left = r.take_left(r.w * 0.5 - 10.0);
+    r.take_left(20.0);
+    let mut right = r;
+    let l = &mut c.rays;
+    for (label, path, v, n) in [
+        ("Amount", "amount", &mut l.amount, number(0.0, 8.0, 0.0)),
+        (
+            "Threshold",
+            "threshold",
+            &mut l.threshold,
+            number(-4.0, 6.0, 2.0).decimals(1),
+        ),
+        ("Length", "length", &mut l.length, number(0.0, 2.0, 0.7)),
+        ("Fade", "fade", &mut l.fade, number(0.0, 1.0, 0.5)),
+        (
+            "Soften",
+            "soften",
+            &mut l.soften,
+            number(0.0, 0.1, 0.004).decimals(3),
+        ),
+    ] {
+        ui.slider(left.take_top(26.0), label, &format!("rays.{path}"), v, &n);
+    }
+    let row = left.take_top(26.0);
+    for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        ui.field(
+            row.column(i, 3, 8.0),
+            name,
+            &format!("rays.tint.{i}"),
+            &mut l.tint[i],
+            &number(0.0, 2.0, 1.0).speed(0.004),
+        );
+    }
+
+    let row = right.take_top(24.0);
+    if ui.toggle(row.column(0, 2, 6.0), "From a place", !l.parallel) {
+        l.parallel = false;
+    }
+    if ui.toggle(row.column(1, 2, 6.0), "Parallel", l.parallel) {
+        l.parallel = true;
+    }
+    right.take_top(4.0);
+    let row = right.take_top(24.0);
+    if l.parallel {
+        let turn = number(-180.0, 180.0, 0.0).decimals(1);
+        ui.slider(row, "Angle", "rays.angle", &mut l.angle, &turn);
+    } else {
+        for (i, name) in ["X", "Y"].into_iter().enumerate() {
+            let place = number(-4.0, 5.0, [0.5, 0.0][i]).decimals(3).speed(0.001);
+            let path = format!("rays.position.{i}");
+            ui.field(
+                row.column(i, 2, 10.0),
+                name,
+                &path,
+                &mut l.position[i],
+                &place,
+            );
+        }
+    }
+    let row = right.take_top(24.0);
+    ui.check(row, "Only from what the key selects", &mut l.from_key);
+    for (label, path, v, n) in [
+        ("Shimmer", "shimmer", &mut l.shimmer, UNIT),
+        ("Haze", "haze", &mut l.haze, UNIT),
+    ] {
+        ui.slider(right.take_top(26.0), label, &format!("rays.{path}"), v, &n);
+    }
+    let row = right.take_top(26.0);
+    let beam = number(0.0005, 0.5, 0.01).decimals(3).speed(0.0002);
+    let cloud = number(0.01, 4.0, 0.3).speed(0.002);
+    for (i, label, path, v, n) in [
+        (0, "Beams", "shimmer_size", &mut l.shimmer_size, beam),
+        (1, "Clouds", "haze_size", &mut l.haze_size, cloud),
+        (2, "Speed", "speed", &mut l.speed, number(0.0, 16.0, 0.3)),
+    ] {
+        ui.field(row.column(i, 3, 8.0), label, &format!("rays.{path}"), v, &n);
+    }
+}
+
 fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     let mut r = r;
     let row = r.take_top(24.0);
@@ -569,7 +654,8 @@ impl App {
             }
             6 => spaces(ui, s, area, &mut c),
             7 => self.raw(ui, s, area),
-            _ => film(ui, area, &mut c),
+            8 => film(ui, area, &mut c),
+            _ => light_rays(ui, area, &mut c),
         }
         let area = body(r);
         match self.secondary {

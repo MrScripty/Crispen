@@ -1857,6 +1857,45 @@ params! {
 }
 
 params! {
+    /// Rays that stream out of bright places, as sunlight does through haze, clouds or
+    /// a window. They are added in linear light.
+    Rays {
+        /// Brightness of the rays. The longer they are, the more a light spreads.
+        amount: f32 = 0.0,
+        /// Stops above mid grey from which on something sends out rays.
+        threshold: f32 = 2.0,
+        /// Where the rays come from, as fractions of the picture. It may lie outside.
+        position: [f32; 2] = [0.5, 0.0],
+        /// All rays go the same way, by `angle`, instead of away from `position`.
+        parallel: bool = false,
+        /// Degrees: 0 falls straight down, 90 to the left and -90 to the right.
+        angle: f32 = 0.0,
+        /// In picture heights.
+        length: f32 = 0.7,
+        /// 0..1, the part of their length over which rays fade out. At 0 they keep the
+        /// shape of their source to the end.
+        fade: f32 = 0.5,
+        /// Blurs the rays, as a fraction of the picture's height.
+        soften: f32 = 0.004,
+        tint: [f32; 3] = [1.0, 1.0, 1.0],
+        /// Only what the node's key selects sends out rays, and these fall on the whole
+        /// picture. Without it, rays end where the key does.
+        from_key: bool = false,
+        /// 0..1, splits the light into single beams that come and go.
+        shimmer: f32 = 0.0,
+        /// Width of the beams: a part of the full circle, or of the picture's height if
+        /// they are parallel.
+        shimmer_size: f32 = 0.01,
+        /// 0..1, how uneven the haze is that the rays light up.
+        haze: f32 = 0.0,
+        /// Size of clouds in the haze, as a fraction of the picture's height.
+        haze_size: f32 = 0.3,
+        /// How often beams and haze change in 24 frames.
+        speed: f32 = 0.3,
+    }
+}
+
+params! {
     /// Evens out blemishes and blotches and keeps the fine texture of skin. Meant
     /// for a node that is limited to a face; edges and strong features stay.
     SkinSmoothing {
@@ -2149,6 +2188,7 @@ params! {
         dehaze: Dehaze = Dehaze::default(),
         lens_blur: LensBlur = LensBlur::default(),
         glow: Glow = Glow::default(),
+        rays: Rays = Rays::default(),
         mist: Mist = Mist::default(),
         film: FilmLook = FilmLook::default(),
         grain: Grain = Grain::default(),
@@ -2333,6 +2373,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "dehaze": Dehaze,
         "lens_blur": LensBlur,
         "glow": Glow,
+        "rays": Rays,
         "mist": Mist,
         "film": FilmLook,
         "grain": Grain,

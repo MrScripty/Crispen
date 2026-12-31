@@ -652,6 +652,41 @@ fn a_color_is_picked_for_others_to_come_closer_to() {
 }
 
 #[test]
+fn light_rays_come_from_where_they_are_dragged() {
+    let Some(mut d) = Desk::new("rays") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(415.0, 635.0);
+
+    d.drag([122.0, 694.0], [150.0, 694.0]);
+    let r = d.grade().rays;
+    assert!(r.amount > 0.5, "{r:?}");
+    lock(&d.session)
+        .set_params(
+            Target::clip(1),
+            1,
+            &serde_json::json!({"rays": {"amount": 1.5, "threshold": 0.5, "shimmer": 0.7}}),
+            None,
+        )
+        .unwrap();
+    d.settle();
+    // From the top of the picture to where the sun is.
+    d.drag([742.0, 71.0], [936.0, 222.0]);
+    d.settle();
+    d.shot("32-light-rays");
+    let [x, y] = d.grade().rays.position;
+    assert!(
+        (x - 0.757).abs() < 0.03 && (y - 0.356).abs() < 0.03,
+        "{x} {y}"
+    );
+    d.click(560.0, 693.0);
+    assert!(d.grade().rays.parallel);
+    d.shot("32-parallel-rays");
+}
+
+#[test]
 fn a_film_look_is_chosen_and_changed() {
     let Some(mut d) = Desk::new("film") else {
         return;
