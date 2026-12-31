@@ -1504,6 +1504,8 @@ params! {
         /// Select and follow with a larger network, which outlines more things correctly
         /// and takes longer. Outlines that are there already stay as they are.
         better: bool = false,
+        /// Find hair and other fine edges with a neural network.
+        hair: bool = false,
         /// The points the object was selected with.
         points: Vec<ObjectPoint> = Vec::new(),
         /// The frame that `points` belong to.

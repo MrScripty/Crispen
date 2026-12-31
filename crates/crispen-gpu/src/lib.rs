@@ -3,6 +3,7 @@
 mod context;
 mod denoise;
 mod depth;
+mod edges;
 mod encoder;
 mod layers;
 mod memory;

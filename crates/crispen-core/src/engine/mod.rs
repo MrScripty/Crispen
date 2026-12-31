@@ -2,7 +2,9 @@
 
 pub mod block;
 pub mod cpu;
+pub mod edges;
 pub mod plan;
 pub mod point;
 mod shape;
+pub mod tiles;
 mod tone_curves;

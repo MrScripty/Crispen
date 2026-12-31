@@ -91,7 +91,8 @@ and everything runs on the CPU.
   curve and gradient windows, soft inside and outside by different widths where drawn,
   that follow what is under them, also in perspective, and change their outline over
   time; objects selected with a click and
-  followed through the shot, also after they were hidden; the skin, eyes or lips of a
+  followed through the shot, also after they were hidden, with a network for the edge of
+  hair; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
   in keys, objects and depth; a key as the transparency of the finished picture; a
@@ -187,6 +188,10 @@ which is optional: `make better-model` or `crispen-models better` downloads it. 
 people selected with the same clicks, about three were outlined badly, against six with
 the small one. It is slower, and finds hidden people again about as well as the small one,
 so it can pay to select with it and turn it off to follow.
+
+**Hair** in the Object tab finds single strands and other fine edges with a small network
+that is part of Crispen; [docs/hair-network.md](docs/hair-network.md) tells how it was
+made. It adds about 7 ms to a frame at HD and 20 ms at UHD.
 
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
@@ -458,9 +463,12 @@ Crispen differs from Resolve on purpose here:
   one key in one shot. The post-filter of objects and depth ranges is Edge fit.
 - Hair: on ten drawn heads with loose hair, whose exact transparency is known, a matte
   along the edge was off by 8.2 percent on average with Crispen's smaller network and
-  7.3 with Resolve's Magic Mask in its Better mode. With the post-filter at full
-  strength Crispen also came to 7.3, but Resolve still drew single strands more
-  exactly. Drawn hair is simpler than real hair.
+  7.3 with Resolve's Magic Mask in its Better mode. With Hair turned on it came to 5.0.
+  On 17 generated pictures of people that the network had not seen, the middle error was
+  3.6 percent without Hair, 2.5 with it and 2.7 in Resolve, and Crispen came closer than
+  Resolve on 12 of them. In 13 real clips the edges flickered a little less than in
+  Resolve. Faint lines near a person, such as twigs or a tent's edge, are
+  sometimes taken for hair, and dark sunglasses can get a hole.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
@@ -586,6 +594,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
 | Skin smoothing | 2.3 ms | 14 ms | 67 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
+| Object mask | 1.7 ms | 4.3 ms | 16 ms |
+| Object mask with Hair | 8.3 ms | 24 ms | 79 ms |
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |

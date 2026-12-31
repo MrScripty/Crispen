@@ -1525,6 +1525,13 @@ fn an_object_is_graded_alone_after_a_click() {
     assert!(changed(0.32, 0.53));
     assert!(!changed(0.5, 0.52) && !changed(0.31, 0.75));
     assert_eq!(d.grade().object.points.len(), 1);
+    assert!(!d.grade().object.hair);
+    // "Hair" keeps the object.
+    d.click(1171.0, 671.0);
+    d.settle();
+    d.shot("25-object-hair");
+    let object = d.grade().object;
+    assert!(object.hair && object.points.len() == 1);
 }
 
 #[cfg(feature = "objects")]
