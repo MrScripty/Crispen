@@ -65,7 +65,7 @@ gamuts! {
     DjiD, "dji-d-gamut", "DJI D-Gamut", [0.71, 0.31], [0.21, 0.88], [0.09, -0.08], D65;
 }
 
-const BRADFORD: Mat3 = [
+pub(super) const BRADFORD: Mat3 = [
     [0.8951, 0.2664, -0.1614],
     [-0.7502, 1.7135, 0.0367],
     [0.0389, -0.0685, 1.0296],
@@ -86,10 +86,16 @@ pub fn rgb_to_xyz([r, g, b, w]: [[f64; 2]; 4]) -> Mat3 {
 
 /// Bradford chromatic adaptation between two white points given in XYZ.
 pub fn adaptation(src: [f64; 3], dst: [f64; 3]) -> Mat3 {
-    let s = mul_vec(&BRADFORD, src);
-    let d = mul_vec(&BRADFORD, dst);
+    adaptation_by(&BRADFORD, src, dst)
+}
+
+/// Chromatic adaptation between two white points given in XYZ, where `cones` turns XYZ
+/// into what the eye scales by itself.
+pub fn adaptation_by(cones: &Mat3, src: [f64; 3], dst: [f64; 3]) -> Mat3 {
+    let s = mul_vec(cones, src);
+    let d = mul_vec(cones, dst);
     let scale = diag([d[0] / s[0], d[1] / s[1], d[2] / s[2]]);
-    mul(&inverse(&BRADFORD), &mul(&scale, &BRADFORD))
+    mul(&inverse(cones), &mul(&scale, cones))
 }
 
 impl Gamut {

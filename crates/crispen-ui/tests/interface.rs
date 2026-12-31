@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crispen::core::color::{ColorSpace, Transfer};
+use crispen::core::color::{ColorSpace, LightSource, Transfer};
 use crispen::core::grade::{Corrector, KeyShape, QualifierMode, WindowShape};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
@@ -311,6 +311,32 @@ fn every_panel_draws_and_edits_reach_the_project() {
     }
     d.shell.app.primary = 6;
     d.shot("02-6-space");
+
+    // From the light of a bulb to a temperature. The list opens upward.
+    d.click(85.0, 825.0);
+    d.shot("02-6-lights");
+    d.click(85.0, 255.0);
+    let light = |d: &Desk| {
+        (
+            d.grade().adaptation.from.light,
+            d.grade().adaptation.to.light,
+        )
+    };
+    assert_eq!(light(&d), (LightSource::A, LightSource::D65));
+    lock(&d.session)
+        .set_params(
+            Target::clip(1),
+            1,
+            &serde_json::json!({"adaptation": {"to": {"light": "temperature"}},
+                "contrast_pop": {"amount": 0.4, "low": 0.0}}),
+            None,
+        )
+        .unwrap();
+    d.shell.app.secondary = 7;
+    d.shot("02-6-adapted");
+    lock(&d.session).undo();
+    lock(&d.session).undo();
+    assert_eq!(d.grade(), Corrector::default());
     for i in 6..11 {
         d.shell.app.primary = 0;
         d.shell.app.secondary = i;

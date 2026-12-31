@@ -98,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("lens blur", |c| c.lens_blur.radius = 0.02),
         ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
+        ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("patch", |c| {
             c.patch.enabled = true;
             c.windows.push(Default::default());

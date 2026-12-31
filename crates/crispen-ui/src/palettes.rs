@@ -1,16 +1,16 @@
 //! The grading tools. Each palette edits a copy of the node's parameters;
 //! the caller stores it when something changed.
 
-use crispen::core::color::Gamut;
 use crispen::core::color::render::{ToneScale, neutral_render};
+use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
-    BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
-    EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves,
-    KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist,
-    MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode,
-    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, SteadyLight, WarpPin, Wheel,
-    Window, WindowMode, WindowShape,
+    Adaptation, BlendMode, BlurSharpen, ColorSlice, ColorWarper, ContrastPop, Corrector, Curve,
+    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels,
+    HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES,
+    MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries,
+    Qualifier, QualifierMode, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
+    SteadyLight, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -276,7 +276,7 @@ fn primary_fields(ui: &mut Ui, top: Rect, bottom: Rect, p: &mut Primaries) {
 }
 
 /// The color space that a node works in, and the one that it leaves the picture in.
-fn spaces(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+fn spaces(ui: &mut Ui, s: &Session, r: Rect, c: &mut Corrector) {
     let mut left = r.column(0, 2, 24.0);
     if heading(ui, left.take_top(22.0), "Working space", "color space") {
         c.color_space = None;
@@ -288,6 +288,8 @@ fn spaces(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         "The picture returns to the timeline's space.",
         Align::Left,
     );
+    left.take_top(12.0);
+    adaptation(ui, left, &mut c.adaptation);
 
     let mut right = r.column(1, 2, 24.0);
     if heading(
@@ -322,6 +324,84 @@ fn spaces(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     );
     if c.transform.is_some() || t != SpaceTransform::default() {
         c.transform = Some(t);
+    }
+    right.take_top(5.0);
+    if heading(ui, right.take_top(22.0), "LUT", "lut") {
+        c.lut = None;
+    }
+    let names: Vec<String> = std::iter::once("None".to_owned())
+        .chain(s.luts().names().map(|n| n.to_string()))
+        .collect();
+    let shown = c.lut.as_ref().map_or("None".to_owned(), |l| l.name.clone());
+    let now = names.iter().position(|n| *n == shown);
+    if let Some(i) = ui.dropdown(
+        right.take_top(24.0),
+        "node lut",
+        &shown,
+        || names.clone(),
+        now,
+    ) {
+        c.lut = (i > 0).then(|| LutRef {
+            name: names[i].clone(),
+            intensity: 1.0,
+        });
+    }
+    if let Some(l) = &mut c.lut {
+        ui.slider(
+            right.take_top(26.0),
+            "Intensity",
+            "lut.intensity",
+            &mut l.intensity,
+            &number(0.0, 1.0, 1.0),
+        );
+    }
+}
+
+/// The lights that a node adapts from and to.
+fn adaptation(ui: &mut Ui, mut r: Rect, a: &mut Adaptation) {
+    if heading(ui, r.take_top(22.0), "Adapt to another light", "adaptation") {
+        *a = Adaptation::default();
+    }
+    let area = r.take_top(98.0);
+    let ends = [("From", "from", &mut a.from), ("To", "to", &mut a.to)];
+    for (i, (label, end, light)) in ends.into_iter().enumerate() {
+        let mut r = area.column(i, 2, 12.0);
+        ui.note(r.take_top(18.0), label, Align::Left);
+        let all = || LightSource::ALL.iter().map(|l| l.label().to_owned());
+        let now = LightSource::ALL.iter().position(|l| *l == light.light);
+        let shown = light.light.label();
+        let row = r.take_top(26.0);
+        if let Some(i) = ui.dropdown(row, ("light", end), shown, || all().collect(), now) {
+            light.light = LightSource::ALL[i];
+        }
+        r.take_top(2.0);
+        let mut field = |label, name: &str, v: &mut f32, n| {
+            let path = format!("adaptation.{end}.{name}");
+            ui.field(r.take_top(26.0), label, &path, v, &n);
+        };
+        match light.light {
+            LightSource::Temperature => {
+                let kelvin = number(1667.0, 50_000.0, 6500.0).decimals(0).speed(10.0);
+                field("Kelvin", "kelvin", &mut light.kelvin, kelvin);
+                let tint = number(-150.0, 150.0, 0.0).decimals(1).speed(0.2);
+                field("Tint", "tint", &mut light.tint, tint);
+            }
+            LightSource::Xy => {
+                for (k, name) in ["x", "y"].into_iter().enumerate() {
+                    let n = number(0.01, 0.9, [0.3127, 0.3290][k]).decimals(4);
+                    field(name, &format!("xy.{k}"), &mut light.xy[k], n.speed(0.0002));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut row = r.take_top(24.0);
+    ui.note(row.take_left(56.0), "Method", Align::Left);
+    let all = || CatMethod::ALL.iter().map(|m| m.1.to_owned()).collect();
+    let now = CatMethod::ALL.iter().position(|m| m.0 == a.method);
+    let shown = now.map_or("", |i| CatMethod::ALL[i].1);
+    if let Some(i) = ui.dropdown(row, "cat method", shown, all, now) {
+        a.method = CatMethod::ALL[i].0;
     }
 }
 
@@ -487,7 +567,7 @@ impl App {
                 slice(ui, area.take_top(216.0), &mut c.slice);
                 self.even_out(ui, area, &mut c, p.color.timeline);
             }
-            6 => spaces(ui, area, &mut c),
+            6 => spaces(ui, s, area, &mut c),
             7 => self.raw(ui, s, area),
             _ => film(ui, area, &mut c),
         }
@@ -503,7 +583,7 @@ impl App {
                 let rest = detail(ui, area, &mut c);
                 self.steady_light(ui, s, rest, &mut c.steady);
             }
-            7 => self.effects(ui, s, area, &mut c),
+            7 => self.effects(ui, area, &mut c),
             KEY => self.key(ui, area, &mut c),
             DEPTH => self.depth(ui, s, area, &mut c),
             _ => self.sizing(ui, s, area, &mut c),
@@ -1533,7 +1613,7 @@ impl App {
         }
     }
 
-    fn effects(&mut self, ui: &mut Ui, s: &mut Session, r: Rect, c: &mut Corrector) {
+    fn effects(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
         let mut area = r;
         let mut left = area.take_left(r.w * 0.5 - 10.0);
         area.take_left(20.0);
@@ -1616,74 +1696,71 @@ impl App {
         if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
             c.dehaze.color = [0.0; 3];
         }
+        if heading(ui, right.take_top(22.0), "Contrast pop", "contrast pop") {
+            c.contrast_pop = ContrastPop::default();
+        }
+        let p = &mut c.contrast_pop;
+        ui.slider(
+            right.take_top(24.0),
+            "Amount",
+            "contrast_pop.amount",
+            &mut p.amount,
+            &SIGNED,
+        );
+        let rows = [right.take_top(24.0), right.take_top(24.0)];
+        let size = number(0.0, 0.2, 0.03).decimals(3).speed(0.0002);
+        for (i, (label, name, v, n)) in [
+            ("From", "low", &mut p.low, number(0.0, 1.0, 0.3)),
+            ("To", "high", &mut p.high, number(0.0, 1.0, 0.7)),
+            ("Soft", "softness", &mut p.softness, number(0.0, 1.0, 0.5)),
+            ("Size", "size", &mut p.size, size),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cell = rows[i / 2].column(i % 2, 2, 8.0);
+            ui.field(cell, label, &format!("contrast_pop.{name}"), v, &n);
+        }
+        right.take_top(3.0);
         if heading(ui, right.take_top(22.0), "Film grain", "grain") {
             c.grain = Grain::default();
         }
         let g = &mut c.grain;
         ui.slider(
-            right.take_top(26.0),
+            right.take_top(24.0),
             "Amount",
             "grain.amount",
             &mut g.amount,
             &number(0.0, 1.0, 0.0),
         );
-        ui.slider(
-            right.take_top(26.0),
+        let row = right.take_top(24.0);
+        ui.field(
+            row.column(0, 2, 8.0),
             "Size",
             "grain.size",
             &mut g.size,
             &number(0.0005, 0.01, 0.0015).decimals(4),
         );
-        ui.slider(
-            right.take_top(26.0),
+        ui.field(
+            row.column(1, 2, 8.0),
             "Color",
             "grain.saturation",
             &mut g.saturation,
             &number(0.0, 1.0, 0.3),
         );
-        right.take_top(5.0);
-        if heading(ui, right.take_top(22.0), "LUT", "lut") {
-            c.lut = None;
-        }
-        let names: Vec<String> = std::iter::once("None".to_owned())
-            .chain(s.luts().names().map(|n| n.to_string()))
-            .collect();
-        let shown = c.lut.as_ref().map_or("None".to_owned(), |l| l.name.clone());
-        let now = names.iter().position(|n| *n == shown);
-        if let Some(i) = ui.dropdown(
-            right.take_top(24.0),
-            "node lut",
-            &shown,
-            || names.clone(),
-            now,
-        ) {
-            c.lut = (i > 0).then(|| LutRef {
-                name: names[i].clone(),
-                intensity: 1.0,
-            });
-        }
-        if let Some(l) = &mut c.lut {
-            ui.slider(
-                right.take_top(26.0),
-                "Intensity",
-                "lut.intensity",
-                &mut l.intensity,
-                &number(0.0, 1.0, 1.0),
-            );
-        }
         right.take_top(3.0);
         if heading(ui, right.take_top(22.0), "Lens blur", "lens blur") {
             c.lens_blur = LensBlur::default();
         }
         let l = &mut c.lens_blur;
         ui.slider(
-            right.take_top(26.0),
+            right.take_top(24.0),
             "Radius",
             "lens_blur.radius",
             &mut l.radius,
             &number(0.0, 0.1, 0.0).decimals(3).speed(0.0002),
         );
-        let row = right.take_top(26.0);
+        let row = right.take_top(24.0);
         ui.field(
             row.column(0, 2, 8.0),
             "Lights",
@@ -1701,7 +1778,7 @@ impl App {
         ) {
             l.blades = blades.round() as u32;
         }
-        let row = right.take_top(26.0);
+        let row = right.take_top(24.0);
         let shape = [
             (
                 "Curve",
@@ -1719,12 +1796,12 @@ impl App {
             ("Rim", "rim", &mut l.rim, number(-1.0, 1.0, 0.0)),
             ("Mirror", "mirror", &mut l.mirror, number(0.0, 0.9, 0.0)),
         ];
-        let rows = [row, right.take_top(26.0)];
+        let rows = [row, right.take_top(24.0)];
         for (i, (label, name, v, n)) in shape.into_iter().enumerate() {
             let cell = rows[i / 3].column(i % 3, 3, 6.0);
             ui.field(cell, label, &format!("lens_blur.{name}"), v, &n);
         }
-        let row = right.take_top(26.0);
+        let row = right.take_top(24.0);
         if ui.toggle(row.column(0, 3, 6.0), "By depth", l.by_depth) {
             l.by_depth ^= true;
         }

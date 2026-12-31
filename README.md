@@ -80,7 +80,9 @@ and everything runs on the CPU.
 ## Tools
 
 - **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
-  color boost, shadows, highlights, midtone detail; HDR zones, also your own; RGB mixer
+  color boost, shadows, highlights, midtone detail; contrast pop by range of brightness;
+  adaptation from one light to another by name, temperature or CIE x and y; HDR zones,
+  also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
   curves; color warper for hue and saturation or chroma and luma, with a mesh or free
   pins; color slice with balance and depth; evening out, which pulls blotchy skin or a
@@ -308,6 +310,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 |---|---|---|
 | Lift, gamma, gain, offset, their Y controls, luminance mix, saturation, hue, RGB mixer | below 0.0001 | below 0.0001 |
 | Shadows, highlights and midtone detail, alone and together, on a chart with noise and hard edges in three picture sizes | 0.0002 to 0.0008 | 0.005 |
+| Adaptation from the light of a bulb to D65 with CAT02, Bradford (linear), CMCCAT2000, von Kries and XYZ scaling, by their matrices, in linear light | 0.0001 | 0.0005 |
 | Log wheels, at any strength and together | 0.0005 to 0.0016 | 0.002 |
 | Contrast, up to 1.5 | 0.0009 | 0.002 |
 | Contrast from 1.5 to 1.8 | 0.001 | 0.006 |
@@ -389,6 +392,10 @@ Crispen differs from Resolve on purpose here:
   them half a step too low from a table of 1024 values. That darkens by about
   0.0005 times the slope, also where a wheel does nothing. Crispen leaves it out;
   without it the wheels differ by 0.0001 for 99 percent of colors.
+- Contrast pop does about four fifths of the same as Resolve's, judged by three real
+  shots at two strengths. How its sliders map to each other was not measured.
+- Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp
+  method, which does not follow the published matrix. It adds CAT16.
 - White balance comes first in a node and works on light. In Resolve it follows color
   boost and works on the signal. Every other color tool measured here, from shadows and
   highlights to the color slice, runs in Resolve's order.

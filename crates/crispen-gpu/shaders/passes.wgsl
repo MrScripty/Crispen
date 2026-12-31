@@ -170,9 +170,25 @@ fn grade_only(@builtin(global_invocation_id) id: vec3<u32>) {
 fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let b = A.u0.x;
-    let x = to_node_space(b, soft(t0, id).rgb);
-    let y = dot(LUMA, before_tone(b, pu(b + N_FLAGS), x));
+    var x = soft(t0, id).rgb;
+    if A.u0.y == 0u { x = before_tone(b, pu(b + N_FLAGS), to_node_space(b, x)); }
+    let y = dot(LUMA, x);
     put(id, vec4<f32>(y, y * y, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn contrast_pop(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let area = soft(t1, id).xy;
+    let own = dot(LUMA, g);
+    let y = area.x * own + area.y;
+    let fade = max(A.f0.w, 1e-4);
+    var part = 1.0;
+    if A.f0.y > 0.0 { part *= clamp((y - A.f0.y) / fade + 1.0, 0.0, 1.0); }
+    if A.f0.z < 1.0 { part *= clamp((A.f0.z - y) / fade + 1.0, 0.0, 1.0); }
+    let more = A.f0.x * part * part * (3.0 - 2.0 * part) * (own - y);
+    put(id, vec4<f32>(g + more, 1.0));
 }
 
 @compute @workgroup_size(8, 8)
