@@ -23,7 +23,7 @@ use crate::trouble::DeviceExt as _;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 66] = [
+const OPS: [(Op, &str); 70] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -60,6 +60,10 @@ const OPS: [(Op, &str); 66] = [
     (Op::HazePack, "haze_pack"),
     (Op::HazeSolve, "haze_solve"),
     (Op::Dehaze, "dehaze"),
+    (Op::ScreenColor, "screen_color"),
+    (Op::ScreenWeigh, "screen_weigh"),
+    (Op::ScreenFill, "screen_fill"),
+    (Op::ScreenKey, "screen_key"),
     (Op::LensPrepare, "lens_prepare"),
     (Op::LensBlur, "lens_blur"),
     (Op::LensApply, "lens_apply"),

@@ -747,6 +747,56 @@ fn a_key_dragged_to_the_alpha_port_makes_the_picture_transparent() {
     assert_eq!(alpha(&d), None);
 }
 
+#[test]
+fn a_green_screen_is_keyed_and_cut_out() {
+    let Some(mut d) = Desk::new("screen") else {
+        return;
+    };
+    // The scene's sky and ground become a screen, unevenly lit.
+    let (w, h, mut px) = scene(0.0);
+    for (i, p) in px.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let off = [x as f32 / h as f32 - 0.55, y as f32 / h as f32 - 0.52];
+        if off[0].hypot(off[1]) >= 0.2 {
+            let light = 1.0 - 0.6 * x as f32 / w as f32;
+            *p = [0.03 * light, 0.35 * light, 0.06 * light, 1.0];
+        }
+    }
+    let path = d.dir.join("screen.exr");
+    let space = ColorSpace::LINEAR_SRGB;
+    save(
+        &path,
+        StillFormat::Exr16,
+        w,
+        h,
+        &PixelBuffer::F32(px),
+        space,
+    )
+    .unwrap();
+    d.import(&[path]);
+    d.click(830.0, 635.0);
+    d.click(825.0, 671.0);
+    d.click(800.0, 794.0);
+    assert!(d.grade().screen.enabled && !d.grade().qualifier.enabled);
+    d.shot("12-screen");
+    // "Cut out".
+    d.click(937.0, 726.0);
+    d.shot("12-screen-cut");
+    let t = Target::clip(1);
+    let alpha = |d: &Desk| lock(&d.session).project().grade(t).unwrap().graph.alpha;
+    assert_eq!(alpha(&d), Some(1));
+    // "Pick screen" and a click on it.
+    d.click(712.0, 671.0);
+    let [x, y] = at(0.8, 0.3);
+    d.click(x, y);
+    let [r, g, b] = d.grade().screen.color;
+    assert!(g > 2.0 * r.max(b), "{r} {g} {b}");
+    // Another kind of key turns it off.
+    d.click(825.0, 671.0);
+    d.click(800.0, 770.0);
+    assert!(!d.grade().screen.enabled);
+}
+
 /// Picture position in the viewer at this window size, from fractions.
 fn at(x: f32, y: f32) -> [f32; 2] {
     [365.0 + x * 754.0, 71.0 + y * 424.0]

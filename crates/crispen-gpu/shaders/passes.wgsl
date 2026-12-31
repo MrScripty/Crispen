@@ -646,6 +646,124 @@ fn dehaze(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(t, o), 1.0));
 }
 
+// ── Green and blue screens ──────────────────────────────────────────────────
+
+// The channel that a screen shines in.
+fn main_channel(s: vec3<f32>) -> u32 {
+    if s.g >= max(s.r, s.b) { return 1u; }
+    return select(0u, 2u, s.b >= s.r);
+}
+
+// How much more of a channel there is than of the others.
+fn pureness(x: vec3<f32>, channel: u32) -> f32 {
+    return x[channel] - max(x[(channel + 1u) % 3u], x[(channel + 2u) % 3u]);
+}
+
+// How much more of a channel there is than of the others on average.
+fn above_average(x: vec3<f32>, channel: u32) -> f32 {
+    return x[channel] - 0.5 * (x[(channel + 1u) % 3u] + x[(channel + 2u) % 3u]);
+}
+
+// How much of a color is a subject's. Next to the larger of the other channels, nothing
+// solid counts as screen, but orange strands seem too dense; next to their average those
+// are right.
+fn in_front(x: vec3<f32>, screen: vec3<f32>, m: u32) -> f32 {
+    let solid = clamp(1.0 - pureness(x, m) / pureness(screen, m), 0.0, 1.0);
+    let thin = clamp(1.0 - above_average(x, m) / above_average(screen, m), 0.0, 1.0);
+    let k = solid * solid;
+    return mix(thin, solid, k * k);
+}
+
+fn total(x: vec3<f32>) -> f32 { return x.r + x.g + x.b; }
+
+// The purest green or blue in a tiny picture, whichever has more of it.
+@compute @workgroup_size(8, 8)
+fn screen_color(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    if A.u0.x != 0u { put(id, vec4<f32>(A.f0.xyz, 1.0)); return; }
+    let size = vec2<i32>(textureDimensions(t0));
+    var sums = array<vec4<f32>, 2>();
+    var all = vec2<f32>(0.0);
+    for (var y = 0; y < size.y; y++) {
+        for (var x = 0; x < size.x; x++) {
+            let v = textureLoad(t0, vec2<i32>(x, y), 0).rgb;
+            for (var i = 0u; i < 2u; i++) {
+                let pure = max(pureness(v, i + 1u), 0.0);
+                let r = pure / (total(v) + 1e-3);
+                sums[i] += vec4<f32>(v, 1.0) * (r * r * r) * (r * r * r);
+                all[i] += pure;
+            }
+        }
+    }
+    var s = sums[0];
+    if all.y > all.x { s = sums[1]; }
+    put(id, vec4<f32>(s.rgb / max(s.a, 1e-20), 1.0));
+}
+
+// Whether a color is the bare screen, in light or in shadow.
+@compute @workgroup_size(8, 8)
+fn screen_weigh(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let lin = decode(tf(A.u0.x + N_TF), textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let screen = textureLoad(t1, vec2<i32>(0), 0).rgb;
+    let m = main_channel(screen);
+    let light = total(lin);
+    let full = total(screen);
+    var w = 0.0;
+    if light > 0.08 * full {
+        let pure = pureness(lin, m) / light / max(pureness(screen, m) / full, 1e-5);
+        let near = clamp(2.0 * pure - 1.0, 0.0, 1.0);
+        let cube = near * near * near;
+        w = cube * cube * cube * cube;
+    }
+    // Where nothing is bare far and wide, it has the color that was found.
+    const FEW = 1e-4;
+    put(id, vec4<f32>(lin * w + screen * FEW, w + FEW));
+}
+
+@compute @workgroup_size(8, 8)
+fn screen_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let a = textureLoad(t0, vec2<i32>(id.xy), 0);
+    put(id, a + soft(t1, id) * clamp(1.0 - 2.0 * a.a, 0.02, 1.0));
+}
+
+// The color of a subject that lets `1 - k` of the screen through.
+fn without_screen(x: vec3<f32>, screen: vec3<f32>, k: f32, spare: f32) -> vec3<f32> {
+    let m = main_channel(screen);
+    // Hardly anything is left where it is empty, and that should not become bright.
+    var o = (x - (1.0 - k) * screen) * (min(k / 0.04, 1.0) / max(k, 0.04));
+    let a = o[(m + 1u) % 3u];
+    let b = o[(m + 2u) % 3u];
+    o[m] = min(o[m], mix((a + b) * 0.5, max(a, b), spare));
+    // Values below 0 are colors outside the gamut, and stay.
+    return max(o, min(x, vec3<f32>(0.0)));
+}
+
+@compute @workgroup_size(8, 8)
+fn screen_key(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let t = tf(A.u0.x + N_TF);
+    let code = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let lin = decode(t, code);
+    let field = soft(t1, id);
+    let screen = field.rgb / field.a;
+    let m = main_channel(screen);
+    let pure = pureness(screen, m);
+    var k = 1.0;
+    // A grey screen is none.
+    if pure > 0.02 * total(screen) + 1e-5 { k = in_front(lin, screen, m); }
+    if A.u0.y == 0u {
+        let white = max(A.f0.y, A.f0.x + 1e-3);
+        put(id, vec4<f32>(clamp((k - A.f0.x) / (white - A.f0.x), 0.0, 1.0)));
+        return;
+    }
+    let near = clamp(8.0 * soft(t2, id).a, 0.0, 1.0);
+    let spare = mix(min(2.0 * A.f0.w, 1.0), max(2.0 * A.f0.w - 1.0, 0.0), near);
+    let free = encode(t, without_screen(lin, screen, k, spare));
+    put(id, vec4<f32>(mix(code, free, A.f0.z), 1.0));
+}
+
 // ── Lens blur ───────────────────────────────────────────────────────────────
 
 // Size of the disc at a depth, below 0 behind the focus.

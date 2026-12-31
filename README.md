@@ -89,7 +89,9 @@ and everything runs on the CPU.
   anamorphic and mirror lenses, also by depth
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
   flicker and gate weave, with looks to start from
-- **Keying cleanup** despill for green, blue and other screens
+- **Screens** a key for green, blue and other screens that finds the screen itself, also
+  where it is lit unevenly, keeps hair, glass, smoke and motion blur transparent and
+  takes the screen's light out of the picture; despill on its own
 - **Recovery** copies of unsaved work every few seconds, offered at the next start after
   a crash or a power cut
 - **Stereoscopic 3D** a second eye with convergence and alignment, seen and exported
@@ -411,6 +413,12 @@ Crispen differs from Resolve on purpose here:
   HSP; turning all hues by 10 degrees changes it by 0.15 and 0.6. Pins, the
   counterpart of Resolve's Chroma Warp, lie on the same perceptual plane, and
   their distances are measured there.
+- The screen key works out how much of the screen shines through each pixel, where a
+  qualifier selects a range of colors. On a rendered shot with hair, wires, glass and motion blur,
+  whose transparency is known, its key is off by 0.05 on average along the edges, after a
+  single command. The best 3D qualifier with despill was off by 0.14. It takes half
+  transparent orange for solid yellow, as other keys of this kind do, and a subject lit
+  strongly by the screen gets holes.
 - Despill takes away what leans toward the screen's hue and keeps the lightness.
   Resolve lowers green to the average of red and blue, which removes all of it but
   darkens strong greens by 23 CIELAB units on average, where Crispen changes them

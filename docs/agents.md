@@ -47,6 +47,12 @@ crispen-rpc call get_exports
 - For a color that is hard to separate, use `pick_qualifier` with `mode` `3d` and
   several points on the thing. Then look at the matte, and call it again with `how`
   `add` on what is missing and `subtract` on what should not be there.
+- In front of a green or blue screen use `key_screen`, not the qualifier. It finds the
+  screen itself and keeps hair, glass and smoke transparent. Then look at the `matte`:
+  raise `screen.black` until the screen is black and lower `screen.white` until the
+  subject is white, both no further than needed. Yellow fringes on hair go with a lower
+  `screen.spare`. Leave tracking marks, stands and what lies beyond the screen out with
+  windows, and reduce noise in a node before.
 - A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
   the picture; for an object or depth range that is `post_filter`. A noisy key: raise
   `pre_filter` first.
@@ -112,7 +118,7 @@ crispen-rpc call get_exports
   limit each other. To
   add one to the selection instead, set `key.qualifier_adds` or `key.input_adds`. To
   use the keys of several nodes, repeat `connect_nodes` with `key` and `add` true.
-- For a cut-out, `connect_nodes` with `to` 0 and `key` true makes a node's key the
+- For a cut-out, `cut_out` in `key_screen` or `connect_nodes` with `to` 0 and `key` true makes a node's key the
   picture's alpha. Export to PNG, TIFF, OpenEXR or ProRes 4444.
 - `import_edit` turns an EDL, AAF or Final Cut XML into trimmed clips; read `missing`
   and `notes` in its answer. `placement` in `update_clip` holds a clip's speed,

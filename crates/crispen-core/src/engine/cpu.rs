@@ -257,6 +257,50 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let o = std::array::from_fn(|c| mix(freed[c], lin[c] * light, strong));
                 with_alpha(point::node_encode(q, b, o), 1.0)
             }
+            Op::ScreenColor if p.u[0] != 0 => with_alpha([p.f[0], p.f[1], p.f[2]], 1.0),
+            Op::ScreenColor => screen_color(src[0]),
+            Op::ScreenWeigh => {
+                let lin = point::node_decode(q, p.u[0] as usize, rgb(at(0)));
+                let screen = rgb(src[1].at(0, 0));
+                let w = screen_weight(lin, screen);
+                // Where nothing is bare far and wide, it has the color that was found.
+                let few = 1e-4;
+                with_alpha(
+                    std::array::from_fn(|c| lin[c] * w + screen[c] * few),
+                    w + few,
+                )
+            }
+            Op::ScreenFill => {
+                let (a, b) = (at(0), soft(1));
+                let k = (1.0 - 2.0 * a[3]).clamp(0.02, 1.0);
+                std::array::from_fn(|c| a[c] + b[c] * k)
+            }
+            Op::ScreenKey => {
+                let b = p.u[0] as usize;
+                let code = rgb(at(0));
+                let lin = point::node_decode(q, b, code);
+                let field = soft(1);
+                let screen = rgb(field).map(|v| v / field[3]);
+                let m = main_channel(screen);
+                let (pure, light) = (pureness(screen, m), screen[0] + screen[1] + screen[2]);
+                // A grey screen is none.
+                let k = if pure > 0.02 * light + 1e-5 {
+                    in_front(lin, screen, m)
+                } else {
+                    1.0
+                };
+                if p.u[1] == 0 {
+                    let [black, white] = [p.f[0], p.f[1].max(p.f[0] + 1e-3)];
+                    [((k - black) / (white - black)).clamp(0.0, 1.0); 4]
+                } else {
+                    let near = (8.0 * soft(2)[3]).clamp(0.0, 1.0);
+                    let [inside, beside] = [2.0 * p.f[3], 2.0 * p.f[3] - 1.0];
+                    let spare = mix(inside.min(1.0), beside.max(0.0), near);
+                    let free = without_screen(lin, screen, k, spare);
+                    let free = point::node_encode(q, b, free);
+                    with_alpha(std::array::from_fn(|c| mix(code[c], free[c], p.f[2])), 1.0)
+                }
+            }
             Op::LensPrepare => lens_prepare(q, src[0], src[1], p, x, y),
             Op::LensBlur => lens_blur(src[0], p, x, y),
             Op::LensApply => {
@@ -995,6 +1039,83 @@ fn haze_dark(lin: Rgb, haze: Rgb) -> f32 {
     let of = |c: usize| lin[c] / haze[c];
     let r = of(0).min(of(1)).min(of(2)).max(0.0);
     if r <= 1.0 { r } else { 1.0 / (r * r * r * r) }
+}
+
+/// The channel that a screen shines in.
+fn main_channel(screen: Rgb) -> usize {
+    let [r, g, b] = screen;
+    if g >= r.max(b) {
+        1
+    } else if b >= r {
+        2
+    } else {
+        0
+    }
+}
+
+/// How much more of a channel there is than of the others.
+fn pureness(x: Rgb, channel: usize) -> f32 {
+    x[channel] - x[(channel + 1) % 3].max(x[(channel + 2) % 3])
+}
+
+/// How much of a color is a subject's. Next to the larger of the other channels, nothing
+/// solid counts as screen, but orange strands seem too dense; next to their average those
+/// are right.
+fn in_front(x: Rgb, screen: Rgb, m: usize) -> f32 {
+    let above = |v: Rgb| v[m] - 0.5 * (v[(m + 1) % 3] + v[(m + 2) % 3]);
+    let solid = (1.0 - pureness(x, m) / pureness(screen, m)).clamp(0.0, 1.0);
+    let thin = (1.0 - above(x) / above(screen)).clamp(0.0, 1.0);
+    let k = solid * solid;
+    mix(thin, solid, k * k)
+}
+
+/// The purest green or blue in a picture, whichever has more of it.
+fn screen_color(src: &Image) -> [f32; 4] {
+    let mut sums = [[0.0f32; 5]; 2];
+    for v in &src.pixels {
+        let x = rgb(*v);
+        let light = x[0] + x[1] + x[2] + 1e-3;
+        for (i, s) in sums.iter_mut().enumerate() {
+            let pure = pureness(x, i + 1).max(0.0);
+            let w = (pure / light).powi(6);
+            for c in 0..3 {
+                s[c] += x[c] * w;
+            }
+            s[3] += w;
+            s[4] += pure;
+        }
+    }
+    let s = if sums[1][4] > sums[0][4] {
+        sums[1]
+    } else {
+        sums[0]
+    };
+    with_alpha([s[0], s[1], s[2]].map(|v| v / s[3].max(1e-20)), 1.0)
+}
+
+/// Whether a color is the bare screen, in light or in shadow.
+fn screen_weight(x: Rgb, screen: Rgb) -> f32 {
+    let m = main_channel(screen);
+    let (light, full) = (x[0] + x[1] + x[2], screen[0] + screen[1] + screen[2]);
+    if light <= 0.08 * full {
+        return 0.0;
+    }
+    let pure = pureness(x, m) / light / (pureness(screen, m) / full).max(1e-5);
+    let near = (2.0 * pure - 1.0).clamp(0.0, 1.0);
+    let square = near * near * near;
+    square * square * square * square
+}
+
+/// The color of a subject that lets `1 - k` of the screen through.
+fn without_screen(x: Rgb, screen: Rgb, k: f32, spare: f32) -> Rgb {
+    let m = main_channel(screen);
+    // Hardly anything is left where it is empty, and that should not become bright.
+    let whole = (k / 0.04).min(1.0) / k.max(0.04);
+    let mut o: Rgb = std::array::from_fn(|c| (x[c] - (1.0 - k) * screen[c]) * whole);
+    let (a, b) = (o[(m + 1) % 3], o[(m + 2) % 3]);
+    o[m] = o[m].min(mix((a + b) * 0.5, a.max(b), spare));
+    // Values below 0 are colors outside the gamut, and stay.
+    std::array::from_fn(|c| o[c].max(x[c].min(0.0)))
 }
 
 /// Size of the disc at a depth, below 0 behind the focus.

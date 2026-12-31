@@ -199,6 +199,44 @@ impl Session {
         })
     }
 
+    /// Limit a node to what stands in front of a colored screen and take the screen's
+    /// light from its picture. The screen has the average color of the given positions,
+    /// or without any the node finds it itself. `cut_out` also makes the finished picture
+    /// transparent where the screen was.
+    pub fn key_screen(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        points: &[[f32; 2]],
+        cut_out: bool,
+    ) -> Result<()> {
+        let mut color = [0.0f32; 3];
+        for at in points {
+            let input = self.sample(t, node, frame, *at)?.input;
+            let transfer = self.node_space(t, node)?.transfer.params();
+            let light = crispen_core::color::transfer::decode_rgb(&transfer, input);
+            color = std::array::from_fn(|c| color[c] + light[c].max(0.0) / points.len() as f32);
+        }
+        let [r, g, b] = color;
+        let mut order = [r, g, b];
+        order.sort_by(f32::total_cmp);
+        if !points.is_empty() && (order[2] < 0.002 || order[2] < 1.3 * order[1]) {
+            return Err(Error::Invalid(
+                "the picked color is too dark or too grey for a screen; pick evenly lit green or blue"
+                    .into(),
+            ));
+        }
+        self.edit_graph(t, |g| {
+            let screen = &mut g.corrector_mut(node)?.screen;
+            (screen.enabled, screen.color) = (true, color.map(|v| v.min(16.0)));
+            if cut_out {
+                g.connect_alpha(Some(node))?;
+            }
+            Ok(())
+        })
+    }
+
     fn analyze(
         &mut self,
         t: Target,
