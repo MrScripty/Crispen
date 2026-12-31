@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use bytemuck::{Pod, Zeroable};
 use crispen_core::color::ColorSpace;
 use crispen_core::engine::plan::{
-    EffectCall, EffectError, EffectHost, EffectInput, NoEffects, Op, Plan, SourceFrame,
+    EffectCall, EffectError, EffectHost, EffectInput, EffectKind, NoEffects, Op, Plan, SourceFrame,
 };
 use crispen_core::image::Image;
 use crispen_core::prores::HEADER;
@@ -17,6 +17,7 @@ use rayon::prelude::*;
 use crate::context::{Context, GpuError};
 use crate::denoise::Seen;
 use crate::prores::ProRes;
+use crate::script::Scripts;
 use crate::staging::Staging;
 use crate::trouble::{DeviceExt as _, Watch};
 
@@ -377,6 +378,7 @@ pub struct Renderer {
     luts_key: u64,
     uniforms: Upload,
     staging: Staging,
+    scripts: Scripts,
 }
 
 impl Renderer {
@@ -389,6 +391,7 @@ impl Renderer {
             luts_key: 0,
             uniforms: Upload::new(&ctx.device, wgpu::BufferUsages::UNIFORM),
             staging: Staging::new(&ctx.device, &ctx.queue),
+            scripts: Scripts::default(),
             ctx: ctx.clone(),
         }
     }
@@ -403,6 +406,7 @@ impl Renderer {
         self.pool = Mutex::default();
         self.luts_key = 0;
         self.staging.clear();
+        self.scripts = Scripts::default();
         for b in [&mut self.params, &mut self.luts, &mut self.uniforms] {
             *b = Upload::new(&self.ctx.device, b.usage);
         }
@@ -693,8 +697,23 @@ impl Renderer {
         for (i, p) in plan.passes.iter().enumerate() {
             let [w, h] = plan.textures[p.output];
             let output = self.target([w, h]);
-            if p.op == Op::Effect {
-                let call = &plan.effects[p.u[0] as usize];
+            let call = (p.op == Op::Effect).then(|| &plan.effects[p.u[0] as usize]);
+            if let Some(call) = call
+                && let EffectKind::Script(script, params) = &call.kind
+            {
+                let view = |id: usize| match &live[id] {
+                    Some(t) => &t.view,
+                    None => {
+                        let i = plan.sources.iter().position(|s| s.texture == id);
+                        &sources[i.expect("passes are ordered")].view
+                    }
+                };
+                let input = view(p.inputs[0].expect("an effect has an input"));
+                let views = [input, call.key.map_or(input, view), &output.view];
+                let uniform = script.uniform([w, h], call.frame, call.key.is_some(), params);
+                self.scripts
+                    .run(&ctx, &mut encoder, script, &uniform, views, [w, h]);
+            } else if let Some(call) = call {
                 let frame = |id: usize| Frame {
                     target: live[id].clone().expect("effects follow a pass"),
                     width: w,
@@ -706,7 +725,7 @@ impl Renderer {
                 let input = p.inputs[0].expect("an effect has an input");
                 let marks: Vec<u64> = sources.iter().map(|s| s.mark).collect();
                 let all = std::iter::once(input).chain(call.others.iter().map(|o| o.1));
-                let targets: Vec<_> = all.map(&frame).collect();
+                let targets: Vec<_> = all.map(frame).collect();
                 let marks = plan.marks(call, &marks);
                 let seen = targets.iter().zip(marks).map(|(f, mark)| Seen {
                     view: f.view(),

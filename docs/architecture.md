@@ -173,6 +173,16 @@ frame is planned, plug-ins are asked which other frames they need, and the plan 
 has them rendered up to that node. A key that is connected to the node goes along, and
 the alpha that comes back is the node's own key.
 
+Color scripts (`crispen_core::script`) are the exception: both engines run them as part of
+a plan. A script is read into tokens, parsed, checked, and turned into a small language
+without side effects inside of values. From that come a compute shader and steps for a
+simple machine, which is the reference on the CPU. Functions are made anew for every way
+in which their pointers and textures are used, because shaders have neither pointers into
+constant data nor textures as values. Loops whose end is not plain are counted, so that no
+script can stop the graphics card. Tests compile the same scripts with a C++ compiler,
+which decides what they mean. The sources live in the project's `LutLibrary`, next to its
+tables.
+
 Results of effects are kept, up to 1 GB, and found again by what went in, so a change
 after an effect does not run it again. With `FrameOptions::quick`, which the window uses,
 slow effects run on a thread of their own: the picture comes without them, and

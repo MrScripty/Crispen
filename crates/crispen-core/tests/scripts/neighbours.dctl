@@ -1,0 +1,18 @@
+// Reads the pixels around each one.
+__DEVICE__ float blur(__TEXTURE__ t, int x, int y, int r)
+{
+    float sum = 0.0f;
+    for (int j = -r; j <= r; j++)
+        for (int i = -r; i <= r; ++i)
+            sum += _tex2D(t, x + i, y + j);
+    return sum / ((2 * r + 1) * (2 * r + 1));
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, __TEXTURE__ p_TexR, __TEXTURE__ p_TexG, __TEXTURE__ p_TexB)
+{
+    float3 c;
+    c.x = blur(p_TexR, p_X, p_Y, 1);
+    c.y = blur(p_TexG, p_Width - 1 - p_X, p_Y, 2);
+    c.z = _tex2D(p_TexB, p_X * 1.5f - 3.25f, p_Y + 0.75f) - _tex2D(p_TexR, -5, p_Height + 9);
+    return c;
+}

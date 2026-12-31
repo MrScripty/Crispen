@@ -10,7 +10,7 @@ use crispen::core::color::{
     Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
 };
 use crispen::core::grade::animate::{at_frame, get_param};
-use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
+use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SCRIPT};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
@@ -58,6 +58,8 @@ pub enum Ask {
     OpenProject,
     SaveProject,
     ImportLut,
+    /// A color script, for a new node.
+    Script,
     ExportLut,
     ImportCdl,
     ExportCdl,
@@ -491,6 +493,10 @@ impl App {
                         .add_filter("Cube LUT", &["cube"])
                         .pick_files()
                         .unwrap_or_default(),
+                    Ask::Script => one(d
+                        .set_title("Load a color script")
+                        .add_filter("DCTL script", &["dctl"])
+                        .pick_file()),
                     Ask::ImportCdl => one(d
                         .set_title("Import CDL")
                         .add_filter("ASC CDL", &["cdl", "cc", "ccc", "edl"])
@@ -605,6 +611,10 @@ impl App {
                     s.import_lut(f)?;
                 }
                 self.left_tab = 1;
+            }
+            (Ask::Script, Some(_)) => {
+                let name = s.import_script(first)?;
+                self.add_effect(format!("{SCRIPT}{name}"));
             }
             (Ask::ExportLut, Some(t)) => {
                 let (lut, dropped) = s.bake_lut(t.clip, self.frame, 65, None)?;
@@ -1101,11 +1111,14 @@ impl App {
         }
         r.take_top(8.0);
         let used = self.shown(p).and_then(|c| c.lut).map(|l| l.name);
-        let names: Vec<String> = s.luts().names().map(|n| n.to_string()).collect();
+        // Scripts are listed behind the tables.
+        let mut names: Vec<String> = s.luts().names().map(|n| n.to_string()).collect();
+        let tables = names.len();
+        names.extend(s.luts().scripts().map(|(n, _)| n.to_string()));
         if names.is_empty() {
             ui.note(
                 r.take_top(20.0),
-                "Imported LUTs are stored in the project.",
+                "Imported LUTs and scripts are stored in the project.",
                 Align::Left,
             );
         }
@@ -1115,14 +1128,19 @@ impl App {
             let line = rect(r.x, r.y + i as f32 * ROW - offset, r.w - 6.0, ROW);
             let mut hit = line;
             let remove = hit.take_right(24.0);
-            let res = ui.interact(id(("lut", &name)), hit);
-            let on = used.as_ref() == Some(&name);
+            let script = i >= tables;
+            let res = ui.interact(id(("lut", script, &name)), hit);
+            let on = !script && used.as_ref() == Some(&name);
             if on || res.hover {
                 ui.d.fill(line, 3.0, if on { ACCENT_DARK } else { FIELD });
             }
             ui.d.text(
                 rect(hit.x + 8.0, hit.y, hit.w - 8.0, hit.h),
-                &name,
+                &if script {
+                    format!("Script: {name}")
+                } else {
+                    name.clone()
+                },
                 NORMAL,
                 TEXT,
                 Align::Left,
@@ -1132,11 +1150,19 @@ impl App {
                 ui.d.line([c[0] - 3.5, c[1] - 3.5], [c[0] + 3.5, c[1] + 3.5], 1.3, DIM);
                 ui.d.line([c[0] - 3.5, c[1] + 3.5], [c[0] + 3.5, c[1] - 3.5], 1.3, DIM);
             }
-            if ui.interact(id(("remove lut", &name)), remove).clicked {
+            if ui
+                .interact(id(("remove lut", script, &name)), remove)
+                .clicked
+            {
                 let name = name.clone();
-                self.act(move |_, s| s.remove_lut(&name));
+                self.act(move |_, s| match script {
+                    true => s.remove_script(&name),
+                    false => s.remove_lut(&name),
+                });
             }
-            if res.clicked
+            if res.clicked && script {
+                self.add_effect(format!("{SCRIPT}{name}"));
+            } else if res.clicked
                 && let Some(t) = self.target()
             {
                 self.act(move |a, s| {

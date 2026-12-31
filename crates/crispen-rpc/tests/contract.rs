@@ -720,3 +720,50 @@ fn an_agent_can_grade_a_scene_and_its_objects() {
         r.err("set_scene", wrong);
     }
 }
+
+#[test]
+fn agents_can_write_scripts() {
+    let r = Running::start("scripts");
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    let head = "__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)";
+    let text = format!(
+        "DEFINE_UI_PARAMS(amount, Amount, DCTLUI_SLIDER_FLOAT, 1.0, 0.0, 1.0, 0.1)
+{head}
+{{
+    float y = p_R * 0.2f + p_G * 0.7f + p_B * 0.1f;
+    return make_float3(y, y, y) * amount + make_float3(p_R, p_G, p_B) * (1.0f - amount);
+}}"
+    );
+    let e = r.err(
+        "import_script",
+        json!({"name": "grey", "text": format!("{text} x")}),
+    );
+    assert!(
+        e.message.starts_with("grey.dctl, line 6: "),
+        "{}",
+        e.message
+    );
+    r.err("import_script", json!({"name": "grey"}));
+    let made = r.ok("import_script", json!({"name": "grey", "text": text}));
+    assert_eq!(made["params"][0]["range"], json!([0.0, 1.0]));
+    let id = made["plugin"].clone();
+    let about = r.ok("describe_plugin", json!({"plugin": id}));
+    assert_eq!(about["key"], "ignored");
+    assert_eq!(r.ok("get_project", json!({}))["scripts"], json!(["grey"]));
+    let files = r.ok("get_script", json!({"name": "grey"}))["files"].clone();
+    assert_eq!(files["grey.dctl"], text);
+
+    let view = |r: &Running| decode(&r.dir, &r.ok("view_frame", json!({"clip": clip}))).at(50, 50);
+    let before = view(&r);
+    let fx = r.ok("add_effect", json!({"clip": clip, "plugin": id}));
+    let grey = view(&r);
+    assert!((grey[0] - grey[2]).abs() < 0.01, "{grey:?}");
+    let off = json!({"clip": clip, "node": fx["node"], "params": {"amount": 0}});
+    r.ok("adjust_node", off);
+    let same = view(&r);
+    assert!(
+        (0..3).all(|c| (same[c] - before[c]).abs() < 0.01),
+        "{same:?}"
+    );
+    r.err("remove_script", json!({"name": "grey"}));
+}

@@ -10,6 +10,7 @@ mod network;
 mod outline;
 mod prores;
 mod renderer;
+mod script;
 mod staging;
 mod trouble;
 mod unet;

@@ -132,15 +132,25 @@ pub enum NodeKind {
     },
 }
 
-/// A plug-in and its settings. The core only carries them.
+/// What the identifier of a script starts with; its name in the project follows.
+pub const SCRIPT: &str = "dctl:";
+
+/// A plug-in or script and its settings. The core runs scripts, but only carries plug-ins.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
-    /// Identifier such as `net.example.blur`.
+    /// Identifier such as `net.example.blur`, or `dctl:` and the name of a script.
     pub plugin: String,
     /// Parameters that differ from the plug-in's defaults.
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
+}
+
+impl Effect {
+    /// The name of the script that it runs.
+    pub fn script(&self) -> Option<&str> {
+        self.plugin.strip_prefix(SCRIPT)
+    }
 }
 
 impl NodeKind {

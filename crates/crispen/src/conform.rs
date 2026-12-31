@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crispen_core::LutLibrary;
 use crispen_core::edit::{self, Edit, Shot, Source};
 use crispen_core::edl;
-use crispen_core::grade::Corrector;
+use crispen_core::grade::{Corrector, NodeKind, SCRIPT};
 use crispen_io::{MediaInfo, find_media, is_media};
 
 use crate::project::{Clip, ClipId, Grade, Version};
@@ -306,21 +306,13 @@ impl Session {
             .iter()
             .flat_map(|(_, c)| c.versions.iter().flat_map(Version::grades))
             .chain(groups.iter().flat_map(|(_, g)| [&g.pre, &g.post]));
-        let used = grades.flat_map(tables).collect();
-        let names = self.adopt_tables(&luts, used)?;
-        let rename = |c: &mut Corrector| {
-            if let Some(l) = &mut c.lut
-                && let Some(n) = names.get(&l.name)
-            {
-                l.name = n.clone();
-            }
-        };
+        let names = self.adopt(&luts, grades)?;
         for (id, c) in &mut found {
             let old = c.id;
             let mut moved: HashMap<String, String> = HashMap::new();
             for v in &mut c.versions {
+                v.grades_mut().for_each(|g| names.apply(g));
                 v.grades_mut().flat_map(correctors).for_each(|c| {
-                    rename(c);
                     if !c.object.mask.is_empty() {
                         let mask = moved.entry(c.object.mask.clone());
                         let own =
@@ -332,8 +324,8 @@ impl Session {
         }
         self.edit(None, |p| {
             for (name, mut g) in groups {
-                correctors(&mut g.pre).for_each(rename);
-                correctors(&mut g.post).for_each(rename);
+                names.apply(&mut g.pre);
+                names.apply(&mut g.post);
                 p.groups.insert(name, g);
             }
             for (id, c) in found {
@@ -350,30 +342,80 @@ impl Session {
     }
 }
 
+/// The names that tables and scripts from elsewhere have here.
+#[derive(Default)]
+pub(crate) struct Renamed {
+    luts: HashMap<String, String>,
+    scripts: HashMap<String, String>,
+}
+
+impl Renamed {
+    pub fn apply(&self, g: &mut Grade) {
+        for n in &mut g.graph.nodes {
+            match &mut n.kind {
+                NodeKind::Corrector { corrector } => {
+                    if let Some(l) = &mut corrector.lut
+                        && let Some(name) = self.luts.get(&l.name)
+                    {
+                        l.name.clone_from(name);
+                    }
+                }
+                NodeKind::Effect { effect } => {
+                    let name = effect.script().and_then(|n| self.scripts.get(n));
+                    if let Some(name) = name {
+                        effect.plugin = format!("{SCRIPT}{name}");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `name`, or the first with a number behind it that is not taken.
+fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let more = (2..).map(|n| format!("{name} {n}"));
+    let mut all = std::iter::once(name.to_owned()).chain(more);
+    all.find(|n| !taken(n)).expect("numbers do not end")
+}
+
 impl Session {
-    /// Take over tables from elsewhere, and return the names they have here. Another
-    /// table of the same name must not change the look of either.
-    pub(crate) fn adopt_tables(
+    /// Take over the tables and scripts that these grades use from elsewhere. Others of
+    /// the same name must not change the look of either.
+    pub(crate) fn adopt<'a>(
         &mut self,
-        luts: &LutLibrary,
-        used: Vec<String>,
-    ) -> Result<HashMap<String, String>> {
-        let mut names: HashMap<String, String> = HashMap::new();
-        for name in used {
-            let Some(lut) = luts.get(&name).filter(|_| !names.contains_key(&name)) else {
-                continue;
-            };
-            let taken = |n: &str| self.luts().get(n).is_some_and(|l| l != lut);
-            let mut free = name.clone();
-            let mut n = 2;
-            while taken(&free) {
-                free = format!("{name} {n}");
-                n += 1;
+        from: &LutLibrary,
+        grades: impl IntoIterator<Item = &'a Grade>,
+    ) -> Result<Renamed> {
+        let mut names = Renamed::default();
+        for g in grades {
+            for name in tables(g)
+                .filter(|n| !names.luts.contains_key(n))
+                .collect::<Vec<_>>()
+            {
+                let Some(lut) = from.get(&name) else { continue };
+                let new = free(&name, |n| self.luts().get(n).is_some_and(|l| l != lut));
+                if self.luts().get(&new).is_none() {
+                    self.add_lut(&new, lut.clone())?;
+                }
+                names.luts.insert(name, new);
             }
-            if self.luts().get(&free).is_none() {
-                self.add_lut(&free, lut.clone())?;
+            for name in used_scripts(g) {
+                let known = names.scripts.contains_key(&name);
+                let Some(script) = from.script(&name).filter(|_| !known) else {
+                    continue;
+                };
+                let other = |n: &str| {
+                    let own = self.luts().script(n);
+                    own.is_some_and(|s| s.sources.files != script.sources.files)
+                };
+                let new = free(&name, other);
+                if self.luts().script(&new).is_none() {
+                    self.library().insert_script(&new, script.clone());
+                    self.touch();
+                }
+                names.scripts.insert(name, new);
             }
-            names.insert(name, free);
         }
         Ok(names)
     }
@@ -400,4 +442,9 @@ pub(crate) fn correctors(g: &mut Grade) -> impl Iterator<Item = &mut Corrector> 
 pub(crate) fn tables(g: &Grade) -> impl Iterator<Item = String> {
     let nodes = g.graph.nodes.iter().filter_map(|n| n.corrector());
     nodes.filter_map(|c| Some(c.lut.as_ref()?.name.clone()))
+}
+
+pub(crate) fn used_scripts(g: &Grade) -> impl Iterator<Item = String> {
+    let effects = g.graph.nodes.iter().filter_map(|n| n.effect());
+    effects.filter_map(|e| Some(e.script()?.to_owned()))
 }

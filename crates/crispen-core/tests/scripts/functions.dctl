@@ -1,0 +1,42 @@
+// The mathematical functions over a wide range of numbers.
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    float x = (p_R - 0.4f) * 6.0f, y = p_G * 4.0f - 1.0f, u = p_B * 2.0f - 1.0f, v = 0.0f;
+    float w = p_R + 0.001f;
+    switch (p_Y) {
+        case 0: v = _powf(w, y); break;
+        case 1: v = _logf(w); break;
+        case 2: v = _log2f(w); break;
+        case 3: v = _log10f(w); break;
+        case 4: v = _expf(x); break;
+        case 5: v = _exp2f(x); break;
+        case 6: v = _exp10f(x); break;
+        case 7: v = _copysignf(x, u); break;
+        case 8: v = _fmaxf(x, y) + 10.0f * _fminf(x, y); break;
+        case 9: v = _clampf(x, -0.5f, 0.75f) + _saturatef(y); break;
+        case 10: v = _sqrtf(w) + _cbrtf(x); break;
+        case 11: v = _ceilf(x) + 10.0f * _floorf(x) + 100.0f * _truncf(x); break;
+        case 12: v = _round(x * 2.0f) + 10.0f * _round((p_X - 20) * 0.5f); break;
+        case 13: v = _fmod(x * 7.0f, y); break;
+        case 14: v = _hypotf(x, y); break;
+        case 15: v = _cosf(x) + 2.0f * _sinf(x); break;
+        case 16: v = _cospif(x) + 2.0f * _sinpif(x); break;
+        case 17: v = _tanf(u); break;
+        case 18: v = _acosf(u); break;
+        case 19: v = _asinf(u); break;
+        case 20: v = _atan2f(x, y); break;
+        case 21: v = _atan2f(-y, x); break;
+        case 22: v = _acoshf(1.0f + p_R * 5.0f); break;
+        case 23: v = _asinhf(x); break;
+        case 24: v = _atanhf(u * 0.999f); break;
+        case 25: v = _coshf(x); break;
+        case 26: v = _sinhf(x); break;
+        case 27: v = _tanhf(x); break;
+        case 28: v = _fdimf(x, y) + _fmaf(x, y, u); break;
+        case 29: v = _rsqrtf(w) + _fdivide(x, w) + _frecip(w); break;
+        case 30: v = _mix(x, y, p_B); break;
+        case 31: v = _atanf(x * 3.0f); break;
+        case 32: { int e = 0; v = _frexp(x * 50.0f, e); v += e + _ldexp(y, p_X - 20); break; }
+    }
+    return make_float3(v, v * 0.01f, _fabs(v));
+}

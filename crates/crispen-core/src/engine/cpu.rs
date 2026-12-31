@@ -5,7 +5,7 @@
 use rayon::prelude::*;
 
 use super::block::{light, output};
-use super::plan::{EffectError, EffectHost, EffectInput, NoEffects, Op, Pass, Plan};
+use super::plan::{EffectError, EffectHost, EffectInput, EffectKind, NoEffects, Op, Pass, Plan};
 use super::point::{self, LUMA, Params, Site};
 use crate::color::transfer::{decode_rgb, encode_rgb};
 use crate::depth::DEPTH_SIZE;
@@ -63,13 +63,18 @@ pub fn render_with(
             };
             if p.op == Op::Effect {
                 let call = &plan.effects[p.u[0] as usize];
-                let others = call.others.iter().map(|(f, id)| (*f, image(*id).clone()));
-                let input = EffectInput {
-                    picture: input(0).clone(),
-                    key: call.key.map(|id| image(id).clone()),
-                    others: others.collect(),
-                };
-                effects.run(call, input)?
+                if let EffectKind::Script(script, params) = &call.kind {
+                    let key = call.key.map(image);
+                    script.render(input(0), key, call.frame, params)
+                } else {
+                    let others = call.others.iter().map(|(f, id)| (*f, image(*id).clone()));
+                    let input = EffectInput {
+                        picture: input(0).clone(),
+                        key: call.key.map(|id| image(id).clone()),
+                        others: others.collect(),
+                    };
+                    effects.run(call, input)?
+                }
             } else {
                 run(plan, p, [input(0), input(1), input(2), input(3)])
             }

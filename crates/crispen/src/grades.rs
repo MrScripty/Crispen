@@ -8,11 +8,12 @@ use base64::engine::general_purpose::STANDARD;
 use crispen_core::color::ColorSpace;
 use crispen_core::grade::NodeId;
 use crispen_core::grade::animate::at_frame;
+use crispen_core::script::{Script, Sources};
 use crispen_core::{Lut, LutLibrary};
 use crispen_io::{StillFormat, encode_rgba8};
 use serde::{Deserialize, Serialize};
 
-use crate::conform::{correctors, tables};
+use crate::conform::{correctors, tables, used_scripts};
 use crate::engine::FrameOptions;
 use crate::project::{Grade, StillId, Target};
 use crate::session::Session;
@@ -35,6 +36,8 @@ struct GradeFile {
     /// Tables that it uses, as `.cube` text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     luts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scripts: BTreeMap<String, Sources>,
 }
 
 /// What to keep in a file.
@@ -157,12 +160,21 @@ impl Session {
             let lut = lut.ok_or_else(|| not_found("LUT", &name))?.to_cube();
             luts.insert(name, lut);
         }
+        let mut scripts = BTreeMap::new();
+        for name in used_scripts(&grade) {
+            let script = self.luts().script(&name);
+            let script = script.ok_or_else(|| not_found("script", &name))?;
+            let mut sources = script.sources.clone();
+            sources.path = None;
+            scripts.insert(name, sources);
+        }
         let file = GradeFile {
             crispen_grade: VERSION,
             timeline: self.project().color.timeline,
             picture: STANDARD.encode(picture),
             grade,
             luts,
+            scripts,
         };
         let text = serde_json::to_string_pretty(&file).map_err(|e| fail(path, e.to_string()))?;
         let write = || {
@@ -186,19 +198,24 @@ impl Session {
             let lut = lut.map_err(|e| fail(path, format!("LUT `{name}`: {e}")))?;
             luts.insert(name, lut);
         }
+        for (name, sources) in &file.scripts {
+            let script = Script::build(sources.clone());
+            let script = script.map_err(|e| fail(path, format!("script `{name}`: {e}")))?;
+            luts.insert_script(name, script);
+        }
         let mut limited = without_shot(&mut file.grade);
         let missing = tables(&file.grade).find(|n| luts.get(n).is_none());
         if let Some(name) = missing {
             return Err(fail(path, format!("the LUT `{name}` is not in it")));
         }
-        let names = self.adopt_tables(&luts, tables(&file.grade).collect())?;
+        let missing = used_scripts(&file.grade).find(|n| luts.script(n).is_none());
+        if let Some(name) = missing {
+            return Err(fail(path, format!("the script `{name}` is not in it")));
+        }
+        let names = self.adopt(&luts, [&file.grade])?;
+        names.apply(&mut file.grade);
         let timeline = self.project().color.timeline;
         for c in correctors(&mut file.grade) {
-            if let Some(l) = &mut c.lut
-                && let Some(n) = names.get(&l.name)
-            {
-                l.name = n.clone();
-            }
             // The tools go on working in the space they were set in.
             if file.timeline != timeline {
                 c.color_space.get_or_insert(file.timeline);

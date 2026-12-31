@@ -1,0 +1,65 @@
+// Structs, arrays, pointers and constants.
+#include "parts/matrix.h"
+
+typedef struct
+{
+    float gain[3];
+    float2 range;
+    int count;
+} Channel_t;
+
+struct Pair { Channel_t one, two; float weight; };
+
+__CONSTANT__ float weights[3][4] = { {0.1f, 0.2f, 0.3f, 0.4f}, {1.0f}, {0.5f, -0.5f, 0.25f, 2.0f * 3.0f} };
+__CONSTANT__ int order[] = { 2, 0, 1, 1 + 1 };
+__CONSTANT__ float scale = 1.0f / 4.0f;
+__CONSTANT__ Channel_t base_channel = { {1.0f, 2.0f, 3.0f}, {0.25f, 0.75f}, 3 };
+
+__DEVICE__ void swap(float *a, float *b) { float t = *a; *a = *b; *b = t; }
+
+__DEVICE__ void sort(float *v, int n)
+{
+    for (int i = 0; i < n - 1; i++)
+        for (int j = 0; j < n - 1 - i; j++)
+            if (v[j] > v[j + 1]) swap(&v[j], &v[j + 1]);
+}
+
+__DEVICE__ float total(__CONSTANTREF__ float *row, int n)
+{
+    float t = 0.0f;
+    while (n-- > 0) t += *(row + n) * (n + 1);
+    return t;
+}
+
+__DEVICE__ void adjust(Pair *p, const float3 *c)
+{
+    p->one.gain[1] += c->y;
+    p->two.range.y = c->x * p->one.gain[0];
+    p->two.count++;
+    p->weight = p->one.count > 2 ? c->z : 0.0f;
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    float list[5] = { p_R, p_G, p_B, 0.5f };
+    list[4] = p_R * p_G;
+    sort(list, 5);
+    float3 c = make_float3(p_R, p_G, p_B);
+    Pair p = { base_channel, { {p_R, p_R, p_R}, {0.0f, 1.0f}, p_X }, 0.5f };
+    adjust(&p, &c);
+    Pair copy = p;
+    copy.one.gain[p_X % 3] = 9.0f;
+    const Mat m = { {0.4f, 0.3f, 0.3f}, {0.1f, 0.8f, 0.1f}, {0.0f, 0.2f, 0.8f} };
+    float3 t = times(m, c) * scale + identity.rows0 * 0.125f;
+    t.y -= total(weights[p_Y % 3], 4);
+    t.x += list[order[p_X % 4]] - weights[2][order[p_Y % 4]] + total(list, 5);
+    float *middle = &list[1];
+    middle[1] += 1.0f;
+    swap(&t.x, &t.z);
+    t += c;
+    t *= 0.5f;
+    t.z += p.one.gain[1] + p.two.range.y + p.two.count + p.weight + copy.one.gain[1] + list[2] + p.two.gain[2];
+    float grid[2][3];
+    for (int i = 0; i < 6; i++) grid[i / 3][i % 3] = i * p_G;
+    return make_float3(t.x + grid[1][p_X % 3], t.y, t.z);
+}

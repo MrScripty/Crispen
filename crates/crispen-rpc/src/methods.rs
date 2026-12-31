@@ -11,7 +11,7 @@ use crispen::core::color::{Gamut, PRESETS, Transfer};
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Compound, Corrector, INPUT, Interpolation, NodeGraph, NodeId, NodeKind, QualifierMode,
+    Compound, Corrector, INPUT, Interpolation, NodeGraph, NodeId, NodeKind, QualifierMode, SCRIPT,
     StrokeUse, limits::tool_limits, tool_docs,
 };
 use crispen::core::{ColorSpace, Sizing};
@@ -223,22 +223,6 @@ methods! {
             "plugins": s.plugins().list().into_iter().map(short).collect::<Vec<_>>(),
             "unusable": unusable.collect::<Vec<_>>(),
         }))
-    };
-    /// A plug-in's parameters with their kinds, defaults, ranges and options.
-    read describe_plugin(PluginOnly) = |s, p| {
-        let info = s.plugins().info(&p.plugin).map_err(crispen::Error::from)?;
-        data(serde_json::to_value(info).expect("plain data"))
-    };
-    /// Add an OpenFX plug-in as a node after node `after` (default: the last node) and return its id. Change its settings with `adjust_node`; there, null restores a default. It works on the picture in the timeline's color space.
-    edit add_effect(AddEffect) = |s, p| {
-        let t = target(p.clip, p.scope);
-        let params = p.params.clone().into_iter().collect();
-        s.plugins().check(&p.plugin, &params).map_err(crispen::Error::from)?;
-        let node = s.add_effect(t, p.after, &p.plugin)?;
-        if !p.params.is_empty() {
-            s.set_params(t, node, &Value::Object(p.params), None)?;
-        }
-        node_result(s, p.clip, p.scope, node)
     };
 }
 
@@ -683,6 +667,36 @@ methods! {
     /// Switch a clip to one of its versions, counted from 0.
     edit select_version(SelectVersion) = |s, p| { s.select_version(p.clip, p.version as usize)?; ok() };
 
+    /// Put a color script in the C dialect of DaVinci Resolve's DCTL files into the project, from a `.dctl` file (`path`) or as `text` under a `name`. Tables and headers that it includes come along. Its `transform` function gets the picture in the timeline's color space. Returns the `plugin` id for `add_effect` and the script's own `params`. A script of the same name is replaced, and its nodes keep their settings. Errors name the line. Only scripts that use nothing but the pixel's color survive `export_lut`.
+    edit import_script(ImportScript) = |s, p| {
+        let name = match (p.path, p.name, p.text) {
+            (Some(path), None, None) => s.import_script(&path)?,
+            (None, Some(name), Some(text)) => { s.write_script(&name, &text)?; name }
+            _ => return Err(invalid("give either `path`, or `name` and `text`")),
+        };
+        let info = s.effect_info(&format!("{SCRIPT}{name}"))?;
+        data(json!({"name": name, "plugin": info.id, "params": info.params}))
+    };
+    /// The text of a script of the project and of all that it includes, by file name.
+    read get_script(NameOnly) = |s, p| {
+        let script = s.luts().script(&p.name).ok_or_else(|| invalid(format!("there is no script `{}`", p.name)))?;
+        data(json!({"main": script.sources.main, "files": script.sources.files, "path": script.sources.path}))
+    };
+    /// Remove a script that no grade uses.
+    edit remove_script(NameOnly) = |s, p| { s.remove_script(&p.name)?; ok() };
+    /// The parameters of a plug-in or script with their kinds, defaults, ranges and options.
+    read describe_plugin(PluginOnly) = |s, p| describe_plugin(s, &p.plugin);
+    /// Add an OpenFX plug-in or a script as a node after node `after` (default: the last node) and return its id. Change its settings with `adjust_node`; there, null restores a default. It works on the picture in the timeline's color space.
+    edit add_effect(AddEffect) = |s, p| {
+        let t = target(p.clip, p.scope);
+        let params = p.params.clone().into_iter().collect();
+        s.check_effect(&p.plugin, &params)?;
+        let node = s.add_effect(t, p.after, &p.plugin)?;
+        if !p.params.is_empty() {
+            s.set_params(t, node, &Value::Object(p.params), None)?;
+        }
+        node_result(s, p.clip, p.scope, node)
+    };
     /// Load a `.cube` file into the project. Use it with `adjust_node`: `{"lut": {"name": "…", "intensity": 1}}`. The table receives the timeline signal.
     edit import_lut(PathOnly) = |s, p| { let name = s.import_lut(&p.path)?; data(json!({"name": name})) };
     /// Remove a LUT that no grade uses.
@@ -840,12 +854,11 @@ enum Plot {
     Cie,
 }
 
-#[cfg(feature = "ofx")]
 params! {
     PluginOnly { plugin: String, }
     AddEffect {
         clip: u32, #[serde(default)] scope: GradeScope,
-        /// Id from `list_plugins`.
+        /// Id from `list_plugins` or `import_script`.
         plugin: String,
         after: Option<u32>,
         /// Settings by name, as listed by `describe_plugin`.
@@ -946,6 +959,7 @@ params! {
     OpenProject { path: PathBuf, #[serde(default)] discard_changes: bool, }
     SaveProject { path: Option<PathBuf>, }
     PathOnly { path: PathBuf, }
+    ImportScript { path: Option<PathBuf>, name: Option<String>, text: Option<String>, }
     NameOnly { name: String, }
     ImportMedia {
         path: PathBuf,
@@ -1387,6 +1401,7 @@ fn get_project(s: &mut Session) -> Outcome {
         "groups": p.groups.keys().collect::<Vec<_>>(),
         "stills": p.stills.iter().map(|t| json!({"still": t.id, "name": t.name, "clip": t.clip.id, "frame": t.frame})).collect::<Vec<_>>(),
         "shared_nodes": s.shared_nodes(), "luts": s.luts().names().collect::<Vec<_>>(),
+        "scripts": s.luts().scripts().map(|(n, _)| n).collect::<Vec<_>>(),
         "can_undo": s.can_undo(), "can_redo": s.can_redo(),
     }))
 }
@@ -1666,6 +1681,21 @@ fn node_json(n: &crispen::core::grade::Node) -> Value {
 fn node_result(s: &Session, clip: u32, scope: GradeScope, node: u32) -> Outcome {
     let g = s.project().grade(target(clip, scope))?;
     data(node_json(g.graph.node(node).map_err(crispen::Error::from)?))
+}
+
+fn describe_plugin(s: &mut Session, id: &str) -> Outcome {
+    if let Some(name) = id.strip_prefix(SCRIPT) {
+        let mut info = serde_json::to_value(s.effect_info(id)?).expect("plain data");
+        let script = s.luts().script(name);
+        let keyed = script.is_some_and(|s| s.uses_key);
+        info["key"] = json!(if keyed { "optional" } else { "ignored" });
+        return data(info);
+    }
+    #[cfg(feature = "ofx")]
+    let info = s.plugins().info(id).map_err(crispen::Error::from)?;
+    #[cfg(not(feature = "ofx"))]
+    let info = s.effect_info(id)?;
+    data(serde_json::to_value(info).expect("plain data"))
 }
 
 fn reset_node(s: &mut Session, p: ResetNode) -> Outcome {

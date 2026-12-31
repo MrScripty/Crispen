@@ -19,6 +19,7 @@
 mod analysis;
 mod conform;
 mod cuts;
+mod effect_nodes;
 mod effects;
 mod engine;
 mod export;
@@ -29,8 +30,6 @@ mod masks;
 mod objects;
 #[cfg(feature = "ocio")]
 mod ocio;
-#[cfg(feature = "ofx")]
-mod ofx;
 mod plots;
 mod project;
 mod recovery;
@@ -53,6 +52,7 @@ pub use crispen_scene as scene3d;
 #[cfg(feature = "objects")]
 pub use crispen_segment as segment;
 pub use cuts::{CUT_THRESHOLD, Cuts};
+pub use effect_nodes::EffectInfo;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
 pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};
 pub use grades::{
@@ -103,6 +103,10 @@ pub enum Error {
     Cdl(#[from] CdlError),
     #[error("{0}")]
     Lut(String),
+    #[error(transparent)]
+    Script(#[from] crispen_core::script::ScriptError),
+    #[error(transparent)]
+    Setting(#[from] crispen_core::grade::settings::SettingError),
     #[error(transparent)]
     Effect(#[from] crispen_core::engine::plan::EffectError),
     #[cfg(feature = "ofx")]

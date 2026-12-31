@@ -149,6 +149,19 @@ crispen-rpc call get_exports
   plug-ins on the machine. If `describe_plugin` says that the `key` is optional or
   required, connect one with `connect_nodes` and `key`. The transparency that a plug-in
   gives is its node's key.
+- `import_script` takes a color script in the C dialect of Resolve's DCTL files, also as
+  text that you write yourself, for a look that no tool gives. Its answer has the
+  `plugin` id for `add_effect`. Errors name the line. Define controls with
+  `DEFINE_UI_PARAMS`, so that they can be changed with `adjust_node`:
+
+  ```c
+  DEFINE_UI_PARAMS(amount, Amount, DCTLUI_SLIDER_FLOAT, 0.5, 0.0, 1.0, 0.01)
+  __DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+  {
+      float y = p_R * 0.27f + p_G * 0.67f + p_B * 0.06f;
+      return make_float3(_mix(p_R, y, amount), _mix(p_G, y, amount), _mix(p_B, y, amount));
+  }
+  ```
 - Every change can be undone with `undo`, and appears in an open window at once.
 - `start_export` with `followed_by` writes several clips, such as a whole edit,
   into one file.

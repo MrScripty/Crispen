@@ -1,8 +1,7 @@
-//! OpenFX nodes: choosing a plug-in, and a panel made from its parameters.
+//! Nodes that run plug-ins or scripts, and a panel made from their parameters.
 
 use crispen::Session;
-use crispen::core::grade::{Effect, INPUT};
-use crispen::openfx::{ParamInfo, ParamKind};
+use crispen::core::grade::{Effect, INPUT, ParamInfo, ParamKind};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -32,31 +31,23 @@ fn numbers(v: &Value) -> Vec<f32> {
 }
 
 impl App {
-    pub(crate) fn plugin_names(s: &Session) -> Vec<String> {
-        s.plugins().list().into_iter().map(|p| p.label).collect()
-    }
-
-    /// Add the plug-in at this position of [`App::plugin_names`].
-    pub(crate) fn add_plugin(&mut self, i: usize) {
+    pub(crate) fn add_effect(&mut self, id: String) {
         self.act(move |a, s| {
-            let list = s.plugins().list();
-            let (Some(t), Some(plugin)) = (a.target(), list.get(i)) else {
-                return Ok(());
-            };
+            let Some(t) = a.target() else { return Ok(()) };
             let known = |n: u32| s.project().grade(t).is_ok_and(|g| g.graph.node(n).is_ok());
             if let Some(c) = a.compound(&s.project().grade(t)?.graph) {
-                a.node = s.add_effect_behind_compound(t, c, &plugin.id)?;
+                a.node = s.add_effect_behind_compound(t, c, &id)?;
                 return Ok(());
             }
             let after = Some(a.node).filter(|n| *n != INPUT && known(*n));
-            a.node = s.add_effect(t, after, &plugin.id)?;
+            a.node = s.add_effect(t, after, &id)?;
             Ok(())
         });
     }
 
     pub(crate) fn effect_node(&mut self, ui: &mut Ui, s: &Session, r: Rect, effect: &Effect) {
         let mut r = r;
-        let info = match s.plugins().info(&effect.plugin) {
+        let info = match s.effect_info(&effect.plugin) {
             Ok(i) => i,
             Err(e) => {
                 ui.note(r.take_top(20.0), &e.to_string(), Align::Left);
@@ -72,6 +63,20 @@ impl App {
             let all = info.params.iter().map(|p| (p.name.clone(), Value::Null));
             let patch = Value::Object(all.collect());
             self.act(move |_, s| s.set_params(t, node, &patch, None));
+        }
+        let script = effect.script().and_then(|n| Some((n, s.luts().script(n)?)));
+        if let Some((name, script)) = script
+            && script.sources.path.is_some()
+        {
+            head.take_right(6.0);
+            if ui.button(head.take_right(70.0), "Reload") {
+                let name = name.to_owned();
+                self.act(move |a, s| {
+                    s.reload_script(&name)?;
+                    a.say(format!("Read {name} again"));
+                    Ok(())
+                });
+            }
         }
         ui.d.text(head, &info.label, NORMAL, BRIGHT, Align::Left);
         r.take_top(6.0);

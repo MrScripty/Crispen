@@ -4,7 +4,7 @@
 //! pass, so a typical grade is one trip over the image no matter how many
 //! nodes it has. Only spatial tools and mixers split it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -31,6 +31,7 @@ use crate::image::Image;
 use crate::lut::{Lut, LutKind, LutLibrary};
 use crate::mask::{MASK_SIZE, MaskSource};
 use crate::math::{self, Mat3};
+use crate::script::Script;
 use crate::stabilize::{Pose, Stabilizer};
 
 /// Index into [`Plan::textures`].
@@ -288,6 +289,8 @@ pub const DENOISE_REACH: u32 = 2;
 #[derive(Debug, Clone, PartialEq)]
 pub enum EffectKind {
     Plugin(Effect),
+    /// Both engines run these themselves.
+    Script(Arc<Script>, BTreeMap<String, serde_json::Value>),
     /// Neural noise reduction for noise of this standard deviation. With other frames
     /// it goes by [`DENOISE_REACH`] on each side, in order.
     Denoise(f32),
@@ -297,6 +300,7 @@ impl EffectKind {
     pub fn name(&self) -> &str {
         match self {
             Self::Plugin(e) => &e.plugin,
+            Self::Script(s, _) => &s.sources.main,
             Self::Denoise(_) => "AI noise reduction",
         }
     }
@@ -628,6 +632,8 @@ pub enum PlanError {
     Graph(#[from] GraphError),
     #[error("no lookup table named `{0}`")]
     MissingLut(String),
+    #[error("no script named `{0}`")]
+    MissingScript(String),
     #[error("the matte `{0}` is not available")]
     MissingMatte(MatteFile),
     #[error("image dimensions must be nonzero")]
@@ -974,6 +980,15 @@ impl<'a> Builder<'a> {
 
     fn put_matrix(&mut self, at: usize, m: &Mat3) {
         self.put(at, &math::to_f32(m));
+    }
+
+    /// The script that an effect runs, if it is one.
+    fn script(&self, effect: &Effect) -> Result<Option<Arc<Script>>, PlanError> {
+        let found = effect.script().map(|name| {
+            let script = self.rq.luts.script(name).cloned();
+            script.ok_or_else(|| PlanError::MissingScript(name.to_owned()))
+        });
+        found.transpose()
     }
 
     /// Reserve a lookup table for this render and return its offset.
@@ -2064,6 +2079,10 @@ impl<'a> Builder<'a> {
                     return None;
                 }
                 (g.is_on(n), format!("{n:?}")).hash(&mut all);
+                // Scripts can change behind their names.
+                let script = n.effect().map(|e| self.script(e));
+                let script = script.transpose().ok()?.flatten();
+                script.map(|s| s.key).hash(&mut all);
                 wanted.extend(n.inputs.iter().chain(&n.key_input));
             }
         }
@@ -2222,6 +2241,20 @@ impl<'a> Builder<'a> {
                 || (n.kind.is_mixer() && n.inputs.len() < 2 && n.kind != NodeKind::Combiner) =>
             {
                 Ok(first.clone())
+            }
+            NodeKind::Effect { effect } if effect.script().is_some() => {
+                let script = self.script(effect)?.expect("just checked");
+                let source = self.realize(first);
+                let key = n.key_input.filter(|_| script.uses_key);
+                let key = key.map(|k| values[&k].source);
+                let kind = EffectKind::Script(script, effect.params.clone());
+                Ok(Lazy::texture(self.effect(
+                    kind,
+                    source,
+                    key,
+                    Vec::new(),
+                    None,
+                )))
             }
             NodeKind::Effect { effect } => {
                 let source = self.realize(first);

@@ -3,7 +3,6 @@
 
 pub mod app;
 mod curves;
-#[cfg(feature = "ofx")]
 mod effects;
 pub mod gfx;
 mod nodes;
