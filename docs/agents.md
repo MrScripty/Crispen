@@ -81,6 +81,10 @@ crispen-rpc call get_exports
 - `adaptation` in `adjust_node` is for known lights: a scene in the light of bulbs is
   `{"adaptation": {"from": {"light": "a"}}}`, lamps of 4300 K are
   `{"from": {"light": "temperature", "kelvin": 4300}}`. By eye, use temperature and tint.
+- `rays` lets light stream out of bright places, away from `position` (where the sun is,
+  also outside of the picture) or, with `parallel`, by `angle`. Lower the `threshold` if
+  nothing is bright enough, and use `from_key` with a window or object so that only
+  that shines. `{"amount": 1.5, "threshold": 1, "position": [0.7, 0.2], "shimmer": 0.6}`.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

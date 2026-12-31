@@ -193,6 +193,19 @@ pub enum Op {
     /// Add blurred light. `u = [node]`, `f = [r, g, b, share of the picture's own
     /// light to take away]`.
     GlowAdd,
+    /// What sends out rays, in linear light. Inputs: picture, key in alpha. `u = [node,
+    /// has key, parallel]`, `f = [threshold, x and y of the origin, shimmer, beams in a
+    /// circle or in the picture's height, time, direction]`.
+    RaysLight,
+    /// Average along the rays: n neighbouring pixels (0); from those, every n-th, with
+    /// weights that rise and fall (1) or only fall (2); and from both, in this order,
+    /// every n²-th for the whole ray, which begins at once and fades out (3). `u = [n,
+    /// which of these, parallel]`, `f = [length, x and y of the origin, direction, part
+    /// that fades]`.
+    Rays,
+    /// Add rays to a picture and keep its alpha. `u = [node, whether the picture is in
+    /// the timeline's encoding]`, `f = [r, g, b, haze, size of its clouds, time]`.
+    RaysAdd,
     /// Join spatial results. Inputs: source, graded, matte, linked key.
     /// `u = [node, has matte, has key]`.
     Finish,
@@ -1218,6 +1231,77 @@ impl<'a> Builder<'a> {
         let fit = self.pass(Op::HazeSolve, &[mean], small, &[], &[1e-4]);
         let fit = self.average(fit, sigma);
         self.pass(Op::Dehaze, &[picture, fit, haze], size, &u, &[amount])
+    }
+
+    /// The light that rays bring to each pixel.
+    fn rays(&mut self, r: &Rays, block: u32, picture: TexId, key: Option<TexId>) -> TexId {
+        const ROWS: u32 = 1080;
+        const LAST: f32 = 24.0;
+        let full = self.size();
+        let parallel = r.parallel as u32;
+        let angle = r.angle.to_radians();
+        let way = [-angle.sin(), angle.cos()];
+        let origin = |size: [u32; 2]| [0, 1].map(|i| r.position[i] * size[i] as f32);
+        let [x, y] = origin(full);
+        let beams = (1.0 / r.shimmer_size.max(5e-4)).round();
+        let time = self.rays_time(r);
+        let f = [
+            0.18 * r.threshold.exp2(),
+            x,
+            y,
+            r.shimmer.clamp(0.0, 1.0),
+            beams,
+            time,
+            way[0],
+            way[1],
+        ];
+        let u = [block, key.is_some() as u32, parallel];
+        let mut light = self.pass(
+            Op::RaysLight,
+            &[picture, key.unwrap_or(picture)],
+            full,
+            &u,
+            &f,
+        );
+        let factor = full[1].div_ceil(ROWS);
+        let small = full.map(|s| s.div_ceil(factor));
+        if factor > 1 {
+            light = self.pass(Op::Down, &[light], small, &[factor], &[]);
+        }
+        let length = (r.length * small[1] as f32).max(1.0);
+        let samples = (length / LAST).sqrt().ceil().max(2.0) as u32;
+        let [x, y] = origin(small);
+        let f = [length, x, y, way[0], way[1], r.fade.clamp(0.0, 1.0)];
+        let mut along = |step, inputs: &[TexId]| {
+            let u = [samples, step, parallel];
+            self.pass(Op::Rays, inputs, small, &u, &f)
+        };
+        let short = along(0, &[light]);
+        let (middle, start) = (along(1, &[short]), along(2, &[short]));
+        light = along(3, &[middle, start]);
+        let sigma = r.soften * small[1] as f32;
+        if sigma > 0.3 {
+            light = self.blur(light, [sigma; 3]);
+        }
+        light
+    }
+
+    fn rays_time(&self, r: &Rays) -> f32 {
+        self.frame as f32 / 24.0 * r.speed
+    }
+
+    fn add_rays(&mut self, r: &Rays, block: u32, to: TexId, light: TexId, done: bool) -> TexId {
+        let [red, green, blue] = r.tint.map(|t| t.max(0.0) * r.amount);
+        let clouds = r.haze_size.max(0.01) * self.size()[1] as f32;
+        let time = self.rays_time(r);
+        let f = [red, green, blue, r.haze.clamp(0.0, 1.0), clouds, time];
+        self.pass(
+            Op::RaysAdd,
+            &[to, light],
+            self.size(),
+            &[block, done as u32],
+            &f,
+        )
     }
 
     /// Cover what a key in alpha selects. Between a patch and what is around it lies a
@@ -2410,7 +2494,8 @@ impl<'a> Builder<'a> {
         });
 
         let selects = key.is_some() || c.qualifier.enabled || c.windows.iter().any(|w| w.enabled);
-        if c.patch.enabled && selects {
+        let rays_from_key = c.rays.amount > 0.0 && c.rays.from_key && selects;
+        let covered = (selects && (c.patch.enabled || rays_from_key)).then(|| {
             let ids = [
                 source,
                 source,
@@ -2418,7 +2503,9 @@ impl<'a> Builder<'a> {
                 key.unwrap_or(source),
             ];
             let u = [b, matte.is_some() as u32, key.is_some() as u32];
-            let covered = self.pass(Op::Finish, &ids, size, &u, &[]);
+            self.pass(Op::Finish, &ids, size, &u, &[])
+        });
+        if let (true, Some(covered)) = (c.patch.enabled, covered) {
             clean = self.patch(&c.patch, clean, covered);
         }
 
@@ -2451,6 +2538,16 @@ impl<'a> Builder<'a> {
             let f = [red, green, blue, 0.0];
             g = self.pass(Op::GlowAdd, &[g, soft], size, &[b], &f);
         }
+        let mut rays = None;
+        if c.rays.amount > 0.0 {
+            let key = covered.filter(|_| rays_from_key);
+            let light = self.rays(&c.rays, b, g, key);
+            if rays_from_key {
+                rays = Some(light);
+            } else {
+                g = self.add_rays(&c.rays, b, g, light, false);
+            }
+        }
         if c.mist.amount > 0.0 {
             let light = self.pass(Op::GlowExtract, &[g], size, &[b], &[0.0]);
             let soft = self.blur(light, [self.pixels(c.mist.radius).max(0.5); 3]);
@@ -2464,7 +2561,11 @@ impl<'a> Builder<'a> {
         }
         let ids = inputs.map(|i| i.expect("filled above"));
         let u = [b, matte.is_some() as u32, key.is_some() as u32];
-        Lazy::texture(self.pass(Op::Finish, &ids, size, &u, &[]))
+        let mut done = self.pass(Op::Finish, &ids, size, &u, &[]);
+        if let Some(light) = rays {
+            done = self.add_rays(&c.rays, b, done, light, true);
+        }
+        Lazy::texture(done)
     }
 
     /// Gaussian blur; the result may be smaller than the input for wide radii.
@@ -3286,6 +3387,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.patch.enabled
         || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
+        || c.rays.amount > 0.0
         || c.mist.amount > 0.0
         || c.film.weave > 0.0
         || c.motion_blur.shutter > 0.0

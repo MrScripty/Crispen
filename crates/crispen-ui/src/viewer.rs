@@ -652,8 +652,8 @@ impl App {
         if self.secondary == crate::palettes::OBJECT {
             self.object_points(ui, s, p, image);
         }
-        if self.secondary == crate::palettes::DEPTH && self.viewer.picker == Picker::None {
-            self.light(ui, s, p, image);
+        if self.viewer.picker == Picker::None {
+            self.suns(ui, s, p, image);
         }
         if self.secondary == crate::palettes::KEY && self.viewer.picker == Picker::None {
             self.patch_place(ui, s, p, image);
@@ -676,30 +676,17 @@ impl App {
         }
     }
 
-    /// The node's light, which can be dragged.
-    fn light(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, image: Rect) {
-        let Some(shown) = self.shown(p).filter(|c| c.relight.enabled) else {
-            return;
-        };
+    /// The node's light and the origin of its rays, which can be dragged.
+    fn suns(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, image: Rect) {
+        let Some(shown) = self.shown(p) else { return };
         let mut next = shown.clone();
-        let [x, y] = shown.relight.position;
-        let at = [image.x + x * image.w, image.y + y * image.h];
-        let hit = rect(at[0] - 10.0, at[1] - 10.0, 20.0, 20.0);
-        let res = ui.interact(id("light"), hit);
-        if res.held {
-            let q = &mut next.relight.position;
-            q[0] = (x + res.drag[0] / image.w).clamp(0.0, 1.0);
-            q[1] = (y + res.drag[1] / image.h).clamp(0.0, 1.0);
+        if self.secondary == crate::palettes::DEPTH && shown.relight.enabled {
+            drag_sun(ui, "light", image, &mut next.relight.position, [0.0, 1.0]);
         }
-        if res.hover || res.held {
-            ui.s.cursor = Cursor::Drag;
+        let rays = shown.rays.amount > 0.0 && !shown.rays.parallel;
+        if self.primary == crate::palettes::LIGHT && rays {
+            drag_sun(ui, "rays", image, &mut next.rays.position, [-4.0, 5.0]);
         }
-        for i in 0..8 {
-            let (sn, cs) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let ray = |r: f32| [at[0] + cs * r, at[1] + sn * r];
-            ui.d.line(ray(9.0), ray(13.0), 1.5, WARN);
-        }
-        ui.dot(at, WARN, res.hover || res.held);
         if next != shown {
             let merge = App::merge_key(ui);
             self.commit(s, &shown, next, merge);
@@ -1158,6 +1145,26 @@ fn beside(outline: &[[f32; 2]], away: f32) -> Vec<Vec<[f32; 2]>> {
         }
     }
     parts
+}
+
+/// A small sun at a place in the picture.
+fn drag_sun(ui: &mut Ui, name: &str, image: Rect, place: &mut [f32; 2], range: [f32; 2]) {
+    let at = [image.x + place[0] * image.w, image.y + place[1] * image.h];
+    let hit = rect(at[0] - 10.0, at[1] - 10.0, 20.0, 20.0);
+    let res = ui.interact(id(name), hit);
+    if res.held {
+        place[0] = (place[0] + res.drag[0] / image.w).clamp(range[0], range[1]);
+        place[1] = (place[1] + res.drag[1] / image.h).clamp(range[0], range[1]);
+    }
+    if res.hover || res.held {
+        ui.s.cursor = Cursor::Drag;
+    }
+    for i in 0..8 {
+        let (sn, cs) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let ray = |r: f32| [at[0] + cs * r, at[1] + sn * r];
+        ui.d.line(ray(9.0), ray(13.0), 1.5, WARN);
+    }
+    ui.dot(at, WARN, res.hover || res.held);
 }
 
 fn draw_window(ui: &mut Ui, w: &Window, frame: u32, image: Rect, on: bool) {

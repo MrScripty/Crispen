@@ -96,7 +96,9 @@ and everything runs on the CPU.
   matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
   in keys, objects and depth; a key as the transparency of the finished picture; a
   range of depth
-- **Relighting** a sun or a lamp that follows the shapes in the picture
+- **Light** a sun or a lamp that follows the shapes in the picture; rays of light out of
+  bright places or what a key selects, from a place or parallel, that shimmer and show
+  drifting haze
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking
@@ -356,6 +358,8 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Color scripts: arithmetic, loops, textures, the mathematical functions and samples that come with Resolve | below 0.000001 | 0.00004, but where zero is divided by or compared with: Resolve's black is not quite zero |
 | Tables in color scripts, as Resolve mixes entries with 8-bit weights | 0.0001 to 0.0009 | 0.0083 |
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
+| Light rays, parallel and fading, with the settings converted | 0.01 of the brightest | 0.04 |
+| Light rays from a place, also converted | 0.02 to 0.03 of the brightest | 0.12 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
 Camera and display encodings agree to within 0.01 percent, apart from the choices
@@ -588,6 +592,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
+| Light rays | 3.3 ms | 7.0 ms | 17 ms |
+| Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 

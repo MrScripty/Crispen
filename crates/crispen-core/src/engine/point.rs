@@ -1216,6 +1216,33 @@ pub(super) fn hash3(x: i32, y: i32, seed: u32) -> Rgb {
     [a, b, c].map(|v| (v >> 8) as f32 / 16_777_216.0 - 0.5)
 }
 
+/// Uneven haze, 0..1, that changes with the third coordinate. The first repeats after
+/// `around` steps, unless that is 0.
+pub(super) fn clouds(p: [f32; 3], around: i32) -> f32 {
+    let layer = |p: [f32; 3], around: i32, seed: u32| {
+        let cell = p.map(f32::floor);
+        let t: [f32; 3] = std::array::from_fn(|i| {
+            let t = p[i] - cell[i];
+            t * t * (3.0 - 2.0 * t)
+        });
+        let [x, y, z] = cell.map(|c| c as i32);
+        let at = |dx: i32, dy: i32, dz: i32| {
+            let x = if around > 0 {
+                (x + dx).rem_euclid(around)
+            } else {
+                x + dx
+            };
+            hash3(x, y + dy, (z + dz) as u32 ^ seed)[0]
+        };
+        let row = |dy, dz| mix(at(0, dy, dz), at(1, dy, dz), t[0]);
+        let sheet = |dz| mix(row(0, dz), row(1, dz), t[1]);
+        mix(sheet(0), sheet(1), t[2])
+    };
+    let coarse = layer(p, around, 0x5bd1_0000);
+    let fine = layer(p.map(|v| v * 2.0), around * 2, 0x2f7a_0000);
+    (0.5 + 1.4 * coarse + 0.7 * fine).clamp(0.0, 1.0)
+}
+
 fn grain(q: Params, b: usize, x: Rgb, s: Site) -> Rgb {
     let cell = (q.f(b + node::GRAIN_SIZE) * s.height).max(1.0);
     let (u, v) = (s.x / cell, s.y / cell);
