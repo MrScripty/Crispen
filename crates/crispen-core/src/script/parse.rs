@@ -351,10 +351,7 @@ impl Parser {
     fn base_type(&mut self) -> Outcome<(Ty, bool)> {
         let mut constant = false;
         let mut found = None;
-        loop {
-            let Tok::Name(w) = self.peek().clone() else {
-                break;
-            };
+        while let Tok::Name(w) = self.peek().clone() {
             if QUALIFIERS.contains(&&*w) {
                 constant |= matches!(&*w, "const" | "__CONSTANT__" | "__CONSTANTREF__");
             } else if found.is_some() {

@@ -725,7 +725,7 @@ impl Renderer {
                 let input = p.inputs[0].expect("an effect has an input");
                 let marks: Vec<u64> = sources.iter().map(|s| s.mark).collect();
                 let all = std::iter::once(input).chain(call.others.iter().map(|o| o.1));
-                let targets: Vec<_> = all.map(&frame).collect();
+                let targets: Vec<_> = all.map(frame).collect();
                 let marks = plan.marks(call, &marks);
                 let seen = targets.iter().zip(marks).map(|(f, mark)| Seen {
                     view: f.view(),

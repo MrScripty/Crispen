@@ -64,7 +64,7 @@ pub fn render_with(
             if p.op == Op::Effect {
                 let call = &plan.effects[p.u[0] as usize];
                 if let EffectKind::Script(script, params) = &call.kind {
-                    let key = call.key.map(&image);
+                    let key = call.key.map(image);
                     script.render(input(0), key, call.frame, params)
                 } else {
                     let others = call.others.iter().map(|(f, id)| (*f, image(*id).clone()));
