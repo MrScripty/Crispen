@@ -77,7 +77,13 @@ fn inside_frame(p: [f32; 2]) -> Result<()> {
 
 impl Session {
     /// The picture a node receives, in the timeline's space.
-    fn node_input(&mut self, t: Target, node: NodeId, frame: u32, size: u32) -> Result<Arc<Image>> {
+    pub(crate) fn node_input(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        size: u32,
+    ) -> Result<Arc<Image>> {
         let n = self.project().grade(t)?.graph.node(node)?;
         let from = *n.inputs.first().ok_or(GraphError::NoInput(node))?;
         let mut o = FrameOptions::fit(size, size).view(FrameView::Node {
@@ -89,13 +95,13 @@ impl Session {
         self.read(&f)
     }
 
-    fn node_space(&self, t: Target, node: NodeId) -> Result<ColorSpace> {
+    pub(crate) fn node_space(&self, t: Target, node: NodeId) -> Result<ColorSpace> {
         let c = self.project().grade(t)?.graph.corrector(node)?;
         Ok(c.color_space.unwrap_or(self.project().color.timeline))
     }
 
     /// Convert a timeline-space picture for a node that grades elsewhere.
-    fn converted(&self, image: &Arc<Image>, to: ColorSpace) -> Arc<Image> {
+    pub(crate) fn converted(&self, image: &Arc<Image>, to: ColorSpace) -> Arc<Image> {
         let from = self.project().color.timeline;
         if from == to {
             return image.clone();

@@ -57,10 +57,11 @@ pub(crate) fn names(p: &Project) -> Vec<String> {
 }
 
 /// `from` with what belongs to one shot alone taken from `own`: the selected
-/// object, and the paths of tracked windows.
+/// object, the paths of tracked windows and measured light.
 fn adapted(from: &Corrector, own: &Corrector) -> Corrector {
     let mut c = from.clone();
     c.object = own.object.clone();
+    (c.steady.from, c.steady.stops) = (own.steady.from, own.steady.stops.clone());
     for (i, w) in c.windows.iter_mut().enumerate() {
         w.track = own.windows.get(i).map_or(Vec::new(), |o| o.track.clone());
     }

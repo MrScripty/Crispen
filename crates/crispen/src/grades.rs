@@ -146,6 +146,7 @@ impl Session {
             c.matte.path = matte.map_or_else(String::new, |n| n.to_string_lossy().into());
             c.object.points.clear();
             c.windows.iter_mut().for_each(|w| w.track.clear());
+            c.steady.stops.clear();
         }
         let [w, h] = picture.size();
         let pixels = self.read_rgba8(&picture)?.as_chunks::<4>().0.to_vec();

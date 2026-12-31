@@ -169,6 +169,12 @@ fn an_agent_can_load_view_adjust_and_export() {
     assert!((node["params"]["dehaze"]["amount"].as_f64().unwrap() - 0.8).abs() < 1e-6);
     r.ok("undo", json!({}));
     r.err("find_patch", json!({"clip": clip}));
+    let light = r.ok("steady_light", json!({"clip": clip}));
+    assert_eq!(
+        (&light["complete"], &light["frames"]),
+        (&json!(true), &json!(1))
+    );
+    r.ok("undo", json!({}));
     let node = r.ok("pick_even_out", from.clone());
     let even = &node["params"]["even_out"];
     assert!(even["color"][1].as_f64().unwrap() > 0.01);

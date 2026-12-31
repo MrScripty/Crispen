@@ -452,6 +452,10 @@ fn every_tool_matches_the_reference() {
         }),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
+        Case::new("steady light", |c| {
+            c.primaries.temperature = 600.0;
+            c.steady.stops = vec![[0.5, 0.2, -0.3]];
+        }),
         Case::new("patch", |c| {
             (c.patch.enabled, c.patch.source) = (true, [0.3, -0.7]);
             c.windows.push(Window::default());

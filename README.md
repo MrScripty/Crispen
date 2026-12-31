@@ -100,7 +100,8 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt and flicker removal; patches that cover what a window, object or key selects and
+  dirt and flicker removal; taking back a camera's automatic exposure and white balance;
+  patches that cover what a window, object or key selects and
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth
@@ -262,6 +263,8 @@ Linux; `CRISPEN_BRAW` names another one.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
   light can show marks along outlines.
+- Drifting exposure is measured in what the camera saw. Lights that change on a stage
+  count as drift too; limit the node to something in steady light
 - A patch needs another place in the same frame that looks like what is around the
   covered thing. In front of a varied background there is none, and the patch shows
 - Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze

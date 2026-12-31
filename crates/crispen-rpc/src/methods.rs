@@ -329,6 +329,18 @@ methods! {
         let a = s.analyze_movement(p.clip, Duration::from_secs(20), Some(&key))?;
         data(json!({"analyzed": a.frames, "frames": a.of, "complete": a.is_complete()}))
     };
+    /// Take back what the camera's automatic exposure or white balance did during a shot: measures how the light of a node's input drifts, and matches every frame to frame `like`. People and things that come and go do not disturb it, and a node limited to a part, say with a window on a wall, measures only that. Do this in a node before the grade. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `restart` measures again. `steady.exposure` and `steady.color` in `adjust_node` set how much of the drift goes.
+    edit steady_light(MeasureLight) = |s, p| {
+        let t = target(p.clip, p.scope);
+        if p.restart {
+            s.edit_node(t, p.node, None, |c| c.steady.stops.clear())?;
+        }
+        let key = format!("steady light {t:?} {}", p.node);
+        let a = s.measure_light(t, p.node, p.like, &mut None, Duration::from_secs(20), Some(&key))?;
+        let c = &s.project().grade(t)?.graph.corrector(p.node).map_err(crispen::Error::from)?.steady;
+        let drift = c.stops.iter().flatten().fold(0.0f32, |a, v| a.max(v.abs()));
+        data(json!({"measured": a.frames, "frames": a.of, "complete": a.is_complete(), "largest_drift_in_stops": drift}))
+    };
     /// Find where shots begin in a finished film, within the frames the clip uses. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `cuts` lists the first frame of every shot but the first; pass it to `split_clip`. Dissolves and fades are not found, so check long shots.
     read find_cuts(FindCuts) = |s, p| {
         let threshold = p.threshold.unwrap_or(CUT_THRESHOLD);
@@ -1102,6 +1114,12 @@ params! {
     NodeFrame {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
         #[serde(default)] frame: u32,
+    }
+    MeasureLight {
+        clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
+        /// The frame whose light is right.
+        #[serde(default)] like: u32,
+        #[serde(default)] restart: bool,
     }
     SampleColor {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
