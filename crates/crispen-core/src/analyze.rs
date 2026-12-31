@@ -190,22 +190,27 @@ pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
 }
 
 /// Where to take a patch from for what a key selects, as the way there in parts of the
-/// picture's size: a place that looks the same around its edge and has nothing standing
-/// out inside. `key` has one value for each pixel. `None` if there is no such place, or
+/// picture's size: a place that looks the same around its edge, has as much texture and
+/// nothing standing out inside. `key` has one value for each pixel. `None` if there is no such place, or
 /// nothing to cover. Meant for small pictures, about [`PATCH_SEARCH`] wide.
 pub fn patch_source(image: &Image, key: &[f32]) -> Option<[f32; 2]> {
     const AROUND: i32 = 3;
+    /// Up to where the texture beside the hole tells what belongs into it.
+    const WIDER: i32 = 8;
     const SAMPLES: usize = 160;
+    /// Without this, calm places would win: next to leaves they differ less than other
+    /// leaves do. Found by covering clean places in real shots.
+    const TEXTURE: f32 = 16.0;
     let (w, h) = (image.width as i32, image.height as i32);
     let inside = |x: i32, y: i32| (0..w).contains(&x) && (0..h).contains(&y);
     let hidden = |x: i32, y: i32| inside(x, y) && key[(y * w + x) as usize] > 0.02;
     let all = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
-    let near = |x: i32, y: i32| {
-        (-AROUND..=AROUND).any(|j| (-AROUND..=AROUND).any(|i| hidden(x + i, y + j)))
+    let near = |x: i32, y: i32, reach: i32| {
+        (-reach..=reach).any(|j| (-reach..=reach).any(|i| hidden(x + i, y + j)))
     };
     let hole: Vec<_> = all().filter(|&(x, y)| hidden(x, y)).collect();
     let edge: Vec<_> = all()
-        .filter(|&(x, y)| !hidden(x, y) && near(x, y))
+        .filter(|&(x, y)| !hidden(x, y) && near(x, y, AROUND))
         .collect();
     if hole.is_empty() || edge.is_empty() {
         return None;
@@ -219,11 +224,35 @@ pub fn patch_source(image: &Image, key: &[f32]) -> Option<[f32; 2]> {
         (v().min().unwrap_or(0), v().max().unwrap_or(0))
     };
     let ((left, right), (top, bottom)) = (bounds(|p| p.0), bounds(|p| p.1));
-    let (hole, edge) = (thin(hole), thin(edge));
     let at = |x: i32, y: i32| {
         let [r, g, b, _] = image.at(x as u32, y as u32);
         [r, g, b]
     };
+    // How much each pixel differs from those around it that can be seen, squared.
+    let light = |x: i32, y: i32| dot(LUMA, at(x, y));
+    let texture: Vec<f32> = all()
+        .map(|(x, y)| {
+            if hidden(x, y) {
+                return 0.0;
+            }
+            let around = (-2..=2).flat_map(|j| (-2..=2).map(move |i| (x + i, y + j)));
+            let seen = around.filter(|&(x, y)| inside(x, y) && !hidden(x, y));
+            let (sum, n) = seen.fold((0.0, 0.0), |(s, n), (x, y)| (s + light(x, y), n + 1.0));
+            (light(x, y) - sum / n).powi(2)
+        })
+        .collect();
+    let strength = |v: &[(i32, i32)], dx: i32, dy: i32| {
+        let sum: f32 = (v.iter())
+            .map(|(x, y)| texture[((y + dy) * w + x + dx) as usize])
+            .sum();
+        (sum / v.len() as f32).sqrt()
+    };
+    let beside: Vec<_> = (top - WIDER..=bottom + WIDER)
+        .flat_map(|y| (left - WIDER..=right + WIDER).map(move |x| (x, y)))
+        .filter(|&(x, y)| inside(x, y) && !hidden(x, y) && near(x, y, WIDER))
+        .collect();
+    let wanted = strength(&beside, 0, 0);
+    let (hole, edge) = (thin(hole), thin(edge));
     let spread =
         |sum: [f32; 3], squares: f32, n: f32| (squares / n - dot(sum, sum) / (n * n)).max(0.0);
 
@@ -256,7 +285,8 @@ pub fn patch_source(image: &Image, key: &[f32]) -> Option<[f32; 2]> {
         }
         let busy = (busy / hole.len() as f32 - calm).max(0.0);
         let far = (dx as f32).hypot(dy as f32) / w as f32;
-        Some(uneven + 0.1 * shift + 0.5 * busy + 1e-5 * far)
+        let rough = (strength(&hole, dx, dy) - wanted).powi(2);
+        Some(uneven + 0.1 * shift + 0.5 * busy + TEXTURE * rough + 1e-5 * far)
     };
     let best = |xs: (i32, i32), ys: (i32, i32), step: usize| {
         let xs = xs.0.max(-left)..=xs.1.min(w - 1 - right);
@@ -313,6 +343,25 @@ mod tests {
 
         assert_eq!(patch_source(&image, &[0.0; 320 * 180]), None);
         assert_eq!(patch_source(&image, &[1.0; 320 * 180]), None);
+    }
+
+    #[test]
+    fn a_patch_among_leaves_is_not_taken_from_a_calm_place() {
+        // Random leaves on the left, and a wall of their average color on the right.
+        let image = Image::from_fn(320, 180, |x, y| {
+            let n = (x / 2).wrapping_mul(374_761_393) ^ (y / 2).wrapping_mul(668_265_263);
+            let n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+            let leaf = ((n >> 16) & 255) as f32 / 255.0;
+            let v = if x < 160 { 0.2 + 0.3 * leaf } else { 0.35 };
+            [v * 0.6, v, v * 0.4, 1.0]
+        });
+        let key: Vec<f32> = (0..180 * 320)
+            .map(|i| {
+                (((i % 320) as f32 - 80.0).hypot((i / 320) as f32 - 90.0) < 11.0) as u32 as f32
+            })
+            .collect();
+        let [dx, _] = patch_source(&image, &key).unwrap();
+        assert!(80.0 + dx * 320.0 < 150.0, "{dx}");
     }
 
     #[test]
