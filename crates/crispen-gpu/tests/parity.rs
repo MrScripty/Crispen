@@ -452,6 +452,11 @@ fn every_tool_matches_the_reference() {
         }),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
+        Case::new("even out", |c| {
+            c.even_out.color = [0.4, 0.2, 0.12];
+            (c.even_out.hue, c.even_out.saturation) = (0.7, 0.6);
+            c.even_out.luminance = 0.3;
+        }),
         Case::new("glow", |c| (c.glow.amount, c.glow.threshold) = (0.6, 0.0)),
         Case::new("film look", |c| {
             let f = &mut c.film;

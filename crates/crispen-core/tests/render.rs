@@ -1971,6 +1971,66 @@ fn despill_neutralizes_the_screen_and_spares_other_colors() {
 }
 
 #[test]
+fn colors_come_closer_to_a_picked_one() {
+    // Blotchy skin in light and shade, a grey, and a blue that is no skin.
+    let colors: [[f32; 3]; 6] = [
+        [0.80, 0.55, 0.45],
+        [0.85, 0.50, 0.42],
+        [0.74, 0.58, 0.40],
+        [0.40, 0.23, 0.18],
+        [0.50, 0.50, 0.50],
+        [0.25, 0.35, 0.75],
+    ];
+    let src = Image::from_fn(6, 1, |x, _| {
+        let [r, g, b] = colors[x as usize];
+        [r, g, b, 1.0]
+    });
+    let linear = |c: [f32; 3]| c.map(|v| Transfer::Srgb.decode(v));
+    let render = |hue, saturation, luminance| {
+        let c = edited(|c| {
+            c.color_space = Some(ColorSpace::SRGB);
+            c.even_out = EvenOut {
+                color: linear(colors[0]),
+                hue,
+                saturation,
+                luminance,
+            }
+        });
+        srgb(&c, &src)
+    };
+    let off = |a: [f32; 4], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+
+    // All of it: everything alike becomes the color itself, and the blue keeps its hue.
+    let all = render(1.0, 1.0, 1.0);
+    for x in 0..5 {
+        assert!(
+            off(all.at(x, 0), colors[0]) < 0.01,
+            "{x}: {:?}",
+            all.at(x, 0)
+        );
+    }
+    let [r, _, b, _] = all.at(5, 0);
+    assert!(b > r + 0.1, "{:?}", all.at(5, 0));
+
+    // Without brightness, shade stays shade.
+    let flat = render(1.0, 1.0, 0.0);
+    let [r, g, b, _] = flat.at(3, 0);
+    assert!((0.33..0.43).contains(&r), "{:?}", flat.at(3, 0));
+    let ratio = |r: f32, g: f32| Transfer::Srgb.decode(g) / Transfer::Srgb.decode(r);
+    let [r0, g0, b0] = colors[0];
+    assert!((ratio(r, g) - ratio(r0, g0)).abs() < 0.03);
+    assert!((ratio(r, b) - ratio(r0, b0)).abs() < 0.03);
+
+    // Halfway is between both, and the picked color stays.
+    let half = render(0.5, 0.5, 0.0);
+    assert!(off(half.at(0, 0), colors[0]) < 2e-3);
+    for x in 1..3 {
+        let (was, is, end) = (src.at(x, 0)[1], half.at(x, 0)[1], flat.at(x, 0)[1]);
+        assert!((is - (was + end) / 2.0).abs() < 0.01, "{was} {is} {end}");
+    }
+}
+
+#[test]
 fn a_screen_key_finds_transparency_and_color() {
     // A subject that fades out from the middle, in front of a screen that is half as
     // bright at the right as at the left.

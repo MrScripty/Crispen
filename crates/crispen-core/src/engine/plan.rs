@@ -2568,6 +2568,16 @@ impl<'a> Builder<'a> {
             let (sin, cos) = (c.despill.hue * std::f32::consts::TAU).sin_cos();
             self.put(at + node::DESPILL, &[cos, sin, c.despill.amount.min(1.0)]);
         }
+        if c.even_out.is_active() {
+            let e = &c.even_out;
+            let [l, a, b] =
+                perceptual::oklab(space.gamut, e.color.map(f64::from)).map(|v| v as f32);
+            let chroma = a.hypot(b).max(1e-6);
+            let l = l.max(super::point::EVEN_DARK);
+            let share = [e.hue, e.saturation, e.luminance].map(|v| v.min(1.0));
+            self.put(at + node::EVEN, &[a / chroma, b / chroma, l, chroma / l]);
+            self.put(at + node::EVEN_SHARE, &share);
+        }
 
         if c.blend != BlendMode::Normal || c.channels != [true; 3] {
             flags |= flag::JOIN;

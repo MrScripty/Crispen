@@ -168,6 +168,14 @@ fn an_agent_can_load_view_adjust_and_export() {
     assert!(node["params"]["dehaze"]["color"][1].as_f64().unwrap() > 0.01);
     assert!((node["params"]["dehaze"]["amount"].as_f64().unwrap() - 0.8).abs() < 1e-6);
     r.ok("undo", json!({}));
+    let node = r.ok("pick_even_out", from.clone());
+    let even = &node["params"]["even_out"];
+    assert!(even["color"][1].as_f64().unwrap() > 0.01);
+    assert_eq!(
+        (&even["hue"], &even["saturation"]),
+        (&json!(0.5), &json!(0.5))
+    );
+    r.ok("undo", json!({}));
     let node = r.ok("key_screen", json!({"clip": clip, "cut_out": true}));
     assert_eq!(node["params"]["screen"]["enabled"], true);
     assert_eq!(r.ok("get_grade", json!({"clip": clip}))["alpha"], 1);

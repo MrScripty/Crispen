@@ -762,10 +762,37 @@ fn despill(q: Params, b: usize, x: Rgb) -> Rgb {
     encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms))
 }
 
+/// Below this lightness, saturation is mostly noise.
+pub const EVEN_DARK: f32 = 0.05;
+
+/// Bring a color closer to another. Saturation is chroma by lightness, which the
+/// shading of a thing does not change.
+fn even_out(q: Params, b: usize, x: Rgb) -> Rgb {
+    let tf = q.tf(b + node::TF);
+    let lms = apply(q.m3(b + node::TO_LMS), decode_rgb(&tf, x)).map(f32::cbrt);
+    let [l, u, w] = apply(&LMS_TO_LAB, lms);
+    let (cs, sn) = (q.f(b + node::EVEN), q.f(b + node::EVEN + 1));
+    let [hue, saturation, lightness] = q.v3(b + node::EVEN_SHARE);
+    let angle = (w * cs - u * sn).atan2(u * cs + w * sn);
+    let s = u.hypot(w) / l.max(EVEN_DARK);
+    // Hues that are not alike stay. A grey has no hue, so it takes that of the target.
+    let alike = 1.0 - ramp(1.5, 2.3, angle.abs());
+    let colored = s / (s + 0.02 * saturation + 1e-9);
+    let (sin, cos) = (angle * (1.0 - hue * alike) * colored).sin_cos();
+    let l = mix(l, q.f(b + node::EVEN_L), lightness);
+    let c = mix(s, q.f(b + node::EVEN_S), saturation) * l.max(EVEN_DARK);
+    let lab = [l, c * (cs * cos - sn * sin), c * (sn * cos + cs * sin)];
+    let lms = apply(&LAB_TO_LMS, lab).map(|t| t * t * t);
+    encode_rgb(&tf, apply(q.m3(b + node::FROM_LMS), lms))
+}
+
 fn before_tone(q: Params, b: usize, flags: u32, x: Rgb) -> Rgb {
     let mut o = x;
     if flags & flag::DESPILL != 0 {
         o = despill(q, b, o);
+    }
+    if q.f(b + node::EVEN_L) > 0.0 {
+        o = even_out(q, b, o);
     }
     if flags & flag::WHITE != 0 {
         let tf = q.tf(b + node::TF);

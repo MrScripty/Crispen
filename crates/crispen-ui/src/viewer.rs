@@ -32,6 +32,8 @@ pub(crate) enum Picker {
     Level(Level),
     /// Give dehazing the clicked color.
     Haze,
+    /// The color that others come closer to.
+    EvenOut,
     /// Key the screen of the clicked color.
     Screen,
     /// Collect positions for the qualifier.
@@ -603,6 +605,7 @@ impl App {
             Picker::Level(Level::Black) => "Click the darkest thing that should be black.",
             Picker::Level(Level::White) => "Click the brightest thing that should be white.",
             Picker::Haze => "Click the haziest, farthest place.",
+            Picker::EvenOut => "Click the color that the others should come closer to.",
             Picker::Screen => "Click the bare screen where it is lit evenly.",
             Picker::Key(_) if self.viewer.strokes => {
                 "Drag over the colors to select. Shift adds more, Ctrl takes away."
@@ -740,6 +743,9 @@ impl App {
         match std::mem::take(&mut self.viewer.picker) {
             Picker::White if res.clicked => self.act(move |_, s| s.pick_white(t, node, frame, at)),
             Picker::Haze if res.clicked => self.act(move |_, s| s.pick_haze(t, node, frame, at)),
+            Picker::EvenOut if res.clicked => {
+                self.act(move |_, s| s.pick_even_out(t, node, frame, at))
+            }
             Picker::Screen if res.clicked => {
                 self.act(move |_, s| s.key_screen(t, node, frame, &[at], false));
             }

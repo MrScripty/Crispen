@@ -83,6 +83,9 @@ block! {
         AXIS: 2, AXIS_DIR: 4,
         // Direction of the screen's hue, amount.
         DESPILL: 3,
+        // Direction of the hue that others come closer to, its lightness, or 0 for none,
+        // and its chroma by lightness; how close in hue, saturation and lightness.
+        EVEN: 2, EVEN_L: 1, EVEN_S: 1, EVEN_SHARE: 3,
         Q_MODE: 1, Q_CENTER: 1, Q_HUE: 4, Q_SAT: 4, Q_LUM: 4, Q_RGB: 12,
         // Strokes of the 3D key, how round its fade with luminance is, the steps of its
         // table, and up to which distance the table is full.
