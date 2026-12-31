@@ -1311,6 +1311,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("blur and sharpening", c.blur != d.blur);
     drop("glow", c.glow.amount > 0.0);
     drop("light rays", c.rays.amount > 0.0);
+    drop("lens flare", c.flare.amount > 0.0);
     drop("skin smoothing", c.skin.amount > 0.0);
     drop("dehaze", c.dehaze.amount != 0.0);
     drop("steady light", !c.steady.stops.is_empty());
@@ -1343,7 +1344,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.noise_reduction, c.blur, c.glow, c.grain) = (d.noise_reduction, d.blur, d.glow, d.grain);
     (c.film.vignette, c.film.flicker, c.film.weave) = (0.0, 0.0, 0.0);
     (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
-    c.rays = d.rays;
+    (c.rays, c.flare) = (d.rays, d.flare);
     (c.skin, c.dehaze, c.lens_blur) = (d.skin, d.dehaze, d.lens_blur);
     (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);
     c.qualifier.finesse.strip_spatial();

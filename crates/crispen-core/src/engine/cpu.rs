@@ -427,6 +427,28 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(lin.map(|c| c.max(0.0) * k), 1.0)
             }
             Op::Rays => rays(src[0], at(1), p, [site.x, site.y]),
+            Op::Flare => {
+                let b = p.u[0] as usize;
+                let own = at(0);
+                let size = [w as f32, h as f32];
+                let mut light = point::flare(q, p.u[2] as usize, [site.x, site.y], size[1]);
+                if p.u[3] != 0 {
+                    let place = point::flare_place(q, p.u[2] as usize);
+                    let inside = (0..2).all(|i| place[i] >= 0.0 && place[i] <= size[i]);
+                    let [sx, sy] = [src[1].width as f32, src[1].height as f32];
+                    let there = src[1].bilinear(place[0] * sx / size[0], place[1] * sy / size[1]);
+                    for (l, t) in light.iter_mut().zip(there) {
+                        *l *= if inside { t } else { 0.0 };
+                    }
+                }
+                let add = |lin: Rgb| std::array::from_fn(|c| lin[c] + light[c]);
+                let o = if p.u[1] != 0 {
+                    point::timeline_encode(q, b, add(point::timeline_decode(q, b, rgb(own))))
+                } else {
+                    point::node_encode(q, b, add(point::node_decode(q, b, rgb(own))))
+                };
+                with_alpha(o, own[3])
+            }
             Op::RaysAdd => {
                 let b = p.u[0] as usize;
                 let own = at(0);

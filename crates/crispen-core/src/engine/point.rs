@@ -5,7 +5,7 @@
 
 use super::block::{
     AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, PIN, SLICE_TABLE, TF_LEN, WARP_HUES, WARP_SATS,
-    film, flag, input, node, output, stroke, window,
+    film, flag, flare, ghost, input, node, output, stroke, window,
 };
 use crate::color::aces2;
 use crate::color::perceptual::{SATURATION_SCALE, key_axes};
@@ -1241,6 +1241,95 @@ pub(super) fn clouds(p: [f32; 3], around: i32) -> f32 {
     let coarse = layer(p, around, 0x5bd1_0000);
     let fine = layer(p.map(|v| v * 2.0), around * 2, 0x2f7a_0000);
     (0.5 + 1.4 * coarse + 0.7 * fine).clamp(0.0, 1.0)
+}
+
+pub(super) fn flare_place(q: Params, list: usize) -> [f32; 2] {
+    [q.f(list + flare::PLACE), q.f(list + flare::PLACE + 1)]
+}
+
+/// The light of a lens flare at a pixel.
+pub(super) fn flare(q: Params, list: usize, at: [f32; 2], height: f32) -> Rgb {
+    let f = |i: usize| q.f(list + i);
+    let rgb3 = |i: usize| [f(i), f(i + 1), f(i + 2)];
+    let place = flare_place(q, list);
+    let d = [(at[0] - place[0]) / f(flare::STRETCH), at[1] - place[1]];
+    let r = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-3);
+    let turn = f(flare::TURN);
+    let square = |v: f32| v * v;
+
+    let mut white = f(flare::GLARE) / (1.0 + square(2.0 * r / height));
+    white += f(flare::SPOT) * square(1.0 / (1.0 + square(r / f(flare::SPOT_SIZE))));
+    if f(flare::STAR) > 0.0 {
+        let rays = f(flare::RAYS);
+        let step = std::f32::consts::TAU / rays;
+        let a = d[1].atan2(d[0]) - turn;
+        let i = (a / step + 0.5).floor();
+        let off = a - i * step;
+        let index = (i as i32).rem_euclid(rays as i32);
+        let longest = f(flare::STAR_SIZE);
+        let long = longest * (1.0 - f(flare::UNEVEN) * (hash3(index, 7, 3)[0] + 0.5));
+        let width = 0.6 + 0.006 * longest + 0.012 * r;
+        let beam = (-square(r * off.sin() / width)).exp() * (-3.0 * r / long.max(1.0)).exp();
+        white += f(flare::STAR) * beam;
+    }
+    let mut sum = rgb3(flare::COLOR).map(|c| c * white);
+    let streak = rgb3(flare::STREAK);
+    if streak[0] + streak[1] + streak[2] > 0.0 {
+        let thin = 0.6 + 0.0015 * height;
+        let [x, y] = [(at[0] - place[0]).abs(), (at[1] - place[1]).abs()];
+        let line = (-square(y / thin)).exp() + 0.15 * (-y / (6.0 * thin)).exp();
+        let k = line * (-3.0 * x / f(flare::STREAK_SIZE)).exp();
+        sum = std::array::from_fn(|c| sum[c] + streak[c] * k);
+    }
+    let smooth = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let tint = rgb3(flare::COLOR);
+    for i in 0..f(flare::COUNT) as usize {
+        let g = flare::LEN + i * ghost::LEN;
+        let radius = f(g + ghost::RADIUS);
+        let e = [
+            (at[0] - f(g + ghost::PLACE)) / radius / f(flare::STRETCH),
+            (at[1] - f(g + ghost::PLACE + 1)) / radius,
+        ];
+        let own = (e[0] * e[0] + e[1] * e[1]).sqrt();
+        if own > 1.5 {
+            continue;
+        }
+        let mut far = own;
+        let mut k = 1.0;
+        let angle = e[1].atan2(if own > 1e-4 { e[0] } else { 1.0 });
+        match f(g + ghost::SHAPE) as u32 {
+            1 => {
+                let half = std::f32::consts::PI / f(flare::BLADES);
+                let a = angle - turn;
+                let a = a - (a / (2.0 * half)).floor() * 2.0 * half - half;
+                far *= a.cos() / half.cos();
+            }
+            2 => {
+                let u = (angle / std::f32::consts::TAU + 0.5) * 90.0;
+                k = square(clouds([u, own, 0.0], 90));
+            }
+            _ => {}
+        }
+        let [middle, edge, soft, rainbow, cut] = std::array::from_fn(|i| f(g + ghost::MIDDLE + i));
+        let soft = soft.max(1.5 / radius);
+        if cut != 0.0 {
+            let m = [
+                e[0] - f(flare::WAY) * cut * 1.5,
+                e[1] - f(flare::WAY + 1) * cut * 1.5,
+            ];
+            let m = (m[0] * m[0] + m[1] * m[1]).sqrt();
+            k *= smooth((1.0 - m) / soft.max(0.2));
+        }
+        for c in 0..3 {
+            let far = far / (1.0 + rainbow * 0.15 * (c as f32 - 1.0));
+            let body = middle + (edge - middle) * square(far.min(1.0)) * far.min(1.0);
+            sum[c] += tint[c] * f(g + ghost::COLOR + c) * body * k * smooth((1.0 - far) / soft);
+        }
+    }
+    sum
 }
 
 fn grain(q: Params, b: usize, x: Rgb, s: Site) -> Rgb {

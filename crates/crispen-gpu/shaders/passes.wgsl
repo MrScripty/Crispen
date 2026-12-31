@@ -1064,6 +1064,22 @@ fn rays_add(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn flare_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    var light = flare(A.u0.z, site(id), height());
+    if A.u0.w != 0u {
+        let place = vec2<f32>(P[A.u0.z + FL_PLACE], P[A.u0.z + FL_PLACE + 1u]);
+        let size = vec2<f32>(A.size.xy);
+        let inside = all(place >= vec2<f32>(0.0)) && all(place <= size);
+        let there = bilinear(t1, place * vec2<f32>(textureDimensions(t1)) / size).rgb;
+        light *= select(vec3<f32>(0.0), there, inside);
+    }
+    let t = tf(A.u0.x + select(N_TF, N_TL_TF, A.u0.y != 0u));
+    put(id, vec4<f32>(encode(t, decode(t, own.rgb) + light), own.a));
+}
+
+@compute @workgroup_size(8, 8)
 fn finish_node(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let p = vec2<i32>(id.xy);

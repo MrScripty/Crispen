@@ -683,9 +683,17 @@ impl App {
         if self.secondary == crate::palettes::DEPTH && shown.relight.enabled {
             drag_sun(ui, "light", image, &mut next.relight.position, [0.0, 1.0]);
         }
-        let rays = shown.rays.amount > 0.0 && !shown.rays.parallel;
-        if self.primary == crate::palettes::LIGHT && rays {
-            drag_sun(ui, "rays", image, &mut next.rays.position, [-4.0, 5.0]);
+        let (r, f) = (&shown.rays, &shown.flare);
+        let (rays, flare) = (self.light_tool == 0, self.light_tool == 1);
+        let rays = rays && r.amount > 0.0 && !r.parallel && !r.follow_window;
+        let flare = flare && f.amount > 0.0 && !f.follow_window;
+        if self.primary == crate::palettes::LIGHT && (rays || flare) {
+            let next = &mut next;
+            let place = match rays {
+                true => &mut next.rays.position,
+                false => &mut next.flare.position,
+            };
+            drag_sun(ui, "rays", image, place, [-4.0, 5.0]);
         }
         if next != shown {
             let merge = App::merge_key(ui);

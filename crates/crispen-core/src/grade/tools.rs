@@ -1866,6 +1866,9 @@ params! {
         threshold: f32 = 2.0,
         /// Where the rays come from, as fractions of the picture. It may lie outside.
         position: [f32; 2] = [0.5, 0.0],
+        /// The rays come from the middle of the node's first window instead, and move with
+        /// its track.
+        follow_window: bool = false,
         /// All rays go the same way, by `angle`, instead of away from `position`.
         parallel: bool = false,
         /// Degrees: 0 falls straight down, 90 to the left and -90 to the right.
@@ -1892,6 +1895,166 @@ params! {
         haze_size: f32 = 0.3,
         /// How often beams and haze change in 24 frames.
         speed: f32 = 0.3,
+    }
+}
+
+/// The outline of a reflection between the lenses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GhostShape {
+    #[default]
+    Disc,
+    /// The opening of the aperture, with the flare's `blades`.
+    Blades,
+    /// A ring of fine rays.
+    Corona,
+}
+
+params! {
+    /// One reflection between the lenses.
+    Ghost {
+        shape: GhostShape = GhostShape::Disc,
+        /// Along the line from the light, at 0, through the middle of the lens, at 1.
+        position: f32 = 2.0,
+        /// Radius as a fraction of the picture's height.
+        size: f32 = 0.1,
+        color: [f32; 3] = [1.0; 3],
+        /// Brightness of its middle, and of its edge.
+        middle: f32 = 0.03,
+        edge: f32 = 0.06,
+        /// 0..1 of the radius over which it fades out.
+        softness: f32 = 0.15,
+        /// -1..1, how far its colors lie apart.
+        rainbow: f32 = 0.0,
+        /// -1..1, cut by a second disc that lies this far to one side.
+        cut: f32 = 0.0,
+    }
+}
+
+params! {
+    /// The reflections and glare of a light in a lens, in linear light: a white with a
+    /// brightness of 1 is as bright as paper in the sun.
+    Flare {
+        amount: f32 = 0.0,
+        /// Where the light is, as fractions of the picture. It may lie outside.
+        position: [f32; 2] = [0.25, 0.25],
+        /// The light is in the middle of the node's first window instead, and moves with
+        /// its track. The flare then falls on the whole picture, not only on the window.
+        follow_window: bool = false,
+        /// Brightness and color of the picture at the light count, so that the flare
+        /// goes out when something passes in front of it.
+        from_light: bool = false,
+        /// Middle of the lens, around which the reflections lie.
+        center: [f32; 2] = [0.5, 0.5],
+        /// Makes everything larger or smaller.
+        size: f32 = 1.0,
+        /// Width of everything against its height, such as 2 for an anamorphic lens.
+        stretch: f32 = 1.0,
+        color: [f32; 3] = [1.0, 0.85, 0.65],
+        /// A veil over the picture that is strongest around the light.
+        glare: f32 = 0.04,
+        /// The light itself.
+        spot: f32 = 1.5,
+        spot_size: f32 = 0.03,
+        /// Rays that the blades of the aperture cause.
+        star: f32 = 1.0,
+        star_size: f32 = 0.35,
+        /// 0..1, how different the rays are.
+        uneven: f32 = 0.5,
+        /// An odd number of blades makes twice as many rays.
+        blades: u32 = 6,
+        /// Turns rays and blades clockwise, in degrees.
+        rotation: f32 = 10.0,
+        /// The horizontal line of an anamorphic lens.
+        streak: f32 = 0.0,
+        streak_size: f32 = 0.8,
+        streak_color: [f32; 3] = [0.25, 0.5, 1.0],
+        /// Reflections between the lenses, up to 16.
+        ghosts: Vec<Ghost> = Flare::common_ghosts(),
+    }
+}
+
+impl Flare {
+    pub const MAX_GHOSTS: usize = 16;
+
+    fn common_ghosts() -> Vec<Ghost> {
+        let ghost = |shape, position, size, color, [middle, edge]: [f32; 2]| Ghost {
+            shape,
+            position,
+            size,
+            color,
+            middle,
+            edge,
+            ..Ghost::default()
+        };
+        use GhostShape::*;
+        vec![
+            Ghost {
+                rainbow: 0.6,
+                softness: 0.4,
+                ..ghost(Disc, 0.0, 0.32, [1.0; 3], [0.0, 0.03])
+            },
+            ghost(Blades, 0.55, 0.035, [0.5, 0.7, 1.0], [0.05, 0.04]),
+            ghost(Blades, 1.3, 0.09, [1.0, 0.35, 0.7], [0.03, 0.035]),
+            ghost(Blades, 1.45, 0.05, [0.6, 0.5, 1.0], [0.03, 0.03]),
+            ghost(Disc, 1.7, 0.025, [0.6, 1.0, 0.8], [0.12, 0.08]),
+            Ghost {
+                rainbow: 0.7,
+                cut: -0.3,
+                ..ghost(Disc, 2.2, 0.2, [0.7, 1.0, 1.0], [0.015, 0.07])
+            },
+        ]
+    }
+
+    /// Lenses to start from.
+    pub fn looks() -> [(&'static str, Flare); 4] {
+        let base = Flare::default;
+        let clean = Flare {
+            glare: 0.015,
+            star: 0.8,
+            star_size: 0.3,
+            uneven: 0.2,
+            blades: 9,
+            ghosts: Flare::common_ghosts().split_off(4),
+            ..base()
+        };
+        let anamorphic = Flare {
+            star: 0.0,
+            glare: 0.03,
+            stretch: 0.6,
+            streak: 1.2,
+            streak_size: 1.6,
+            color: [0.8, 0.9, 1.0],
+            ..base()
+        };
+        let mut old = Flare {
+            glare: 0.12,
+            spot_size: 0.06,
+            star: 0.4,
+            blades: 5,
+            uneven: 0.8,
+            color: [1.0, 0.7, 0.4],
+            ..base()
+        };
+        for g in &mut old.ghosts {
+            g.color = [1.0, 0.75, 0.45];
+            (g.size, g.softness) = (g.size * 1.5, 0.5);
+        }
+        old.ghosts.push(Ghost {
+            shape: GhostShape::Corona,
+            position: 0.0,
+            size: 0.25,
+            color: [1.0, 0.6, 0.3],
+            middle: 0.0,
+            edge: 0.25,
+            ..Ghost::default()
+        });
+        [
+            ("Lens", base()),
+            ("Clean", clean),
+            ("Anamorphic", anamorphic),
+            ("Old lens", old),
+        ]
     }
 }
 
@@ -2189,6 +2352,7 @@ params! {
         lens_blur: LensBlur = LensBlur::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
+        flare: Flare = Flare::default(),
         mist: Mist = Mist::default(),
         film: FilmLook = FilmLook::default(),
         grain: Grain = Grain::default(),
@@ -2303,6 +2467,11 @@ impl Corrector {
             MAX_OBJECT_POINTS,
         )?;
         check("the list of zones", self.hdr.extra.len(), MAX_EXTRA_ZONES)?;
+        check(
+            "the list of ghosts",
+            self.flare.ghosts.len(),
+            Flare::MAX_GHOSTS,
+        )?;
         check("the window list", self.windows.len(), MAX_WINDOWS)?;
         for w in &mut self.windows {
             for shape in w.poses.iter().map(|p| &p.shape).chain([&w.shape]) {
@@ -2374,6 +2543,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "lens_blur": LensBlur,
         "glow": Glow,
         "rays": Rays,
+        "flare": Flare,
         "mist": Mist,
         "film": FilmLook,
         "grain": Grain,

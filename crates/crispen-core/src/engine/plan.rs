@@ -206,6 +206,10 @@ pub enum Op {
     /// Add rays to a picture and keep its alpha. `u = [node, whether the picture is in
     /// the timeline's encoding]`, `f = [r, g, b, haze, size of its clouds, time]`.
     RaysAdd,
+    /// Add a lens flare to a picture and keep its alpha. Inputs: picture, light of the
+    /// picture in a small size. `u = [node, whether the picture is in the timeline's
+    /// encoding, flare, whether the light counts]`.
+    Flare,
     /// Join spatial results. Inputs: source, graded, matte, linked key.
     /// `u = [node, has matte, has key]`.
     Finish,
@@ -1234,14 +1238,16 @@ impl<'a> Builder<'a> {
     }
 
     /// The light that rays bring to each pixel.
-    fn rays(&mut self, r: &Rays, block: u32, picture: TexId, key: Option<TexId>) -> TexId {
+    fn rays(&mut self, c: &Corrector, block: u32, picture: TexId, key: Option<TexId>) -> TexId {
+        let r = &c.rays;
+        let place = self.light_place(c, r.follow_window, r.position);
         const ROWS: u32 = 1080;
         const LAST: f32 = 24.0;
         let full = self.size();
         let parallel = r.parallel as u32;
         let angle = r.angle.to_radians();
         let way = [-angle.sin(), angle.cos()];
-        let origin = |size: [u32; 2]| [0, 1].map(|i| r.position[i] * size[i] as f32);
+        let origin = |size: [u32; 2]| [0, 1].map(|i| place[i] * size[i] as f32);
         let [x, y] = origin(full);
         let beams = (1.0 / r.shimmer_size.max(5e-4)).round();
         let time = self.rays_time(r);
@@ -1284,6 +1290,77 @@ impl<'a> Builder<'a> {
             light = self.blur(light, [sigma; 3]);
         }
         light
+    }
+
+    /// Where a light is: the middle of the first window at this frame, or `place`.
+    fn light_place(&self, c: &Corrector, follow: bool, place: [f32; 2]) -> [f32; 2] {
+        let window = c.windows.iter().find(|w| w.enabled).filter(|_| follow);
+        window.map_or(place, |w| w.placed(self.frame).center)
+    }
+
+    fn flare(&mut self, c: &Corrector, block: u32, to: TexId, light: TexId, done: bool) -> TexId {
+        use super::block::{flare, ghost};
+        let f = &c.flare;
+        let size = self.size();
+        let [w, h] = size.map(|s| s as f32);
+        let place = self.light_place(c, f.follow_window, f.position);
+        let at = [place[0] * w, place[1] * h];
+        let way = [f.center[0] * w - at[0], f.center[1] * h - at[1]];
+        let far = way[0].hypot(way[1]).max(1e-3);
+        let count = f.ghosts.len().min(Flare::MAX_GHOSTS);
+        let list = self.block(flare::LEN + count * ghost::LEN);
+        let blades = f.blades.clamp(3, 18);
+        let rays = if blades.is_multiple_of(2) {
+            blades
+        } else {
+            2 * blades
+        };
+        for (i, v) in [
+            (flare::PLACE, &at[..]),
+            (flare::WAY, &way.map(|v| v / far)),
+            (flare::COLOR, &f.color.map(|v| v * f.amount)),
+            (flare::GLARE, &[f.glare]),
+            (flare::SPOT, &[f.spot, (f.spot_size * f.size * h).max(0.5)]),
+            (flare::STAR, &[f.star, (f.star_size * f.size * h).max(1.0)]),
+            (flare::RAYS, &[rays as f32, f.uneven.clamp(0.0, 1.0)]),
+            (flare::BLADES, &[blades as f32, f.rotation.to_radians()]),
+            (
+                flare::STREAK,
+                &f.streak_color.map(|v| v * f.streak * f.amount),
+            ),
+            (flare::STREAK_SIZE, &[(f.streak_size * f.size * h).max(1.0)]),
+            (flare::STRETCH, &[f.stretch.clamp(0.2, 5.0)]),
+            (flare::COUNT, &[count as f32]),
+        ] {
+            self.put(list + i, v);
+        }
+        for (i, g) in f.ghosts.iter().take(count).enumerate() {
+            let at = [0, 1].map(|i| at[i] + way[i] * g.position);
+            let values = [
+                g.shape as u32 as f32,
+                at[0],
+                at[1],
+                (g.size * f.size * h).max(0.5),
+                g.color[0],
+                g.color[1],
+                g.color[2],
+                g.middle,
+                g.edge,
+                g.softness,
+                g.rainbow,
+                g.cut,
+            ];
+            self.put(list + flare::LEN + i * ghost::LEN, &values);
+        }
+        let mut inputs = vec![to];
+        if f.from_light {
+            let linear = self.pass(Op::GlowExtract, &[light], size, &[block], &[0.0]);
+            let factor = size[1].div_ceil(48);
+            let small = size.map(|s| s.div_ceil(factor));
+            inputs.push(self.pass(Op::Down, &[linear], small, &[factor], &[]));
+        }
+        let u = [block, done as u32, list as u32, f.from_light as u32];
+        self.pass(Op::Flare, &inputs, size, &u, &[])
     }
 
     fn rays_time(&self, r: &Rays) -> f32 {
@@ -2541,7 +2618,7 @@ impl<'a> Builder<'a> {
         let mut rays = None;
         if c.rays.amount > 0.0 {
             let key = covered.filter(|_| rays_from_key);
-            let light = self.rays(&c.rays, b, g, key);
+            let light = self.rays(c, b, g, key);
             if rays_from_key {
                 rays = Some(light);
             } else {
@@ -2555,6 +2632,10 @@ impl<'a> Builder<'a> {
             g = self.pass(Op::GlowAdd, &[g, soft], size, &[b], &f);
         }
 
+        let whole = c.flare.follow_window && selects;
+        if c.flare.amount > 0.0 && !whole {
+            g = self.flare(c, b, g, g, false);
+        }
         let mut inputs = [Some(source), Some(g), matte, key];
         for i in &mut inputs {
             i.get_or_insert(source);
@@ -2564,6 +2645,9 @@ impl<'a> Builder<'a> {
         let mut done = self.pass(Op::Finish, &ids, size, &u, &[]);
         if let Some(light) = rays {
             done = self.add_rays(&c.rays, b, done, light, true);
+        }
+        if c.flare.amount > 0.0 && whole {
+            done = self.flare(c, b, done, g, true);
         }
         Lazy::texture(done)
     }
@@ -3388,6 +3472,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0
+        || c.flare.amount > 0.0
         || c.mist.amount > 0.0
         || c.film.weave > 0.0
         || c.motion_blur.shutter > 0.0

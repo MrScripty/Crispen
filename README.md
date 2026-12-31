@@ -98,7 +98,8 @@ and everything runs on the CPU.
   range of depth
 - **Light** a sun or a lamp that follows the shapes in the picture; rays of light out of
   bright places or what a key selects, from a place or parallel, that shimmer and show
-  drifting haze
+  drifting haze; lens flares with glare, star, streak and up to 16 reflections, which follow a
+  tracked window and go out with their light
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking
@@ -593,6 +594,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Light rays | 3.3 ms | 7.0 ms | 17 ms |
+| Lens flare | 0.9 ms | 3.1 ms | |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |

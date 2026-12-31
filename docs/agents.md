@@ -85,6 +85,11 @@ crispen-rpc call get_exports
   also outside of the picture) or, with `parallel`, by `angle`. Lower the `threshold` if
   nothing is bright enough, and use `from_key` with a window or object so that only
   that shines. `{"amount": 1.5, "threshold": 1, "position": [0.7, 0.2], "shimmer": 0.6}`.
+- `flare` adds the reflections of a light in the lens. Put its `position` on a light that
+  is in the picture; for one that moves, track a window on it and set `follow_window`.
+  With `from_light` the flare goes out when something passes in front. For an anamorphic
+  lens: `{"amount": 1, "star": 0, "streak": 1.2, "stretch": 0.6}`. A list of `ghosts`
+  replaces the reflections.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it
