@@ -1,5 +1,6 @@
 use crispen_core::color::Transfer;
 use crispen_core::color::perceptual::{describe, describe_key};
+use crispen_core::grade::animate::at_frame;
 use crispen_core::grade::*;
 use crispen_core::math::mul;
 use crispen_core::track::Follower;
@@ -391,16 +392,11 @@ impl Session {
         frame: u32,
         motions: TrackMotions,
     ) -> Result<WindowTracker> {
-        let mut w = self
-            .project()
-            .grade(target)?
-            .graph
-            .corrector(node)?
-            .windows
-            .get(window)
-            .cloned()
-            .ok_or_else(|| not_found("window", window))?;
-        w.pose(frame);
+        // As it stands at that frame, which its keyframes decide.
+        let g = self.project().grade(target)?;
+        let shown = at_frame(&g.graph, &g.animation, frame);
+        let w = shown.corrector(node)?.windows.get(window);
+        let w = w.cloned().ok_or_else(|| not_found("window", window))?;
         let picture = self.tracking_picture(target.clip, frame)?;
         let [width, height] = [picture.width, picture.height].map(|v| v as f32);
         let at = w.placed(frame);

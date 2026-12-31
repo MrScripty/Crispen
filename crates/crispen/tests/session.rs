@@ -550,6 +550,28 @@ fn a_window_follows_a_sign_in_perspective() {
         at.size == window.size && at.center[1] == 0.5 && at.center[0] > 0.5,
         "{at:?}"
     );
+    // A window that is on the sign only through its keyframe finds the same way.
+    s.undo();
+    let track = |s: &Session| {
+        let c = s.project().grade(t).unwrap().graph.corrector(1).unwrap();
+        c.windows[0].track.clone()
+    };
+    s.track_window(t, 1, 0, [0, 5], all).unwrap();
+    let before = track(&s);
+    s.undo();
+    s.edit_node(t, 1, None, |c| c.windows[0].center[0] = 0.05)
+        .unwrap();
+    s.set_keyframe(
+        t,
+        1,
+        "windows.0.center.0",
+        0,
+        Some(0.5),
+        Interpolation::Hold,
+    )
+    .unwrap();
+    s.track_window(t, 1, 0, [0, 5], all).unwrap();
+    assert_eq!(track(&s), before);
 }
 
 fn wait(job: &ExportJob) -> JobState {
