@@ -1,0 +1,115 @@
+name: Release
+
+# Builds the packages. A tag such as v0.2.0 also prepares a release with them, as a draft
+# that a person has to publish.
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - scripts/**
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package
+    # An older system, so that the programs run on newer ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "the tag $GITHUB_REF_NAME is not for version $version" >&2
+            exit 1
+          fi
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the packages
+        run: make package
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          if-no-files-found: error
+          path: |
+            target/package/*.tar.gz
+            target/package/*.deb
+            target/package/SHA256SUMS
+
+  try:
+    name: Install and grade
+    needs: package
+    strategy:
+      matrix:
+        system: [ubuntu-22.04, ubuntu-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch the packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+
+      - name: Install
+        run: |
+          sha256sum --check SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./crispen_*_amd64.deb
+
+      - name: Grade a picture
+        run: packaging/try.sh
+
+      - name: Grade a picture from the archive
+        run: |
+          mkdir archive && tar -xzf crispen-*-linux-x86_64.tar.gz -C archive --strip-components=1
+          packaging/try.sh archive/bin
+
+  draft:
+    name: Prepare the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch the packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has nothing about $version" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Crispen $version" --notes-file notes.md packages/*
