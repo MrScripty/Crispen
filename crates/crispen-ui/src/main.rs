@@ -25,6 +25,10 @@ fn main() -> ExitCode {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
+            Some("--version" | "-V") => {
+                println!("crispen {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
             Some("--rpc") => {
                 let port = args.peek().and_then(|p| p.to_str()?.parse().ok());
                 if port.is_some() {

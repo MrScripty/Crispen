@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Crispen
+GenericName=Color Grading
+Comment=Grade films, pictures and 3D scenes
+Exec=crispen %F
+Icon=crispen
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=color;grading;correction;LUT;film;
+StartupWMClass=crispen
