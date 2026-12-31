@@ -1022,8 +1022,19 @@ fn sequences_play_track_and_animate() {
     let clips = lock(&d.session).project().clips.len();
     assert_eq!(clips, 1, "numbered files are one clip");
 
-    // Follow the ball with a window.
     let clip = d.shell.app.clip.unwrap();
+
+    // Match the light of all frames to this one, in the Detail tab.
+    d.shell.app.secondary = 6;
+    d.settle();
+    d.click(1004.0, 950.0);
+    (0..40).for_each(|_| d.frame());
+    d.shot("18-steady-light");
+    assert_eq!(d.grade().steady.stops.len(), 12);
+    d.click(1206.0, 897.0);
+    assert_eq!(d.grade(), Corrector::default());
+
+    // Follow the ball with a window.
     {
         let mut s = lock(&d.session);
         let patch = serde_json::json!({"windows": [{"center": [0.314, 0.52], "size": [0.16, 0.16]}], "primaries": {"saturation": 0.4}});

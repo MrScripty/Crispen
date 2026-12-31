@@ -2620,6 +2620,17 @@ impl<'a> Builder<'a> {
         }
 
         flags |= self.pack_primaries(at, &c.primaries, space.gamut);
+        let steady = c.steady.factors(self.frame);
+        if steady != [1.0; 3] {
+            let mut m = math::diag(steady.map(f64::from));
+            if flags & flag::WHITE != 0 {
+                let p = &c.primaries;
+                let white = white::balance_matrix(space.gamut, p.temperature as f64, p.tint as f64);
+                m = math::mul(&white, &m);
+            }
+            flags |= flag::WHITE;
+            self.put_matrix(at + node::WHITE, &m);
+        }
         flags |= self.pack_log_wheels(at, &c.log_wheels);
         flags |= self.pack_hdr(at, &c.hdr, space.gamut);
         flags |= self.pack_mixer(at, &c.mixer);

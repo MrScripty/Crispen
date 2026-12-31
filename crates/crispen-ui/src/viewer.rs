@@ -1028,8 +1028,24 @@ impl App {
         }
     }
 
-    /// Measure some more of a clip's movement.
+    /// Measure some more of how a node's light drifts.
+    fn meter(&mut self, s: &mut Session) {
+        let Some(mut m) = self.metering.take() else {
+            return;
+        };
+        let (limit, key) = (Duration::from_millis(30), Some(m.key.as_str()));
+        match s.measure_light(m.target, m.node, m.like, &mut m.meter, limit, key) {
+            Ok(a) if a.is_complete() => {
+                self.say(format!("All frames have the light of frame {}", m.like + 1))
+            }
+            Ok(_) => self.metering = Some(m),
+            Err(e) => self.say(e),
+        }
+    }
+
+    /// Measure some more of a clip's movement, or its light.
     pub(crate) fn steady(&mut self, s: &mut Session) {
+        self.meter(s);
         let Some((clip, key)) = self.steadying.clone() else {
             return;
         };

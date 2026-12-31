@@ -1343,6 +1343,63 @@ fn wall(x: f32, y: f32) -> [f32; 3] {
 }
 
 #[test]
+fn drifting_exposure_and_white_balance_are_taken_back() {
+    let d = Dir::new("drift");
+    let srgb = ColorSpace::SRGB.transfer;
+    let files = d.sequence(12, |n, x, y| {
+        // The camera pans to the right, opens up and turns blue.
+        let t = n as f32 / 11.0;
+        let light = [0.7 * t, 0.8 * t, 1.1 * t];
+        let c = wall(x as f32 + n as f32 * 4.0, y as f32);
+        std::array::from_fn(|i| {
+            srgb.encode(srgb.decode(c[i] * 0.8) * light[i].exp2())
+                .min(1.0)
+        })
+    });
+    let mut s = Session::new();
+    let clip = s.import(&files, None).unwrap();
+    let t = Target::clip(clip);
+    // A part of the wall, where it is on each frame.
+    let part = |s: &mut Session, frame: u32| -> [f32; 3] {
+        let i = render(s, clip, frame);
+        let from = 200 - frame * 4;
+        let mut sum = [0.0; 3];
+        for (x, y) in (60..120).flat_map(|y| (from..from + 60).map(move |x| (x, y))) {
+            sum = std::array::from_fn(|c| sum[c] + i.at(x, y)[c] / 3600.0);
+        }
+        sum
+    };
+    let apart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+    let right = part(&mut s, 5);
+    assert!(apart(right, part(&mut s, 11)) > 0.06);
+
+    // From the middle to both ends, with a stop on the way.
+    let some = s
+        .measure_light(t, 1, 5, &mut None, Duration::ZERO, Some("a"))
+        .unwrap();
+    assert_eq!((some.frames, some.of), (2, 12));
+    let all = s
+        .measure_light(t, 1, 0, &mut None, Duration::from_secs(60), Some("a"))
+        .unwrap();
+    assert!(all.is_complete());
+    for frame in 0..12 {
+        let off = apart(right, part(&mut s, frame));
+        assert!(off < 0.008, "frame {frame} is off by {off}");
+    }
+    // Only the color, so that the brightness still changes.
+    s.edit_node(t, 1, None, |c| c.steady.exposure = 0.0)
+        .unwrap();
+    let [r, g, b] = part(&mut s, 11);
+    assert!(g > right[1] + 0.05);
+    let ratio = |a: f32, b: f32| srgb.decode(a) / srgb.decode(b);
+    assert!((ratio(b, r) / ratio(right[2], right[0]) - 1.0).abs() < 0.1);
+    s.undo();
+    s.undo();
+    let graph = &s.project().grade(t).unwrap().graph;
+    assert_eq!(*graph.corrector(1).unwrap(), Corrector::default());
+}
+
+#[test]
 fn a_shaky_clip_is_analyzed_and_steadied() {
     let d = Dir::new("shaky");
     let files = d.sequence(12, |n, x, y| {

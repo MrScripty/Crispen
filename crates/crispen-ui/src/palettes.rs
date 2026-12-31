@@ -9,8 +9,8 @@ use crispen::core::grade::{
     EvenOut, ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves,
     KeyOutput, KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist,
     MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode,
-    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window,
-    WindowMode, WindowShape,
+    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, SteadyLight, WarpPin, Wheel,
+    Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -22,7 +22,7 @@ use crispen::{
 };
 use crispen::{Level, Session};
 
-use crate::app::{App, Ask, EYES, Tracking};
+use crate::app::{App, Ask, EYES, Metering, Tracking};
 use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, pins, warp_point, warper};
 use crate::gfx::{Align, Color, Rect, rect};
 use crate::theme::*;
@@ -499,7 +499,10 @@ impl App {
             3 => self.qualifier(ui, area, &mut c),
             WINDOWS => self.windows(ui, area, &mut c),
             OBJECT => self.object(ui, s, area, &mut c),
-            6 => detail(ui, area, &mut c),
+            6 => {
+                let rest = detail(ui, area, &mut c);
+                self.steady_light(ui, s, rest, &mut c.steady);
+            }
             7 => self.effects(ui, s, area, &mut c),
             KEY => self.key(ui, area, &mut c),
             DEPTH => self.depth(ui, s, area, &mut c),
@@ -2129,6 +2132,54 @@ impl App {
         }
     }
 
+    /// Taking back what the camera's automatic exposure and white balance did.
+    fn steady_light(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect, l: &mut SteadyLight) {
+        let mut row = r.take_top(26.0);
+        let button = row.take_left(116.0);
+        let frames = self
+            .clip
+            .and_then(|c| s.media_info(c).ok())
+            .map_or(1, |m| m.frames);
+        let known = l.stops.len() as u32;
+        if self.metering.is_some() {
+            let text = format!("Stop ({}%)", known * 100 / frames.max(1));
+            if ui.toggle(button, &text, true) {
+                self.metering = None;
+            }
+        } else if known >= frames.max(2) {
+            if ui.toggle(button, "Light matched", true) {
+                l.stops.clear();
+            }
+        } else if ui.button_if(button, "Match to frame", frames > 1) {
+            self.playing = None;
+            self.metering = self.target().map(|target| Metering {
+                target,
+                node: self.node,
+                like: self.frame,
+                meter: None,
+                key: format!("light {}", ui.s.press),
+            });
+        }
+        row.take_left(10.0);
+        let share = |ui: &mut Ui, r, name, path, v: &mut f32| {
+            ui.field(r, name, path, v, &number(0.0, 1.0, 1.0));
+        };
+        share(
+            ui,
+            row.column(0, 2, 8.0),
+            "Light",
+            "steady.exposure",
+            &mut l.exposure,
+        );
+        share(
+            ui,
+            row.column(1, 2, 8.0),
+            "Color",
+            "steady.color",
+            &mut l.color,
+        );
+    }
+
     /// Covering what the key selects.
     fn patch(&mut self, ui: &mut Ui, mut r: Rect, p: &mut Patch) {
         ui.note(
@@ -2988,7 +3039,8 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
     }
 }
 
-fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+/// Returns the room that is left.
+fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) -> Rect {
     let mut area = r;
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
@@ -3175,8 +3227,9 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &number(0.0, 2.0, 0.0),
     );
     right.take_top(8.0);
-    if heading(ui, right.take_top(22.0), "Flicker", "flicker") {
+    if heading(ui, right.take_top(22.0), "Flicker and drift", "flicker") {
         c.repair.flicker = 0.0;
+        c.steady = SteadyLight::default();
     }
     ui.slider(
         right.take_top(28.0),
@@ -3185,4 +3238,5 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         &mut c.repair.flicker,
         &number(0.0, 1.0, 0.0),
     );
+    right
 }

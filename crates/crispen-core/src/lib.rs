@@ -17,6 +17,7 @@ pub mod edl;
 pub mod engine;
 pub mod grade;
 pub mod image;
+pub mod light;
 pub mod lut;
 pub mod mask;
 pub mod matching;

@@ -15,8 +15,8 @@ use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
     CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, GradeSource, JobState,
-    Keeper, LightInfo, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId, Target,
-    TrackMotions, WindowTracker,
+    Keeper, LightInfo, LightMeter, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId,
+    Target, TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -112,6 +112,17 @@ enum Leaving {
     Quit,
 }
 
+/// The light of a node that is being measured.
+pub(crate) struct Metering {
+    pub target: Target,
+    pub node: NodeId,
+    /// The frame that all others are to match.
+    pub like: u32,
+    pub meter: Option<LightMeter>,
+    /// All steps are undone as one.
+    pub key: String,
+}
+
 pub(crate) struct Tracking {
     pub target: Target,
     pub node: NodeId,
@@ -165,6 +176,7 @@ pub struct App {
     /// Settings of a copied node.
     pub(crate) copied: Option<Corrector>,
     pub(crate) steadying: Option<(ClipId, String)>,
+    pub(crate) metering: Option<Metering>,
     /// The clip that is searched for cuts, to be split there.
     cutting: Option<ClipId>,
     /// Whether all clips are shown in place of the strip, gallery and nodes.
@@ -298,6 +310,7 @@ impl App {
             layers: Default::default(),
             copied: None,
             steadying: None,
+            metering: None,
             cutting: None,
             lightbox: false,
             lightbox_kind: 0,
@@ -1893,6 +1906,7 @@ impl App {
                     self.lightbox = false;
                     self.tracking = None;
                     self.steadying = None;
+                    self.metering = None;
                     self.cutting = None;
                 }
                 _ => {}
@@ -2318,7 +2332,7 @@ impl Shell {
         app.cut(s);
         let actions = std::mem::take(&mut app.actions);
         busy |= !actions.is_empty() || app.tracking.is_some();
-        busy |= app.steadying.is_some() || app.cutting.is_some();
+        busy |= app.steadying.is_some() || app.metering.is_some() || app.cutting.is_some();
         for a in actions {
             if let Err(e) = a(app, s) {
                 app.say(e);

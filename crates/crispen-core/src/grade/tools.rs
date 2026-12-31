@@ -1751,6 +1751,37 @@ params! {
 }
 
 params! {
+    /// Takes back what a camera's automatic exposure and white balance did during a shot,
+    /// before the node's other tools. It has to be measured first.
+    SteadyLight {
+        /// 0..1, how much of the change in brightness goes.
+        exposure: f32 = 1.0,
+        /// 0..1, how much of the change in color goes.
+        color: f32 = 1.0,
+        /// The first frame that was measured.
+        from: u32 = 0,
+        /// How much brighter red, green and blue are on it and the frames after it than on
+        /// the frame that the others are matched to, in stops.
+        stops: Vec<[f32; 3]> = Vec::new(),
+    }
+}
+
+impl SteadyLight {
+    /// Factors for red, green and blue at a frame. Frames that were not measured are taken
+    /// to be like the nearest that was.
+    pub fn factors(&self, frame: u32) -> [f32; 3] {
+        let last = self.stops.len().saturating_sub(1);
+        let at = (frame.saturating_sub(self.from) as usize).min(last);
+        let Some(stops) = self.stops.get(at) else {
+            return [1.0; 3];
+        };
+        // Green stands for brightness, as in a camera's white balance.
+        let all = stops[1];
+        stops.map(|s| (-(all * self.exposure + (s - all) * self.color)).exp2())
+    }
+}
+
+params! {
     /// Highlight bloom in linear light; a red-orange tint gives halation.
     Glow {
         amount: f32 = 0.0,
@@ -2025,6 +2056,7 @@ params! {
         blend: BlendMode = BlendMode::Normal,
         sizing: NodeSizing = NodeSizing::default(),
         repair: Repair = Repair::default(),
+        steady: SteadyLight = SteadyLight::default(),
         noise_reduction: NoiseReduction = NoiseReduction::default(),
         motion_blur: MotionBlur = MotionBlur::default(),
         screen: ScreenKey = ScreenKey::default(),
@@ -2077,6 +2109,16 @@ pub struct TooMany {
 }
 
 impl Corrector {
+    /// Whether the node has something of its own that limits it to a part of the picture.
+    pub fn selects(&self) -> bool {
+        self.qualifier.enabled
+            || self.screen.enabled
+            || self.depth.enabled
+            || self.object.is_active()
+            || self.matte.is_active()
+            || self.windows.iter().any(|w| w.enabled)
+    }
+
     /// Make red, green and blue brighter by printer points, as film labs count
     /// them: twelve take mid grey up one stop. `timeline` is the project's space.
     pub fn add_printer_points(&mut self, timeline: ColorSpace, points: [f32; 3]) {
@@ -2185,6 +2227,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
     docs! {
         "sizing": NodeSizing,
         "repair": Repair,
+        "steady": SteadyLight,
         "noise_reduction": NoiseReduction,
         "motion_blur": MotionBlur,
         "screen": ScreenKey,

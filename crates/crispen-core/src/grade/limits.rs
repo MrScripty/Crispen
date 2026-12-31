@@ -16,6 +16,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("sizing.rotation", -360.0, 360.0),
     ("repair.dirt", 0.0, 1.0),
     ("repair.flicker", 0.0, 1.0),
+    ("steady.exposure", 0.0, 1.0),
+    ("steady.color", 0.0, 1.0),
     ("noise_reduction.temporal_frames", 0.0, 5.0),
     ("noise_reduction.radius", 1.0, 5.0),
     ("noise_reduction.*", 0.0, 1.0),
