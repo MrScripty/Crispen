@@ -145,6 +145,19 @@ pub enum Op {
     HazeSolve,
     /// Inputs: picture, solution, haze. `u = [node]`, `f = [amount]`.
     Dehaze,
+    /// The color of a green or blue screen in a tiny linear picture, or `f` if `u =
+    /// [1]`. The result is one pixel.
+    ScreenColor,
+    /// Linear light where a screen shows, times how surely that is so in alpha. Inputs:
+    /// picture, color. `u = [node]`.
+    ScreenWeigh,
+    /// Fill in what is hidden from a smaller picture. Inputs: picture, the smaller one.
+    ScreenFill,
+    /// The key of what stands in front of a screen, or with `u[1] = 1` the picture
+    /// without the screen's light. Inputs: picture, the empty screen, and in alpha where
+    /// it shows. `u = [node, what]`,
+    /// `f = [black, white, spill, spare]`.
+    ScreenKey,
     /// Linear light for [`Op::LensBlur`] with the size of the disc in alpha, above
     /// 0 for what is in front of the focus. Inputs: picture, depth. `u = [node,
     /// factor to shrink by, uses depth]`, `f = [radius in small pixels, focus,
@@ -1233,6 +1246,68 @@ impl<'a> Builder<'a> {
         self.key_of(k, d.invert, linked)
     }
 
+    /// The key of what stands in front of a screen, times a linked key if there is one,
+    /// and the picture without the screen's light.
+    fn screen_key(
+        &mut self,
+        c: &Corrector,
+        picture: TexId,
+        linked: Option<TexId>,
+    ) -> Result<(TexId, TexId), PlanError> {
+        let s = &c.screen;
+        let plain = Corrector {
+            color_space: c.color_space,
+            ..Corrector::default()
+        };
+        let node = self.pack_node(&plain, 0)? as u32;
+        let size = self.size();
+        let picked = s.color != [0.0; 3];
+        let tiny = if picked {
+            picture
+        } else {
+            let linear = self.pass(Op::GlowExtract, &[picture], size, &[node], &[0.0]);
+            let most = size[0].max(size[1]).div_ceil(64).max(1);
+            let tiny = size.map(|s| s.div_ceil(most));
+            self.pass(Op::Down, &[linear], tiny, &[most], &[])
+        };
+        let color = self.pass(Op::ScreenColor, &[tiny], [1, 1], &[picked as u32], &s.color);
+        let mut fine = self.pass(Op::ScreenWeigh, &[picture, color], size, &[node], &[]);
+        // Always about as many rows, so that every size of a picture gives the same key.
+        const ROWS: u32 = 68;
+        let mut factor = (size[1] / ROWS).max(1);
+        let mut steps = Vec::new();
+        loop {
+            let small = self.textures[fine].map(|s| s.div_ceil(factor));
+            fine = self.pass(Op::Down, &[fine], small, &[factor], &[]);
+            steps.push(fine);
+            if small[0].min(small[1]) <= 4 {
+                break;
+            }
+            factor = 2;
+        }
+        // Some way around everything through which the screen shows.
+        let near = steps[2.min(steps.len() - 1)];
+        let mut field = steps.pop().expect("there is one");
+        while let Some(fine) = steps.pop() {
+            field = self.pass(
+                Op::ScreenFill,
+                &[fine, field],
+                self.textures[fine],
+                &[],
+                &[],
+            );
+        }
+        let f = [s.black, s.white, s.spill, s.spare].map(|v| v.clamp(0.0, 1.0));
+        let k = self.pass(Op::ScreenKey, &[picture, field, near], size, &[node, 0], &f);
+        let k = self.refine_matte(k, s.shrink_grow, s.blur);
+        let key = self.key_of(k, s.invert, linked);
+        let clean = match s.spill > 0.0 {
+            true => self.pass(Op::ScreenKey, &[picture, field, near], size, &[node, 1], &f),
+            false => picture,
+        };
+        Ok((key, clean))
+    }
+
     fn relight(&mut self, c: &Corrector, picture: TexId) -> TexId {
         let l = &c.relight;
         let Some(depth) = self.depth() else {
@@ -2008,6 +2083,15 @@ impl<'a> Builder<'a> {
                     Some(self.depth_key(&corrector.depth, own))
                 } else {
                     own
+                };
+                let screened;
+                let (own, first) = if corrector.screen.enabled {
+                    let source = self.realize(first);
+                    let (key, clean) = self.screen_key(corrector, source, own)?;
+                    screened = Lazy::texture(clean);
+                    (Some(key), &screened)
+                } else {
+                    (own, first)
                 };
                 let key = match (own, linked) {
                     (Some(own), Some(linked)) => {

@@ -6,8 +6,8 @@ use crispen::core::grade::{
     BlendMode, BlurSharpen, ColorSlice, ColorWarper, Corrector, Curve, Curves, Dehaze, Despill,
     ExternalMatte, ExtraZone, FilmLook, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput,
     KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur,
-    NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, SkinSmoothing,
-    SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    NodeSizing, NoiseReduction, Primaries, Qualifier, QualifierMode, RgbMixer, ScreenKey,
+    SkinSmoothing, SoftClip, SpaceTransform, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
 #[cfg(feature = "objects")]
@@ -892,9 +892,15 @@ impl App {
     fn qualifier(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
         let mut r = r;
         let row = r.take_top(24.0);
-        let picking = matches!(self.viewer.picker, Picker::Key(_));
-        if ui.toggle(row.column(0, 5, 6.0), "Pick colors", picking) {
-            self.start_picking(c);
+        let screen = c.screen.enabled;
+        let picking = matches!(self.viewer.picker, Picker::Key(_) | Picker::Screen);
+        let name = if screen { "Pick screen" } else { "Pick colors" };
+        if ui.toggle(row.column(0, 5, 6.0), name, picking) {
+            match screen {
+                true if picking => self.viewer.picker = Picker::None,
+                true => self.viewer.picker = Picker::Screen,
+                false => self.start_picking(c),
+            }
         }
         let q = &mut c.qualifier;
         let modes = [
@@ -903,26 +909,46 @@ impl App {
             ("Luma", QualifierMode::Luma),
             ("3D", QualifierMode::ThreeD),
         ];
-        let now = modes.iter().position(|m| m.1 == q.mode).unwrap_or(0);
+        let mut names = modes.map(|m| m.0).to_vec();
+        names.push("Screen");
+        let now = match modes.iter().position(|m| m.1 == q.mode) {
+            Some(i) if !screen => i,
+            _ => modes.len(),
+        };
         if let Some(i) = ui.dropdown(
             row.column(1, 5, 6.0),
             "key mode",
-            modes[now].0,
-            || modes.map(|m| m.0.to_owned()).to_vec(),
+            names[now],
+            || names.iter().map(|n| n.to_string()).collect(),
             Some(now),
         ) {
-            q.mode = modes[i].1;
+            c.screen.enabled = i == modes.len();
+            if c.screen.enabled != screen {
+                self.viewer.picker = Picker::None;
+            }
+            match modes.get(i) {
+                Some(m) => q.mode = m.1,
+                None => q.enabled = false,
+            }
         }
         self.viewer.strokes = q.mode == QualifierMode::ThreeD;
         let shown = self.viewer.matte_shown();
         if ui.toggle(row.column(2, 5, 6.0), "Show matte", shown) {
             self.viewer.show_matte(!shown);
         }
-        if ui.toggle(row.column(3, 5, 6.0), "Invert", q.invert) {
-            q.invert ^= true;
+        let invert = match screen {
+            true => &mut c.screen.invert,
+            false => &mut q.invert,
+        };
+        if ui.toggle(row.column(3, 5, 6.0), "Invert", *invert) {
+            *invert ^= true;
         }
         if ui.button(row.column(4, 5, 6.0), "Clear") {
-            *q = Qualifier::default();
+            (*q, c.screen) = (Qualifier::default(), ScreenKey::default());
+        }
+        if screen {
+            r.take_top(6.0);
+            return self.screen_key(ui, r, c);
         }
         r.take_top(6.0);
         let mut side = r.take_right(r.w * 0.41);
@@ -1122,6 +1148,56 @@ impl App {
             if ui.button(row.column(i, 2, 8.0), name) {
                 *d = Despill { amount: 1.0, hue };
             }
+        }
+    }
+
+    /// The controls for a green or blue screen.
+    fn screen_key(&mut self, ui: &mut Ui, r: Rect, c: &mut Corrector) {
+        let mut r = r;
+        let s = &mut c.screen;
+        let found = s.color == [0.0; 3];
+        let text = match found {
+            true => "The screen's color is found in every frame. Pick it if that goes wrong.",
+            false => "Keys what stands in front of the picked color.",
+        };
+        ui.note(r.take_top(24.0), text, Align::Left);
+        let row = r.take_top(26.0);
+        if ui.toggle(row.column(0, 3, 6.0), "Find screen", found) {
+            s.color = [0.0; 3];
+        }
+        if ui.button(row.column(1, 3, 6.0), "Cut out") {
+            let node = self.node;
+            self.act(move |a, s| {
+                let Some(t) = a.target() else { return Ok(()) };
+                s.edit_graph(t, |g| g.connect_alpha(Some(node)))?;
+                a.say("The finished picture is transparent where the screen was");
+                Ok(())
+            });
+        }
+        r.take_top(6.0);
+        let mut left = r.take_left(r.w * 0.5 - 10.0);
+        r.take_left(20.0);
+        let mut right = r;
+        let part = |neutral| number(0.0, 1.0, neutral);
+        let small = |low, high| number(low, high, 0.0).decimals(3).speed(0.0002);
+        for (name, path, v, n) in [
+            ("Black clip", "black", &mut s.black, part(0.03)),
+            ("White clip", "white", &mut s.white, part(0.95)),
+            (
+                "Grow",
+                "shrink_grow",
+                &mut s.shrink_grow,
+                small(-0.05, 0.05),
+            ),
+            ("Softness", "blur", &mut s.blur, small(0.0, 0.1)),
+        ] {
+            ui.slider(left.take_top(26.0), name, &format!("screen.{path}"), v, &n);
+        }
+        for (name, path, v, n) in [
+            ("Remove spill", "spill", &mut s.spill, part(1.0)),
+            ("Spare yellow", "spare", &mut s.spare, part(0.5)),
+        ] {
+            ui.slider(right.take_top(26.0), name, &format!("screen.{path}"), v, &n);
         }
     }
 

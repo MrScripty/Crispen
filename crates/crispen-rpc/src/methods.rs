@@ -594,6 +594,11 @@ methods! {
         s.pick_qualifier(target(p.clip, p.scope), p.node, p.frame, &p.points, mode, how)?;
         node_result(s, p.clip, p.scope, p.node)
     };
+    /// Cut out what stands in front of a green or blue screen, the best key for that: hair, glass, smoke and motion blur keep their transparency, and the screen's light goes from the picture. The node's key is then the subject. Without `points` the node finds the screen itself, also where it is lit unevenly; give one to three on the bare, evenly lit screen if that goes wrong. `cut_out` also makes the finished picture transparent, for export to ProRes 4444, OpenEXR, TIFF or PNG. Look at the `matte` of the node: raise `screen.black` if the screen is not black, lower `screen.white` if the subject is not white. To leave things like stands out, add a window. Reduce noise in a node before.
+    edit key_screen(KeyScreen) = |s, p| {
+        s.key_screen(target(p.clip, p.scope), p.node, p.frame, &p.points, p.cut_out)?;
+        node_result(s, p.clip, p.scope, p.node)
+    };
     /// Make a window follow the picture content under it from one frame to another, forward or backward, also in perspective. Returns the last frame that could be tracked.
     edit track_window(TrackWindow) = |s, p| {
         let info = s.media_info(p.clip)?;
@@ -1119,6 +1124,13 @@ params! {
         #[serde(default)] mode: KeyMode,
         /// Whether a `3d` key starts over (`replace`), or is extended (`add`) or reduced (`subtract`) by these colors.
         #[serde(default)] how: StrokeHow,
+    }
+    KeyScreen {
+        clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,
+        #[serde(default)] frame: u32,
+        /// Positions as `[x, y]` fractions of the picture.
+        #[serde(default)] points: Vec<[f32; 2]>,
+        #[serde(default)] cut_out: bool,
     }
     PoseWindow {
         clip: u32, #[serde(default)] scope: GradeScope, #[serde(default = "first_node")] node: u32,

@@ -98,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("lens blur", |c| c.lens_blur.radius = 0.02),
         ("mist", |c| c.mist.amount = 0.4),
         ("despill", |c| c.despill.amount = 1.0),
+        ("screen key", |c| c.screen.enabled = true),
         ("motion blur", |c| c.motion_blur.shutter = 0.5),
         ("circle window", |c| c.windows.push(Window::default())),
         ("curve window", |c| {

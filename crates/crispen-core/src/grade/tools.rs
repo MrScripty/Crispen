@@ -1850,6 +1850,36 @@ params! {
 }
 
 params! {
+    /// Cuts out what stands in front of a green, blue or other colored screen: hair,
+    /// glass, smoke and motion blur keep their transparency, and the screen's light goes
+    /// from the picture. The node's key is then the subject. It finds the screen itself,
+    /// also where that is lit unevenly. For a finished cut-out, connect the node's key to
+    /// the end of the graph.
+    ScreenKey {
+        enabled: bool = false,
+        /// The color of the evenly lit screen, in linear light. Black finds it in the
+        /// picture.
+        color: [f32; 3] = [0.0; 3],
+        /// 0..1, a key up to this counts as empty, against noise and folds in the screen.
+        black: f32 = 0.03,
+        /// 0..1, a key from this on counts as solid, for what shines a little in the
+        /// screen's color.
+        white: f32 = 0.95,
+        /// 0..1, how much of the screen's light goes from the picture.
+        spill: f32 = 1.0,
+        /// 0 takes the screen's color out of everything, 1 leaves things that are yellow
+        /// or cyan alone. In between, what is close to the screen loses it.
+        spare: f32 = 0.5,
+        /// -0.25..0.25 fractions of image height.
+        shrink_grow: f32 = 0.0,
+        /// Fraction of image height.
+        blur: f32 = 0.0,
+        /// Select the screen instead.
+        invert: bool = false,
+    }
+}
+
+params! {
     /// What film and its print do to a picture, after the node's other tools and before
     /// the grain. Made for a node that works in a logarithmic space, like the
     /// timeline's own. Goes well with `grain`, `mist`, and `glow` in red as halation.
@@ -1946,6 +1976,7 @@ params! {
         repair: Repair = Repair::default(),
         noise_reduction: NoiseReduction = NoiseReduction::default(),
         motion_blur: MotionBlur = MotionBlur::default(),
+        screen: ScreenKey = ScreenKey::default(),
         despill: Despill = Despill::default(),
         primaries: Primaries = Primaries::default(),
         log_wheels: LogWheels = LogWheels::default(),
@@ -2103,6 +2134,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "repair": Repair,
         "noise_reduction": NoiseReduction,
         "motion_blur": MotionBlur,
+        "screen": ScreenKey,
         "despill": Despill,
         "primaries": Primaries,
         "log_wheels": LogWheels,

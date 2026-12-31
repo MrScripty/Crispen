@@ -1971,6 +1971,63 @@ fn despill_neutralizes_the_screen_and_spares_other_colors() {
 }
 
 #[test]
+fn a_screen_key_finds_transparency_and_color() {
+    // A subject that fades out from the middle, in front of a screen that is half as
+    // bright at the right as at the left.
+    let t = Transfer::Srgb;
+    let subject = |y: u32| [[0.35, 0.25, 0.2], [0.3; 3], [0.2, 0.2, 0.26]][y as usize / 32];
+    let k = |x: u32| (1.0 - (x as f32 - 96.0).abs() / 40.0).clamp(0.0, 0.5) * 2.0;
+    let scene = |screen: [f32; 3]| {
+        Image::from_fn(192, 96, |x, y| {
+            let light = 1.0 - 0.5 * x as f32 / 192.0;
+            let [r, g, b] = std::array::from_fn(|c| {
+                t.encode(subject(y)[c] * k(x) + screen[c] * light * (1.0 - k(x)))
+            });
+            [r, g, b, 1.0]
+        })
+    };
+    for (screen, picked) in [
+        ([0.05, 0.5, 0.1], false),
+        ([0.05, 0.5, 0.1], true),
+        ([0.03, 0.12, 0.6], false),
+    ] {
+        let mut graph = edited(|c| {
+            (c.screen.enabled, c.screen.black, c.screen.white) = (true, 0.0, 1.0);
+            c.screen.spare = 1.0;
+        });
+        if picked {
+            // In the linear light of the timeline.
+            let tl = ColorSpace::DAVINCI.gamut;
+            let m = Gamut::Rec709.convert_to(tl);
+            let color = std::array::from_fn(|r| (0..3).map(|c| m[r][c] as f32 * screen[c]).sum());
+            graph.corrector_mut(1).unwrap().screen.color = color;
+        }
+        graph.connect_alpha(Some(1)).unwrap();
+        let out = srgb(&graph, &scene(screen));
+        // The blue one shares its color with the last subject.
+        let rows = if screen[2] > 0.5 { 64 } else { 96 };
+        let (mut key, mut mean, mut color) = (0.0f32, 0.0f32, 0.0f32);
+        for (x, y) in (0..rows).flat_map(|y| (0..192).map(move |x| (x, y))) {
+            let o = out.at(x, y);
+            let off = (o[3] - k(x)).abs();
+            (key, mean) = (key.max(off), mean + off / (rows * 192) as f32);
+            if k(x) > 0.3 {
+                let wanted = subject(y).map(|v| t.encode(v));
+                color = (0..3).fold(color, |e, c| e.max((o[c] - wanted[c]).abs()));
+            }
+        }
+        // Skin that lets some green through looks like yellow, so its key is too dense.
+        assert!(key < 0.27 && mean < 0.03, "{screen:?}: {key} {mean}");
+        assert!(color < 0.12, "{screen:?}: {color}");
+    }
+    // Without a screen, everything stays.
+    let plain = Image::from_fn(96, 64, |x, _| [0.6, 0.4, x as f32 / 200.0, 1.0]);
+    let out = srgb(&edited(|c| c.screen.enabled = true), &plain);
+    let same = srgb(&NodeGraph::default(), &plain);
+    assert!(max_error(&out, &same) < 2e-3);
+}
+
+#[test]
 fn a_node_can_blend_and_leave_channels_alone() {
     let src = ramp();
     let before = srgb(&NodeGraph::default(), &src);

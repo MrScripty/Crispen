@@ -434,6 +434,13 @@ fn every_tool_matches_the_reference() {
         Case::new("dehaze with a color", |c| {
             (c.dehaze.amount, c.dehaze.color) = (0.9, [0.3, 0.4, 0.5]);
         }),
+        Case::new("screen", |c| c.screen.enabled = true),
+        Case::new("screen of a color", |c| {
+            let s = &mut c.screen;
+            (s.enabled, s.color, s.invert) = (true, [0.05, 0.4, 0.1], true);
+            (s.black, s.white, s.spill, s.spare) = (0.1, 0.8, 0.7, 0.2);
+            (s.shrink_grow, s.blur) = (0.01, 0.01);
+        }),
         Case::new("more haze", |c| c.dehaze.amount = -0.5),
         Case::new("lens blur", |c| {
             (c.lens_blur.radius, c.lens_blur.blades) = (0.03, 5)
