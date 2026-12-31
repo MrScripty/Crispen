@@ -1319,14 +1319,39 @@ impl App {
         if ui.toggle(row.column(1, 4, 8.0), "Invert", w.invert) {
             w.invert ^= true;
         }
-        let curve = w.shape.as_curve();
-        if ui.button_if(row.column(2, 4, 8.0), "To curve", curve.is_some())
-            && let Some(curve) = curve
-        {
-            w.shape = curve;
+        let other = w.shape.as_curve().is_some();
+        if ui.button_if(row.column(2, 4, 8.0), "To curve", other) {
+            w.to_curve();
         }
         let remove = ui.button(row.column(3, 4, 8.0), "Delete");
-        r.take_top(12.0);
+        r.take_top(6.0);
+        row = r.take_top(24.0);
+        let (node, frame) = (self.node, self.frame);
+        let here = w.poses.iter().any(|p| p.frame == frame);
+        let text = match w.poses.len() {
+            0 => "Shape stays".to_owned(),
+            1 => "Shape: 1 key".to_owned(),
+            n => format!("Shape: {n} keys"),
+        };
+        ui.note(row.column(0, 4, 8.0), &text, Align::Left);
+        if ui.button_if(row.column(1, 4, 8.0), "Key shape", !here) {
+            self.act(move |a, s| {
+                a.target()
+                    .map_or(Ok(()), |t| s.pose_window(t, node, i, frame))
+            });
+        }
+        for (j, name, on, at) in [
+            (2, "Unkey", here, Some(frame)),
+            (3, "Unkey all", !w.poses.is_empty(), None),
+        ] {
+            if ui.button_if(row.column(j, 4, 8.0), name, on) {
+                self.act(move |a, s| {
+                    a.target()
+                        .map_or(Ok(()), |t| s.remove_window_pose(t, node, i, at))
+                });
+            }
+        }
+        r.take_top(6.0);
         let text = match w.track.len() {
             0 => "Tracker: follow the content under the window".to_owned(),
             n => format!("Tracker: {n} frames recorded"),

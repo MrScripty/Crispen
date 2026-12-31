@@ -71,7 +71,8 @@ and everything runs on the CPU.
   LUTs
 - **Secondaries** HSL, RGB, luma and 3D qualifiers; circle, rectangle, polygon,
   curve and gradient windows, soft inside and outside by different widths where drawn,
-  that follow what is under them, also in perspective; objects selected with a click and
+  that follow what is under them, also in perspective, and change their outline over
+  time; objects selected with a click and
   followed through the shot, also after they were hidden; the skin, eyes or lips of a
   face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
   matte finesse with pre- and post-filter; an edge fit that brings back sharp edges

@@ -743,6 +743,48 @@ impl Session {
         })
     }
 
+    /// Keep a window's shape and place at a frame as its pose there. From then on, it
+    /// changes between its poses, and changes at a frame are kept there.
+    pub fn pose_window(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        window: usize,
+        frame: u32,
+    ) -> Result<()> {
+        self.edit(None, |p| {
+            let c = p.grade_mut(t)?.graph.corrector_mut(node)?;
+            let w = c.windows.get_mut(window);
+            let w = w.ok_or_else(|| not_found("window", window))?;
+            w.pose(frame);
+            w.keep_pose(frame);
+            Ok(())
+        })
+    }
+
+    /// Remove a window's pose at a frame, or all. After the last one, the window stays as
+    /// it was there; without a frame, as it was in its first.
+    pub fn remove_window_pose(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        window: usize,
+        frame: Option<u32>,
+    ) -> Result<()> {
+        self.edit(None, |p| {
+            let c = p.grade_mut(t)?.graph.corrector_mut(node)?;
+            let w = c.windows.get_mut(window);
+            let w = w.ok_or_else(|| not_found("window", window))?;
+            let (first, before) = (w.poses.first().map_or(0, |p| p.frame), w.poses.len());
+            w.pose(frame.unwrap_or(first));
+            w.poses.retain(|p| frame.is_some_and(|f| f != p.frame));
+            if w.poses.len() == before {
+                return Err(not_found("pose at frame", frame.unwrap_or(0)));
+            }
+            Ok(())
+        })
+    }
+
     /// Remove one key, or the whole track.
     pub fn remove_keyframe(
         &mut self,

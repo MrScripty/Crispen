@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crispen::core::color::{
     Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
 };
-use crispen::core::grade::animate::{at_frame, get_param, key_changes};
+use crispen::core::grade::animate::{at_frame, get_param};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
@@ -386,10 +386,9 @@ impl App {
             let kind = |c| NodeKind::Corrector {
                 corrector: Box::new(c),
             };
-            let (was, now) = (kind(shown.clone()), kind(next.clone()));
-            key_changes(&mut g.animation, node, frame, &was, &now);
-            *g.graph.corrector_mut(node)? = next;
-            Ok(())
+            let (was, now) = (kind(shown.clone()), kind(next));
+            g.graph.corrector(node)?;
+            g.replace_node(node, Some(frame), &was, now)
         });
         if let Err(e) = r {
             self.say(e);

@@ -225,7 +225,14 @@ impl App {
         let Ok(g) = p.grade(t) else { return };
         let [first, last] = span(s, t.clip);
         let tracks: Vec<_> = g.animation.iter().filter(|a| a.node == self.node).collect();
-        if tracks.is_empty() {
+        let posed: Vec<_> = g.graph.corrector(self.node).map_or_else(
+            |_| Vec::new(),
+            |c| {
+                let windows = c.windows.iter().enumerate();
+                windows.filter(|w| !w.1.poses.is_empty()).collect()
+            },
+        );
+        if tracks.is_empty() && posed.is_empty() {
             ui.note(
                 r.take_top(20.0),
                 "Right-click any number in a tool to keyframe it.",
@@ -245,8 +252,35 @@ impl App {
         if scrub.held {
             self.go(frame_at(ui.i.mouse[0]));
         }
-        let offset = ui.scroll("keys", r, tracks.len() as f32 * 24.0);
+        let offset = ui.scroll("keys", r, (tracks.len() + posed.len()) as f32 * 24.0);
         ui.d.push_clip(r);
+        for (row, (i, w)) in posed.iter().enumerate() {
+            let y = r.y + (tracks.len() + row) as f32 * 24.0 - offset;
+            let name = rect(r.x, y, names - 8.0, 24.0);
+            let label = format!("window {} shape", i + 1);
+            ui.d.text(name, &label, SMALL, TEXT, Align::Left);
+            ui.d.fill(rect(lane.x, y + 12.0, lane.w, 1.0), 0.0, LINE);
+            let shown = |f: &u32| (first..=last).contains(f);
+            for frame in w.poses.iter().map(|p| p.frame).filter(shown) {
+                let c = [x(frame), y + 12.0];
+                let res = ui.interact(
+                    id(("pose", i, frame)),
+                    rect(c[0] - 7.0, y + 4.0, 14.0, 16.0),
+                );
+                ui.dot(c, BRIGHT, res.hover || frame == self.frame);
+                if res.clicked {
+                    self.go(frame);
+                }
+                let menu = id(("pose menu", i, frame));
+                if res.right {
+                    ui.open_menu(menu, &["Remove"]);
+                }
+                if ui.chosen(menu).is_some() {
+                    let (node, i) = (self.node, *i);
+                    self.act(move |_, s| s.remove_window_pose(t, node, i, Some(frame)));
+                }
+            }
+        }
         for (row, a) in tracks.iter().enumerate() {
             let y = r.y + row as f32 * 24.0 - offset;
             let label = a.path.replace(['.', '_'], " ");

@@ -880,6 +880,18 @@ fn grading_with_the_mouse() {
         d.grade().windows[1].shape,
         WindowShape::Curve { .. }
     ));
+    // A click on the line adds a point, and a right click on it takes it out.
+    let points = |d: &Desk| match &d.grade().windows[1].shape {
+        WindowShape::Curve { points, .. } => points.len(),
+        _ => 0,
+    };
+    let side = at(0.775, 0.25);
+    d.click(side[0], side[1]);
+    assert_eq!(points(&d), 4);
+    d.input.mouse = side;
+    d.button(1, true);
+    d.button(1, false);
+    assert_eq!(points(&d), 3);
 
     // Choose false color from a menu, then compare with the ungraded frame.
     d.click(402.0, 49.0);
@@ -922,7 +934,7 @@ fn sequences_play_track_and_animate() {
     }
     d.shell.app.secondary = 4;
     d.settle();
-    d.click(1084.0, 871.0);
+    d.click(1084.0, 895.0);
     (0..16).for_each(|_| d.frame());
     d.shot("19-tracking");
     let w = d.grade().windows[0].clone();
@@ -934,6 +946,17 @@ fn sequences_play_track_and_animate() {
         "tracked {moved}, moved {expected}"
     );
     d.shot("20-tracked");
+
+    // Keep the shape at the start; what changes at the end is kept there.
+    d.key(Key::Home, Mods::default());
+    d.click(993.0, 815.0);
+    d.key(Key::End, Mods::default());
+    d.drag([1188.0, 704.0], [1228.0, 704.0]);
+    let w = d.grade().windows[0].clone();
+    let poses: Vec<_> = w.poses.iter().map(|p| p.frame).collect();
+    assert_eq!(poses, [0, 11]);
+    assert_eq!(w.poses[0].rotation, 0.0);
+    assert!(w.poses[1].rotation > 5.0 && w.poses[1].rotation == w.rotation);
 
     // Key a parameter from its context menu, move on, and change it.
     d.key(Key::Home, Mods::default());

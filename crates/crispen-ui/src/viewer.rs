@@ -1166,18 +1166,15 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
         let moved = (res.held && res.drag != [0.0; 2]).then_some(res.drag);
         (moved, res.right)
     };
+    let mut remove = None;
     match &mut w.shape {
         WindowShape::Polygon { points, .. } => {
-            let mut remove = None;
             for (i, p) in points.iter_mut().enumerate() {
                 let (moved, right) = handle("point", i, at.screen(*p), BRIGHT);
                 if let Some(d) = moved.map(|d| at.moved(*p, d)) {
                     *p = [p[0] + d[0], p[1] + d[1]];
                 }
                 remove = remove.or(right.then_some(i));
-            }
-            if let Some(i) = remove.filter(|_| points.len() > 3) {
-                points.remove(i);
             }
         }
         WindowShape::Curve { points, .. } => {
@@ -1193,10 +1190,12 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
                         (p[other], p[other + 1]) = (-p[k] * ratio, -p[k + 1] * ratio);
                     }
                 }
-                if let (Some(d), _) = handle("point", i, at.screen([p[0], p[1]]), BRIGHT) {
+                let (moved, right) = handle("point", i, at.screen([p[0], p[1]]), BRIGHT);
+                if let Some(d) = moved {
                     let d = at.moved([p[0], p[1]], d);
                     (p[0], p[1]) = (p[0] + d[0], p[1] + d[1]);
                 }
+                remove = remove.or(right.then_some(i));
             }
         }
         _ => {}
@@ -1245,6 +1244,70 @@ fn edit_window(ui: &mut Ui, w: &mut Window, frame: u32, image: Rect) {
     if let Some(d) = handle("center", at.center, BRIGHT) {
         w.center = [w.center[0] + d[0] / image.w, w.center[1] + d[1] / image.h];
     }
+    if let Some(i) = remove {
+        w.remove_point(i);
+        return;
+    }
+    // A click on a drawn line adds a point there.
+    if let Some((i, t, p)) = on_line(&w.shape, &at, ui.i.mouse) {
+        let res = ui.interact(id("add point"), rect(p[0] - 6.0, p[1] - 6.0, 12.0, 12.0));
+        if res.hover {
+            ui.dot(p, alpha(BRIGHT, 0.6), false);
+        }
+        if res.clicked {
+            w.insert_point(i, t);
+        }
+    }
+}
+
+/// The place on a drawn outline that the mouse is on: after which point, how far to the
+/// next, and where on the screen. Nothing close to a point, which can be dragged there.
+fn on_line(shape: &WindowShape, at: &Placement, mouse: [f32; 2]) -> Option<(usize, f32, [f32; 2])> {
+    const PARTS: usize = 48;
+    let corners: Vec<[f32; 6]> = match shape {
+        WindowShape::Polygon { points, .. } => {
+            let flat = |p: &[f32; 2]| [p[0], p[1], 0.0, 0.0, 0.0, 0.0];
+            points.iter().map(flat).collect()
+        }
+        WindowShape::Curve { points, .. } => points.clone(),
+        _ => return None,
+    };
+    let gap = |p: [f32; 2]| (p[0] - mouse[0]).hypot(p[1] - mouse[1]);
+    if corners.iter().any(|p| gap(at.screen([p[0], p[1]])) < 14.0) {
+        return None;
+    }
+    let straight = matches!(shape, WindowShape::Polygon { .. });
+    let mut best = (6.0, None);
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        let place = |t: f32| {
+            let u = 1.0 - t;
+            let share = if straight {
+                [u, 0.0, 0.0, t]
+            } else {
+                [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+            };
+            at.screen([0, 1].map(|k| {
+                share[0] * a[k]
+                    + share[1] * (a[k] + a[k + 4])
+                    + share[2] * (b[k] + b[k + 2])
+                    + share[3] * b[k]
+            }))
+        };
+        for s in 0..PARTS {
+            let (t0, t1) = (s as f32 / PARTS as f32, (s + 1) as f32 / PARTS as f32);
+            let (p, q) = (place(t0), place(t1));
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let along = (mouse[0] - p[0]) * d[0] + (mouse[1] - p[1]) * d[1];
+            let h = (along / (d[0] * d[0] + d[1] * d[1]).max(1e-6)).clamp(0.0, 1.0);
+            let t = t0 + (t1 - t0) * h;
+            let near = gap(place(t));
+            if near < best.0 {
+                best = (near, Some((i, t, place(t))));
+            }
+        }
+    }
+    best.1
 }
 
 /// Points that raise nothing yet but isolate a hue for dragging.
