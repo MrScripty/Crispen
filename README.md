@@ -392,6 +392,12 @@ Crispen differs from Resolve on purpose here:
   them half a step too low from a table of 1024 values. That darkens by about
   0.0005 times the slope, also where a wheel does nothing. Crispen leaves it out;
   without it the wheels differ by 0.0001 for 99 percent of colors.
+- Evening out leaves hues on the other side of the color wheel and neutral greys as they
+  are. Resolve's Color Compressor pulls every color, and its saturation gives greys
+  random hues.
+- Patches: with the same source, blending came as close to the covered original as
+  Resolve's Patch Replacer, on nine places in real frames. Resolve leaves finding the
+  source to the user.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp
