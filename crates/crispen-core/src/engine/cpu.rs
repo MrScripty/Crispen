@@ -409,6 +409,67 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let sum = std::array::from_fn(|c| lin[c] * (1.0 - p.f[3]) + s[c] * p.f[c]);
                 with_alpha(point::node_encode(q, b, sum), 1.0)
             }
+            Op::RaysLight => {
+                let lin = point::node_decode(q, p.u[0] as usize, rgb(at(0)));
+                let peak = lin[0].max(lin[1]).max(lin[2]);
+                let mut k = (peak - p.f[0]).max(0.0) / peak.max(1e-6);
+                if p.u[1] != 0 {
+                    k *= at(1)[3].max(0.0);
+                }
+                let [_, ox, oy, shimmer, beams, time, dx, dy] = p.f;
+                if shimmer > 0.0 {
+                    let (u, around) = if p.u[2] != 0 {
+                        ((site.x * dy - site.y * dx) / h as f32 * beams, 0)
+                    } else {
+                        let turn = (site.y - oy).atan2(site.x - ox) / std::f32::consts::TAU;
+                        ((turn + 0.5) * beams, beams as i32)
+                    };
+                    k *= 1.0 - shimmer * point::clouds([u, 0.0, time], around);
+                }
+                with_alpha(lin.map(|c| c.max(0.0) * k), 1.0)
+            }
+            Op::Rays => rays(src[0], at(1), p, [site.x, site.y]),
+            Op::Flare => {
+                let b = p.u[0] as usize;
+                let own = at(0);
+                let size = [w as f32, h as f32];
+                let mut light = point::flare(q, p.u[2] as usize, [site.x, site.y], size[1]);
+                if p.u[3] != 0 {
+                    let place = point::flare_place(q, p.u[2] as usize);
+                    let inside = (0..2).all(|i| place[i] >= 0.0 && place[i] <= size[i]);
+                    let [sx, sy] = [src[1].width as f32, src[1].height as f32];
+                    let there = src[1].bilinear(place[0] * sx / size[0], place[1] * sy / size[1]);
+                    for (l, t) in light.iter_mut().zip(there) {
+                        *l *= if inside { t } else { 0.0 };
+                    }
+                }
+                let add = |lin: Rgb| std::array::from_fn(|c| lin[c] + light[c]);
+                let o = if p.u[1] != 0 {
+                    point::timeline_encode(q, b, add(point::timeline_decode(q, b, rgb(own))))
+                } else {
+                    point::node_encode(q, b, add(point::node_decode(q, b, rgb(own))))
+                };
+                with_alpha(o, own[3])
+            }
+            Op::RaysAdd => {
+                let b = p.u[0] as usize;
+                let own = at(0);
+                let light = soft(1);
+                let [red, green, blue, haze, clouds, time, ..] = p.f;
+                let mut k = 1.0;
+                if haze > 0.0 {
+                    let place = [site.x / clouds, site.y / clouds, time];
+                    k -= haze * point::clouds(place, 0);
+                }
+                let tint = [red, green, blue];
+                let add = |lin: Rgb| std::array::from_fn(|c| lin[c] + light[c] * tint[c] * k);
+                let o = if p.u[1] != 0 {
+                    point::timeline_encode(q, b, add(point::timeline_decode(q, b, rgb(own))))
+                } else {
+                    point::node_encode(q, b, add(point::node_decode(q, b, rgb(own))))
+                };
+                with_alpha(o, own[3])
+            }
             Op::Finish => {
                 let matte = (p.u[1] != 0).then(|| at(2)[0]);
                 let external = if p.u[2] != 0 { at(3)[3] } else { 1.0 };
@@ -787,6 +848,71 @@ fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
 }
 
 /// Catmull–Rom interpolation at a position in pixels.
+fn rays(src: &Image, start: [f32; 4], p: &Pass, at: [f32; 2]) -> [f32; 4] {
+    let [length, ox, oy, dx, dy, fade, ..] = p.f;
+    let (mut way, mut far) = ([dx, dy], f32::MAX);
+    if p.u[2] == 0 {
+        let d = [at[0] - ox, at[1] - oy];
+        far = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        way = d.map(|v| v / far.max(1e-3));
+    }
+    // One step is a pixel along the longer axis, so that samples add up evenly.
+    let step = 1.0 / way[0].abs().max(way[1].abs()).max(1e-3);
+    let flat = way[0].abs() >= way[1].abs();
+    let n = p.u[0];
+    let last = length / ((n * n) as f32 * step);
+    let (count, stride) = match p.u[1] {
+        0 => (n, 1),
+        1 => (2 * n - 1, n),
+        2 => (n, n),
+        _ => ((last - 0.5).ceil().max(0.0) as u32, n * n),
+    };
+    let size = [src.width as i32, src.height as i32];
+    let (mut sum, mut total) = ([0.0; 4], 0.0);
+    if p.u[1] == 3 {
+        total = (n - 1) as f32 / (2 * n) as f32;
+        sum = start.map(|v| v * total);
+    }
+    for i in 0..count {
+        let weight = match p.u[1] {
+            0 => 1.0,
+            1 => 1.0 - ((i + 1) as f32 - n as f32).abs() / n as f32,
+            2 => (n - 1 - i) as f32,
+            _ => {
+                let left = (1.0 - (i + 1) as f32 / last).max(0.0);
+                let fades = if fade * last > 1.0 {
+                    (left / fade).min(1.0)
+                } else {
+                    1.0
+                };
+                fades * (last - 0.5 - i as f32).min(1.0)
+            }
+        };
+        total += weight;
+        let s = (i * stride) as f32 * step;
+        if s > far {
+            continue;
+        }
+        let [x, y] = [at[0] - way[0] * s - 0.5, at[1] - way[1] * s - 0.5];
+        let (a, b, t) = if flat {
+            let (x, below) = ((x + 0.5).floor() as i32, y.floor());
+            ([x, below as i32], [x, below as i32 + 1], y - below)
+        } else {
+            let (y, below) = ((y + 0.5).floor() as i32, x.floor());
+            ([below as i32, y], [below as i32 + 1, y], x - below)
+        };
+        for ([x, y], part) in [(a, 1.0 - t), (b, t)] {
+            if x >= 0 && y >= 0 && x < size[0] && y < size[1] {
+                let v = src.at(x as u32, y as u32);
+                for c in 0..4 {
+                    sum[c] += v[c] * part * weight;
+                }
+            }
+        }
+    }
+    sum.map(|v| v / total.max(1e-6))
+}
+
 fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
     let (fx, fy) = (x - 0.5, y - 0.5);
     let (ix, iy) = (fx.floor(), fy.floor());

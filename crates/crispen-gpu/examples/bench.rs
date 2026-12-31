@@ -97,6 +97,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("dehaze", |c| c.dehaze.amount = 0.6),
         ("lens blur", |c| c.lens_blur.radius = 0.02),
         ("mist", |c| c.mist.amount = 0.4),
+        ("light rays", |c| {
+            (c.rays.amount, c.rays.threshold) = (1.0, 0.0)
+        }),
+        ("lens flare", |c| c.flare.amount = 1.0),
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("patch", |c| {

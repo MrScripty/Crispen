@@ -148,6 +148,9 @@ pub struct App {
     pub secondary: usize,
     /// Which of the sizing tools is shown: clip, node or stabilizer.
     pub framing: usize,
+    /// Light rays or lens flare, and the reflection of the flare that is edited.
+    pub light_tool: usize,
+    pub ghost: usize,
     pub info: usize,
     pub(crate) channel: usize,
     pub(crate) hue_curve: usize,
@@ -291,6 +294,8 @@ impl App {
             primary: 0,
             secondary: 0,
             framing: 0,
+            light_tool: 0,
+            ghost: 0,
             info: 0,
             channel: 0,
             hue_curve: 0,

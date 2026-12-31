@@ -963,6 +963,123 @@ fn glow_add(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn rays_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let lin = decode(tf(A.u0.x + N_TF), textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    let peak = max(max(lin.r, lin.g), lin.b);
+    var k = max(peak - A.f0.x, 0.0) / max(peak, 1e-6);
+    if A.u0.y != 0u { k *= max(textureLoad(t1, vec2<i32>(id.xy), 0).a, 0.0); }
+    let shimmer = A.f0.w;
+    let beams = A.f1.x;
+    if shimmer > 0.0 {
+        let at = site(id);
+        var u = (at.x * A.f1.w - at.y * A.f1.z) / height() * beams;
+        var around = 0;
+        if A.u0.z == 0u {
+            let d = at - A.f0.yz;
+            u = (atan2(d.y, d.x) / 6.283185307 + 0.5) * beams;
+            around = i32(beams);
+        }
+        k *= 1.0 - shimmer * clouds(vec3<f32>(u, 0.0, A.f1.y), around);
+    }
+    put(id, vec4<f32>(max(lin, vec3<f32>(0.0)) * k, 1.0));
+}
+
+fn or_black(p: vec2<i32>) -> vec4<f32> {
+    let there = all(p >= vec2<i32>(0)) && all(p < vec2<i32>(textureDimensions(t0)));
+    return select(vec4<f32>(0.0), load(t0, p), there);
+}
+
+@compute @workgroup_size(8, 8)
+fn rays(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var way = vec2<f32>(A.f0.w, A.f1.x);
+    var far = 3e38;
+    if A.u0.z == 0u {
+        let d = site(id) - A.f0.yz;
+        far = length(d);
+        way = d / max(far, 1e-3);
+    }
+    // One step is a pixel along the longer axis, so that samples add up evenly.
+    let step = 1.0 / max(max(abs(way.x), abs(way.y)), 1e-3);
+    let flat = abs(way.x) >= abs(way.y);
+    let n = A.u0.x;
+    let last = A.f0.x / (f32(n * n) * step);
+    var count = n;
+    var stride = 1u;
+    if A.u0.y == 1u {
+        count = 2u * n - 1u;
+        stride = n;
+    } else if A.u0.y == 2u {
+        stride = n;
+    } else if A.u0.y == 3u {
+        count = u32(max(ceil(last - 0.5), 0.0));
+        stride = n * n;
+    }
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    if A.u0.y == 3u {
+        total = f32(n - 1u) / f32(2u * n);
+        sum = textureLoad(t1, vec2<i32>(id.xy), 0) * total;
+    }
+    for (var i = 0u; i < count; i++) {
+        var weight = 1.0;
+        if A.u0.y == 1u {
+            weight = 1.0 - abs(f32(i + 1u) - f32(n)) / f32(n);
+        } else if A.u0.y == 2u {
+            weight = f32(n - 1u - i);
+        } else if A.u0.y == 3u {
+            let left = max(1.0 - f32(i + 1u) / last, 0.0);
+            weight = min(last - 0.5 - f32(i), 1.0);
+            if A.f1.y * last > 1.0 { weight *= min(left / A.f1.y, 1.0); }
+        }
+        total += weight;
+        let s = f32(i * stride) * step;
+        if s > far { continue; }
+        let at = site(id) - way * s - 0.5;
+        var a = vec2<i32>(floor(at));
+        var next = vec2<i32>(1, 0);
+        var t = at.x - floor(at.x);
+        if flat {
+            a.x = i32(floor(at.x + 0.5));
+            next = vec2<i32>(0, 1);
+            t = at.y - floor(at.y);
+        } else {
+            a.y = i32(floor(at.y + 0.5));
+        }
+        sum += mix(or_black(a), or_black(a + next), t) * weight;
+    }
+    put(id, sum / max(total, 1e-6));
+}
+
+@compute @workgroup_size(8, 8)
+fn rays_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    var k = 1.0;
+    if A.f0.w > 0.0 { k -= A.f0.w * clouds(vec3<f32>(site(id) / A.f1.x, A.f1.y), 0); }
+    let light = soft(t1, id).rgb * A.f0.xyz * k;
+    let t = tf(A.u0.x + select(N_TF, N_TL_TF, A.u0.y != 0u));
+    put(id, vec4<f32>(encode(t, decode(t, own.rgb) + light), own.a));
+}
+
+@compute @workgroup_size(8, 8)
+fn flare_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    var light = flare(A.u0.z, site(id), height());
+    if A.u0.w != 0u {
+        let place = vec2<f32>(P[A.u0.z + FL_PLACE], P[A.u0.z + FL_PLACE + 1u]);
+        let size = vec2<f32>(A.size.xy);
+        let inside = all(place >= vec2<f32>(0.0)) && all(place <= size);
+        let there = bilinear(t1, place * vec2<f32>(textureDimensions(t1)) / size).rgb;
+        light *= select(vec3<f32>(0.0), there, inside);
+    }
+    let t = tf(A.u0.x + select(N_TF, N_TL_TF, A.u0.y != 0u));
+    put(id, vec4<f32>(encode(t, decode(t, own.rgb) + light), own.a));
+}
+
+@compute @workgroup_size(8, 8)
 fn finish_node(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let p = vec2<i32>(id.xy);

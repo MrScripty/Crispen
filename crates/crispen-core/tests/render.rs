@@ -1376,7 +1376,7 @@ fn black_offset_moves_only_the_darkest_tones() {
 }
 
 /// Render a row of linear colors through one node, without a display transform.
-fn linear_row(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
+fn linear_light(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
     let mut graph = NodeGraph::default();
     edit(graph.corrector_mut(1).unwrap());
     let linear: ColorSpace = "davinci-wg/linear".parse().unwrap();
@@ -1384,8 +1384,8 @@ fn linear_row(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
         reach: &[],
         graphs: &[&graph],
         luts: &LutLibrary::default(),
-        source_size: [src.width, 1],
-        output_size: [src.width, 1],
+        source_size: [src.width, src.height],
+        output_size: [src.width, src.height],
         source_space: linear,
         timeline: linear,
         output: &OutputTransform::default(),
@@ -1416,7 +1416,7 @@ fn low_hdr_contrast_does_not_blow_up_noise_around_black() {
         let [r, g, b] = noise[x as usize];
         [r, g, b, 1.0]
     });
-    let out = linear_row(&src, |c| c.hdr.contrast = 0.5);
+    let out = linear_light(&src, |c| c.hdr.contrast = 0.5);
     let grey = out.at(0, 0)[0];
     assert!((grey - (0.18f32 * 0.001).sqrt()).abs() < 1e-4, "{grey}");
     for x in 0..4 {
@@ -1437,7 +1437,7 @@ fn hdr_saturation_stays_smooth_in_extreme_highlights() {
         let v = 50.0 * (x as f32 * 0.04).exp2();
         [v, v * 0.7, v * 0.5, 1.0]
     });
-    let out = linear_row(&src, |c| c.hdr.global.saturation = 2.0);
+    let out = linear_light(&src, |c| c.hdr.global.saturation = 2.0);
     let balance = |x: u32| out.at(x, 0)[2] / out.at(x, 0)[0];
     for x in 1..400 {
         assert!(out.at(x, 0)[2] < src.at(x, 0)[2], "{x} got more colorful");
@@ -2527,6 +2527,126 @@ fn a_node_leaves_the_picture_in_another_space() {
     // One without settings does nothing.
     let same = working(&changed(SpaceTransform::default()), &src);
     assert_eq!(same, working(&NodeGraph::default(), &src));
+}
+
+#[test]
+fn light_rays_carry_the_light_of_their_source() {
+    // One bright square on black, in linear light.
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (200..204).contains(&x) && (100..104).contains(&y);
+        let v = if lit { 8.0 } else { 0.0 };
+        [v, v * 0.5, 0.0, 1.0]
+    });
+    let render = |change: &dyn Fn(&mut Corrector)| {
+        linear_light(&src, |c| {
+            (c.rays.amount, c.rays.threshold) = (1.0, 0.0);
+            (c.rays.length, c.rays.soften) = (0.4, 0.0);
+            change(c);
+        })
+    };
+    let brightness = |i: &Image| {
+        let own = |p: usize| i.pixels[p][0] - src.pixels[p][0];
+        (0..i.pixels.len()).map(own).sum::<f32>()
+    };
+    // 16 pixels of what lies above mid grey.
+    let light = 16.0 * (8.0 - 0.18);
+
+    // Parallel rays only go one way, and no light gets lost.
+    let right = render(&|c| (c.rays.parallel, c.rays.angle) = (true, -90.0));
+    assert!((brightness(&right) / light - 1.0).abs() < 0.02);
+    assert!(right.at(230, 102)[0] > 0.1 && right.at(190, 102)[0] == 0.0);
+    assert!(right.at(230, 90)[0] == 0.0 && right.at(330, 102)[0] == 0.0);
+    let ratio = right.at(230, 102)[1] / right.at(230, 102)[0];
+    assert!((ratio - 0.5).abs() < 1e-3, "{ratio}");
+    // They are even at first and then fade; without that they end at once.
+    let [a, b, c] = [220, 250, 300].map(|x| right.at(x, 102)[0]);
+    assert!((a / b - 1.0).abs() < 0.03 && c < 0.4 * b, "{a} {b} {c}");
+    let hard = render(&|c| {
+        (c.rays.parallel, c.rays.angle, c.rays.fade) = (true, -90.0, 0.0);
+    });
+    let [b, c] = [250, 290].map(|x| hard.at(x, 102)[0]);
+    assert!((b / c - 1.0).abs() < 0.03, "{b} {c}");
+    assert!((brightness(&hard) / light - 1.0).abs() < 0.02);
+
+    // From a place to the upper left, they go on to the lower right and get wider.
+    let away = render(&|c| c.rays.position = [100.0 / 480.0, 0.0]);
+    assert!(away.at(240, 140)[0] > 0.05 && away.at(160, 60)[0] == 0.0);
+    assert!(away.at(240, 102)[0] == 0.0 && away.at(202, 140)[0] == 0.0);
+
+    // Only from what the key selects, but over the whole picture.
+    let window = |x: f32| {
+        move |c: &mut Corrector| {
+            (c.rays.parallel, c.rays.angle, c.rays.from_key) = (true, -90.0, true);
+            c.windows.push(Window {
+                shape: WindowShape::Circle { softness: 0.0 },
+                center: [x, 102.0 / 270.0],
+                size: [0.05, 0.05],
+                ..Window::default()
+            });
+        }
+    };
+    let inside = render(&window(202.0 / 480.0));
+    assert!((inside.at(250, 102)[0] / right.at(250, 102)[0] - 1.0).abs() < 0.02);
+    let beside = render(&window(0.8));
+    assert_eq!(brightness(&beside), 0.0);
+
+    // Shimmer and haze only take light away.
+    for change in [
+        |c: &mut Corrector| c.rays.shimmer = 1.0,
+        |c: &mut Corrector| c.rays.haze = 1.0,
+    ] {
+        let less = render(&|c| {
+            (c.rays.parallel, c.rays.angle) = (true, -90.0);
+            change(c);
+        });
+        let part = brightness(&less) / light;
+        assert!((0.05..0.95).contains(&part), "{part}");
+    }
+}
+
+#[test]
+fn a_lens_flare_follows_its_light() {
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (110..130).contains(&x) && (90..110).contains(&y);
+        let v = if lit { 2.0 } else { 0.02 };
+        [v, v, v, 1.0]
+    });
+    let render = |change: &dyn Fn(&mut Corrector)| {
+        linear_light(&src, |c| {
+            c.flare.amount = 1.0;
+            c.flare.position = [120.0 / 480.0, 100.0 / 270.0];
+            change(c);
+        })
+    };
+    let added = |i: &Image, x: u32, y: u32| i.at(x, y)[1] - src.at(x, y)[1];
+    let plain = render(&|_| ());
+    // Brightest at the light, and a reflection on the other side of the middle.
+    assert!(added(&plain, 120, 100) > 1.0);
+    let [x, y] = [120.0 + 1.7 * 120.0, 100.0 + 1.7 * 35.0];
+    let ghost = added(&plain, x as u32, y as u32) - added(&plain, x as u32 + 20, y as u32);
+    assert!(ghost > 0.05, "{ghost}");
+
+    // Only as bright as the light in the picture, and gone when that is dark.
+    let lit = render(&|c| c.flare.from_light = true);
+    let ratio = added(&lit, 300, 150) / added(&plain, 300, 150);
+    assert!((1.2..2.05).contains(&ratio), "{ratio}");
+    let dark = render(&|c| {
+        (c.flare.from_light, c.flare.position) = (true, [0.8, 0.8]);
+    });
+    assert!(added(&dark, 384, 216) < 0.1);
+
+    // With a tracked window, it goes along and is not cut off by it.
+    let windowed = render(&|c| {
+        (c.flare.follow_window, c.flare.position) = (true, [0.9, 0.9]);
+        c.windows.push(Window {
+            center: [120.0 / 480.0, 100.0 / 270.0],
+            size: [0.05, 0.05],
+            ..Window::default()
+        });
+    });
+    for (x, y) in [(120, 100), (300, 150), (x as u32, y as u32)] {
+        assert!((added(&windowed, x, y) - added(&plain, x, y)).abs() < 1e-3);
+    }
 }
 
 #[test]

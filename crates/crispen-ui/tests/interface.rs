@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
-use crispen::core::grade::{Corrector, KeyShape, QualifierMode, WindowShape};
+use crispen::core::grade::{Corrector, Flare, GhostShape, KeyShape, QualifierMode, WindowShape};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::{Engine, Keeper, Session, Target};
@@ -649,6 +649,76 @@ fn a_color_is_picked_for_others_to_come_closer_to() {
     assert!(e.color[0] > 1.5 * e.color[2], "{e:?}");
     assert_eq!((e.hue, e.saturation, e.luminance), (0.5, 0.5, 0.0));
     d.shot("32-even-out");
+}
+
+#[test]
+fn light_rays_come_from_where_they_are_dragged() {
+    let Some(mut d) = Desk::new("rays") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(415.0, 635.0);
+
+    d.drag([122.0, 700.0], [150.0, 700.0]);
+    let r = d.grade().rays;
+    assert!(r.amount > 0.5, "{r:?}");
+    lock(&d.session)
+        .set_params(
+            Target::clip(1),
+            1,
+            &serde_json::json!({"rays": {"amount": 1.5, "threshold": 0.5, "shimmer": 0.7}}),
+            None,
+        )
+        .unwrap();
+    d.settle();
+    // From the top of the picture to where the sun is.
+    d.drag([742.0, 71.0], [936.0, 222.0]);
+    d.settle();
+    d.shot("32-light-rays");
+    let [x, y] = d.grade().rays.position;
+    assert!(
+        (x - 0.757).abs() < 0.03 && (y - 0.356).abs() < 0.03,
+        "{x} {y}"
+    );
+    d.click(560.0, 697.0);
+    assert!(d.grade().rays.parallel);
+    d.shot("32-parallel-rays");
+}
+
+#[test]
+fn a_lens_flare_and_its_reflections_are_edited() {
+    let Some(mut d) = Desk::new("flare") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(415.0, 635.0);
+    d.click(400.0, 669.0);
+    // The second look, then its place in the picture.
+    d.click(245.0, 697.0);
+    let clean = Flare::looks()[1].1.clone();
+    assert_eq!(
+        d.grade().flare,
+        Flare {
+            amount: 1.0,
+            ..clean
+        }
+    );
+    d.settle();
+    d.drag([365.0 + 0.25 * 754.0, 71.0 + 0.25 * 424.0], [936.0, 222.0]);
+    d.settle();
+    d.shot("33-flare");
+    let f = d.grade().flare;
+    assert!((f.position[0] - 0.757).abs() < 0.03, "{:?}", f.position);
+    // One more reflection, a ring of rays.
+    d.click(538.0, 877.0);
+    d.click(270.0, 904.0);
+    let g = d.grade().flare.ghosts;
+    assert_eq!((g.len(), g[2].shape), (3, GhostShape::Corona));
+    d.click(606.0, 877.0);
+    assert_eq!(d.grade().flare.ghosts.len(), 2);
+    d.shot("33-flare-changed");
 }
 
 #[test]

@@ -781,6 +781,105 @@ fn hash3(p: vec2<i32>, seed: u32) -> vec3<f32> {
     return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0 - 0.5;
 }
 
+fn cloud_layer(p: vec3<f32>, around: i32, seed: u32) -> f32 {
+    let cell = floor(p);
+    var t = p - cell;
+    t = t * t * (3.0 - 2.0 * t);
+    let c = vec3<i32>(cell);
+    var sheets: array<f32, 2>;
+    for (var k = 0; k < 2; k++) {
+        var rows: array<f32, 2>;
+        for (var j = 0; j < 2; j++) {
+            var x = vec2<i32>(c.x, c.x + 1);
+            if around > 0 { x = ((x % around) + around) % around; }
+            let s = u32(c.z + k) ^ seed;
+            rows[j] = mix(hash3(vec2<i32>(x.x, c.y + j), s).x, hash3(vec2<i32>(x.y, c.y + j), s).x, t.x);
+        }
+        sheets[k] = mix(rows[0], rows[1], t.y);
+    }
+    return mix(sheets[0], sheets[1], t.z);
+}
+
+// Uneven haze, 0..1, that changes with the third coordinate. The first repeats after
+// `around` steps, unless that is 0.
+fn clouds(p: vec3<f32>, around: i32) -> f32 {
+    let coarse = cloud_layer(p, around, 0x5bd10000u);
+    let fine = cloud_layer(p * 2.0, around * 2, 0x2f7a0000u);
+    return clamp(0.5 + 1.4 * coarse + 0.7 * fine, 0.0, 1.0);
+}
+
+fn square(v: f32) -> f32 { return v * v; }
+fn eased(v: f32) -> f32 {
+    let t = clamp(v, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The light of a lens flare at a pixel.
+fn flare(list: u32, at: vec2<f32>, height: f32) -> vec3<f32> {
+    let stretch = P[list + FL_STRETCH];
+    let from_light = at - vec2<f32>(P[list + FL_PLACE], P[list + FL_PLACE + 1u]);
+    let d = vec2<f32>(from_light.x / stretch, from_light.y);
+    let r = max(length(d), 1e-3);
+    let turn = P[list + FL_TURN];
+    let tint = vec3<f32>(P[list + FL_COLOR], P[list + FL_COLOR + 1u], P[list + FL_COLOR + 2u]);
+
+    var white = P[list + FL_GLARE] / (1.0 + square(2.0 * r / height));
+    white += P[list + FL_SPOT] * square(1.0 / (1.0 + square(r / P[list + FL_SPOT_SIZE])));
+    if P[list + FL_STAR] > 0.0 {
+        let rays = P[list + FL_RAYS];
+        let step = 6.283185307 / rays;
+        let a = atan2(d.y, d.x) - turn;
+        let i = floor(a / step + 0.5);
+        let off = a - i * step;
+        let n = i32(rays);
+        let index = ((i32(i) % n) + n) % n;
+        let longest = P[list + FL_STAR_SIZE];
+        let long = longest * (1.0 - P[list + FL_UNEVEN] * (hash3(vec2<i32>(index, 7), 3u).x + 0.5));
+        let width = 0.6 + 0.006 * longest + 0.012 * r;
+        white += P[list + FL_STAR] * exp(-square(r * sin(off) / width)) * exp(-3.0 * r / max(long, 1.0));
+    }
+    var sum = tint * white;
+    let streak = vec3<f32>(P[list + FL_STREAK], P[list + FL_STREAK + 1u], P[list + FL_STREAK + 2u]);
+    if streak.r + streak.g + streak.b > 0.0 {
+        let thin = 0.6 + 0.0015 * height;
+        let e = abs(from_light);
+        let line = exp(-square(e.y / thin)) + 0.15 * exp(-e.y / (6.0 * thin));
+        sum += streak * line * exp(-3.0 * e.x / P[list + FL_STREAK_SIZE]);
+    }
+    for (var i = 0u; i < u32(P[list + FL_COUNT]); i++) {
+        let g = list + FL_LEN + i * G_LEN;
+        let radius = P[g + G_RADIUS];
+        let e = vec2<f32>((at.x - P[g + G_PLACE]) / radius / stretch, (at.y - P[g + G_PLACE + 1u]) / radius);
+        let own = length(e);
+        if own > 1.5 { continue; }
+        var far = own;
+        var k = 1.0;
+        let angle = atan2(e.y, select(1.0, e.x, own > 1e-4));
+        let shape = u32(P[g + G_SHAPE]);
+        if shape == 1u {
+            let half = 3.14159265 / P[list + FL_BLADES];
+            var a = angle - turn;
+            a = a - floor(a / (2.0 * half)) * 2.0 * half - half;
+            far *= cos(a) / cos(half);
+        } else if shape == 2u {
+            k = square(clouds(vec3<f32>((angle / 6.283185307 + 0.5) * 90.0, own, 0.0), 90));
+        }
+        let soft = max(P[g + G_SOFT], 1.5 / radius);
+        let cut = P[g + G_CUT];
+        if cut != 0.0 {
+            let way = vec2<f32>(P[list + FL_WAY], P[list + FL_WAY + 1u]);
+            k *= eased((1.0 - length(e - way * cut * 1.5)) / max(soft, 0.2));
+        }
+        for (var c = 0u; c < 3u; c++) {
+            let there = far / (1.0 + P[g + G_RAINBOW] * 0.15 * (f32(c) - 1.0));
+            let near = min(there, 1.0);
+            let body = P[g + G_MIDDLE] + (P[g + G_EDGE] - P[g + G_MIDDLE]) * near * near * near;
+            sum[c] += tint[c] * P[g + G_COLOR + c] * body * k * eased((1.0 - there) / soft);
+        }
+    }
+    return sum;
+}
+
 fn grain(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     let uv = site / max(P[b + N_GRAIN_SIZE] * height, 1.0);
     let i = vec2<i32>(floor(uv));
