@@ -592,6 +592,15 @@ fn every_tool_matches_the_reference() {
             (f.richness, f.bleach_bypass, f.fade) = (0.7, 0.4, 0.5);
             (f.split_tone, f.vignette, f.flicker) = (0.8, 1.5, 1.0);
         }),
+        Case::new("camera shake", |c| {
+            let s = &mut c.camera_shake;
+            (s.pan, s.tilt, s.roll, s.zoom) = (0.03, 0.02, 2.0, 0.05);
+            (s.period, s.shutter, s.seed) = (6.0, 1.0, 3);
+        }),
+        Case::new("film damage", |c| {
+            let d = &mut c.damage;
+            (d.dirt, d.size, d.scratches, d.bright) = (1.0, 0.012, 1.0, 0.5);
+        }),
         Case::new("gate weave", |c| {
             (c.film.weave, c.film.richness) = (1.0, -0.6)
         }),

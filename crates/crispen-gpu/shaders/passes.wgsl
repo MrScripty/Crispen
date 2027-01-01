@@ -1142,6 +1142,80 @@ fn tilt(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(d, d, d, 1.0));
 }
 
+fn damage_hash(x: i32, y: i32, s: u32) -> vec3<f32> {
+    return hash3(vec2<i32>(x, y), s ^ (A.u0.z * 7919u)) + 0.5;
+}
+
+// See `damaged` in cpu.rs.
+@compute @workgroup_size(8, 8)
+fn film_damage(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let tall = height();
+    let p = site(id) / tall;
+    let share = A.f0.w;
+    let frame = A.u0.y;
+    var cover = vec2<f32>(0.0);
+    // As far as the ends of the largest hair.
+    let reach = A.f0.y * 2.4 * 4.2 + 1.0 / tall;
+    let first = vec2<i32>(floor((p - reach) / 0.1));
+    let last = vec2<i32>(floor((p + reach) / 0.1));
+    for (var j = first.y; j <= last.y; j++) {
+        for (var i = first.x; i <= last.x; i++) {
+            // In each cell lies at most one speck.
+            let place = damage_hash(i, j, (frame * 3u) ^ 0xD127u);
+            if place.z >= A.f0.x * 0.55 { continue; }
+            let look = damage_hash(i, j, (frame * 3u + 1u) ^ 0xD127u);
+            let d = p - (vec2<f32>(vec2<i32>(i, j)) + place.xy) * 0.1;
+            // Few are large.
+            let r = A.f0.y * (0.4 + 2.0 * look.x * look.x * look.x);
+            var far = 0.0;
+            if look.z < 0.15 {
+                // A hair: a piece of a circle.
+                let bow = r * 4.0;
+                let c = cos(look.y * TAU);
+                let s = sin(look.y * TAU);
+                let q = vec2<f32>(d.x * c + d.y * s, d.y * c - d.x * s);
+                let along = max(abs(atan2(q.y, q.x)) - 0.9, 0.0) * bow;
+                far = max(abs(length(q) - bow), along) - r * 0.12;
+            } else {
+                let angle = atan2(d.y, d.x);
+                let bumps = 0.25 * sin(2.0 * angle + look.y * TAU)
+                    + 0.18 * sin(3.0 * angle + look.y * 7.0 * TAU)
+                    + 0.1 * sin(5.0 * angle + look.y * 13.0 * TAU);
+                far = length(d) - r * (1.0 + bumps);
+            }
+            let c = clamp(0.5 - far * tall / (1.0 + 0.15 * r * tall), 0.0, 1.0);
+            if fract(look.z * 97.0) < share { cover.y = max(cover.y, c); } else { cover.x = max(cover.x, c); }
+        }
+    }
+    let side = 0.008 + 1.0 / tall;
+    for (var i = i32(floor((p.x - side) / 0.15)); i <= i32(floor((p.x + side) / 0.15)); i++) {
+        // A scratch lasts for a second or so.
+        let slot = damage_hash(i, 0, 0x5C2Au);
+        let long = 12u + u32(slot.x * 40.0);
+        let time = frame + u32(slot.y * 64.0);
+        let part = i32(time / long);
+        let age = f32(time % long) / f32(long);
+        let it = damage_hash(i, part, 0x5C2Bu);
+        if it.y >= A.f0.z * 0.6 { continue; }
+        let more = damage_hash(i, part, 0x5C2Cu);
+        let now = damage_hash(i, i32(frame), 0x5C2Du);
+        let at = (f32(i) + it.x) * 0.15 + 0.012 * (more.z - 0.5) * sin(age * 4.0 + p.y)
+            + 0.0012 * (now.x - 0.5);
+        let half = 0.0003 + 0.0009 * it.z * it.z;
+        var c = clamp(0.5 - (abs(p.x - at) - half) * tall, 0.0, 1.0);
+        if c <= 0.0 { continue; }
+        // It is not equally deep everywhere.
+        let deep = clouds(vec3<f32>(f32(i) * 7.0, p.y * 9.0, f32(time) * 0.35), 0);
+        c *= min(2.0 * half * tall, 1.0) * (0.35 + 0.65 * more.y) * (0.6 + 0.4 * now.y) * deep;
+        if more.x < share { cover.y = max(cover.y, c); } else { cover.x = max(cover.x, c); }
+    }
+    let t = tf(A.u0.x + N_TF);
+    let g = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let dark = mix(g.rgb, encode(t, vec3<f32>(0.0)), cover.x);
+    put(id, vec4<f32>(mix(dark, encode(t, vec3<f32>(1.0)), cover.y), g.a));
+}
+
 @compute @workgroup_size(8, 8)
 fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

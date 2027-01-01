@@ -1389,6 +1389,10 @@ fn black_offset_moves_only_the_darkest_tones() {
 
 /// Render a row of linear colors through one node, without a display transform.
 fn linear_light(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
+    linear_light_at(src, 0, edit)
+}
+
+fn linear_light_at(src: &Image, frame: u32, edit: impl FnOnce(&mut Corrector)) -> Image {
     let mut graph = NodeGraph::default();
     edit(graph.corrector_mut(1).unwrap());
     let linear: ColorSpace = "davinci-wg/linear".parse().unwrap();
@@ -1409,9 +1413,9 @@ fn linear_light(src: &Image, edit: impl FnOnce(&mut Corrector)) -> Image {
         blanking: None,
         mattes: &Default::default(),
         masks: &NoMasks,
-        frame: 0,
+        frame,
         view: View::Final,
-        frames: 1,
+        frames: frame + 1,
         keep_timeline: true,
     };
     cpu::render(&plan(&rq).unwrap(), src)
@@ -3259,6 +3263,153 @@ fn bands_become_gradients_and_grain_stays() {
 }
 
 /// A soft edge in grain: the edge gets steeper, and the grain stays as it is.
+#[test]
+fn a_shaken_camera_never_shows_what_is_beyond_the_picture() {
+    let flat = Image::from_fn(160, 90, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let shakes: [fn(&mut CameraShake); 5] = [
+        |s| s.pan = 0.1,
+        |s| s.tilt = 0.1,
+        |s| s.roll = 12.0,
+        |s| s.zoom = 0.2,
+        |s| (s.pan, s.tilt, s.roll, s.zoom, s.shutter) = (0.05, 0.08, 5.0, 0.1, 1.0),
+    ];
+    for (i, change) in shakes.into_iter().enumerate() {
+        let darkest = |cover| {
+            let frames = (0..90).step_by(2).map(|frame| {
+                let o = linear_light_at(&flat, frame, |c| {
+                    (c.camera_shake.period, c.camera_shake.cover) = (7.0, cover);
+                    change(&mut c.camera_shake);
+                });
+                o.pixels.iter().map(|p| p[1]).fold(1.0, f32::min)
+            });
+            frames.fold(1.0, f32::min)
+        };
+        assert!(darkest(true) > 0.499, "{i}: {}", darkest(true));
+        assert!(darkest(false) < 0.3, "{i}: {}", darkest(false));
+    }
+}
+
+#[test]
+fn worn_film_has_dirt_for_a_frame_and_scratches_for_longer() {
+    let flat = |k: u32| Image::from_fn(480 * k, 270 * k, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    let small = flat(1);
+    let worn = |src: &Image, frame, dirt, scratches, bright| {
+        linear_light_at(src, frame, |c| {
+            c.damage = FilmDamage {
+                dirt,
+                scratches,
+                bright,
+                size: 0.008,
+                seed: 1,
+            };
+        })
+    };
+    // The share of light that the damage takes away or adds.
+    let harm = |i: &Image, sign: f32| {
+        let each = i.pixels.iter().map(|p| ((p[1] - 0.4) * sign).max(0.0));
+        each.sum::<f32>() / i.pixels.len() as f32 / 0.4
+    };
+    // Dirt: dark or bright as asked, more with more of it, and other in each frame.
+    let dark = worn(&small, 5, 1.0, 0.0, 0.0);
+    assert!(
+        (0.002..0.05).contains(&harm(&dark, -1.0)),
+        "{}",
+        harm(&dark, -1.0)
+    );
+    assert!(harm(&dark, 1.0) < 1e-5);
+    let light = worn(&small, 5, 1.0, 0.0, 1.0);
+    assert!(harm(&light, 1.0) > 0.002 && harm(&light, -1.0) < 1e-5);
+    let less = (0..8)
+        .map(|f| harm(&worn(&small, f, 0.2, 0.0, 0.0), -1.0))
+        .sum::<f32>();
+    let more = (0..8)
+        .map(|f| harm(&worn(&small, f, 1.0, 0.0, 0.0), -1.0))
+        .sum::<f32>();
+    assert!(less > 0.0 && less < 0.4 * more, "{less} {more}");
+    assert_eq!(max_error(&dark, &worn(&small, 5, 1.0, 0.0, 0.0)), 0.0);
+    let both = |a: &Image, b: &Image| {
+        let pairs = a.pixels.iter().zip(&b.pixels);
+        pairs.filter(|(a, b)| a[1] < 0.3 && b[1] < 0.3).count()
+    };
+    let next = worn(&small, 6, 1.0, 0.0, 0.0);
+    assert!(both(&dark, &next) * 10 < both(&dark, &dark));
+
+    // Scratches run from top to bottom, and are about where they were in the last frame.
+    let columns = |frame, least| {
+        let o = worn(&small, frame, 0.0, 1.0, 0.0);
+        let mean = |x| (0..270).map(|y| 0.4 - o.at(x, y)[1]).sum::<f32>() / 270.0;
+        (0..480).filter(|&x| mean(x) > least).collect::<Vec<_>>()
+    };
+    let (mut all, mut stay) = (0, 0);
+    for frame in 20..32 {
+        let (now, then) = (columns(frame, 0.015), columns(frame + 1, 0.003));
+        let stays = |x: &&u32| then.iter().any(|t| t.abs_diff(**x) <= 2);
+        (all, stay) = (all + now.len(), stay + now.iter().filter(stays).count());
+    }
+    // Now and then one ends.
+    assert!(all >= 12 && stay * 10 > all * 8, "{stay} of {all}");
+
+    // A larger picture has the same damage.
+    let large = harm(&worn(&flat(2), 5, 1.0, 0.0, 0.0), -1.0);
+    let change = large / harm(&dark, -1.0);
+    assert!((0.9..1.1).contains(&change), "{change}");
+}
+
+#[test]
+fn a_shaken_camera_blurs_along_its_way() {
+    // A dot to the right of the middle and above it.
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (338..342).contains(&x) && (83..87).contains(&y);
+        let v = if lit { 50.0 } else { 0.0 };
+        [v, v, v, 1.0]
+    });
+    // Its place, and how far it spreads around that: in x, in y and in both together.
+    let dot = |frame, shutter, change: fn(&mut CameraShake)| {
+        let o = linear_light_at(&src, frame, |c| {
+            let s = &mut c.camera_shake;
+            (s.period, s.jolts, s.shutter, s.cover) = (16.0, 0.0, shutter, false);
+            change(s);
+        });
+        let at = |p: usize| [(p % 480) as f64, (p / 480) as f64];
+        let light = || (0..).zip(&o.pixels).map(|(p, v)| (at(p), f64::from(v[0])));
+        let sum: f64 = light().map(|(_, v)| v).sum();
+        let mean = [0, 1].map(|k| light().map(|(p, v)| p[k] * v).sum::<f64>() / sum);
+        let spread = [(0, 0), (1, 1), (0, 1)].map(|(a, b)| {
+            let each = light().map(|(p, v)| (p[a] - mean[a]) * (p[b] - mean[b]) * v);
+            each.sum::<f64>() / sum
+        });
+        (mean, spread)
+    };
+    let shakes: [fn(&mut CameraShake); 4] = [
+        |s| s.pan = 0.3,
+        |s| (s.pan, s.tilt) = (0.25, 0.2),
+        |s| s.roll = 40.0,
+        |s| s.zoom = 0.4,
+    ];
+    for (i, change) in shakes.into_iter().enumerate() {
+        let mut farthest = 0.0f64;
+        for frame in [3, 10, 20, 27] {
+            let [before, after] = [frame - 1, frame + 1].map(|f| dot(f, 0.0, change).0);
+            let way = [0, 1].map(|k| (after[k] - before[k]) / 2.0);
+            let (sharp, blurred) = (dot(frame, 0.0, change), dot(frame, 1.0, change));
+            let off = (sharp.0[0] - blurred.0[0]).hypot(sharp.0[1] - blurred.0[1]);
+            assert!(off < 1.0, "{i} at {frame}: off by {off}");
+            // Light spread evenly over a line.
+            let line = [way[0] * way[0], way[1] * way[1], way[0] * way[1]].map(|v| v / 12.0);
+            for k in 0..3 {
+                let more = blurred.1[k] - sharp.1[k];
+                let room = 0.5 + 0.25 * (line[0] + line[1]);
+                assert!(
+                    (more - line[k]).abs() < room,
+                    "{i} at {frame}: {more} {line:?}"
+                );
+            }
+            farthest = farthest.max(way[0].hypot(way[1]));
+        }
+        assert!(farthest > 4.0, "{i}: {farthest}");
+    }
+}
+
 #[test]
 fn lights_stand_out_of_a_blur_but_bright_areas_do_not_change() {
     let level = |o: &Image, x: usize, y: usize| o.pixels[y * 200 + x][1];

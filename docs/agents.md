@@ -100,6 +100,12 @@ crispen-rpc call get_exports
 - `camera_blur` is the blur of a camera that moves (`length`, `angle`), zooms (`zoom`) or
   turns (`roll`) during the exposure, in any mix. For things that move by themselves, use
   `motion_blur`.
+- `camera_shake` moves the picture as if the camera was held by hand: `pan`, `tilt`, `roll`
+  and `zoom` are the most it moves, `period` how many frames it takes there and back.
+  `{"pan": 0.01, "tilt": 0.008, "roll": 0.3, "period": 60}` is calm,
+  `{"pan": 0.03, "tilt": 0.03, "period": 8, "jolts": 1, "shutter": 0.5}` an earthquake.
+- `damage` puts `dirt` and `scratches` on the film, each 0..1; `bright` is the share of
+  bright ones. Together with `film` and `grain` it makes old footage.
 - `mosaic` hides a face or a number plate: draw a window around it, track it, and set
   `{"mosaic": {"size": 0.04}}` on that node. Look at several frames to be sure that the
   window covers it all the time.
