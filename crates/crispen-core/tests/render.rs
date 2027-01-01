@@ -3226,3 +3226,49 @@ fn bands_become_gradients_and_grain_stays() {
         assert!((out.at(120, 480)[2] - 0.2).abs() < 0.005);
     }
 }
+
+/// A soft edge in grain: the edge gets steeper, and the grain stays as it is.
+#[test]
+fn only_edges_are_sharpened() {
+    let (w, h) = (160u32, 90u32);
+    let noise = |x: u32, y: u32| {
+        let n =
+            (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+        ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0 - 0.5
+    };
+    let image = Image::from_fn(w, h, |x, y| {
+        let edge = ((x as f32 - 80.0) / 3.0).clamp(-1.0, 1.0) * 0.15;
+        let v = 0.45 + edge + noise(x, y) * 0.06;
+        [v, v, v, 1.0]
+    });
+    let sharpened = |edges: f32| {
+        let graph = edited(|c| {
+            (c.blur.sharpen, c.blur.sharpen_radius) = (2.0, 2.0 / h as f32);
+            c.blur.sharpen_edges = edges;
+        });
+        working(&graph, &image)
+    };
+    let (all, only) = (sharpened(0.0), sharpened(0.15));
+    // Grain in the flat part, as its spread.
+    let spread = |i: &Image| {
+        let all: Vec<f32> = (10..80)
+            .flat_map(|y| (10..60).map(move |x| i.at(x, y)[1]))
+            .collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        (all.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / all.len() as f32).sqrt()
+    };
+    // Mean height of the overshoot beside the edge.
+    let step = |i: &Image| {
+        let side = |x: u32| (10..80).map(|y| i.at(x, y)[1]).sum::<f32>() / 70.0;
+        side(83) - side(77)
+    };
+    let (grain, height) = (spread(&image), step(&image));
+    assert!(spread(&all) > grain * 2.0);
+    assert!(
+        (spread(&only) / grain - 1.0).abs() < 0.02,
+        "{} {grain}",
+        spread(&only)
+    );
+    let gained = (step(&only) - height) / (step(&all) - height);
+    assert!(gained > 0.85, "{gained}");
+}

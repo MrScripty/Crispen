@@ -3901,18 +3901,25 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
     );
     let row = right.take_top(28.0);
     ui.field(
-        row.column(0, 2, 8.0),
+        row.column(0, 3, 8.0),
         "Coring",
         "blur.coring",
         &mut b.coring,
         &number(0.0, 0.1, 0.0).decimals(3).speed(0.0001),
     );
     ui.field(
-        row.column(1, 2, 8.0),
+        row.column(1, 3, 8.0),
         "Mix",
         "blur.sharpen_mix",
         &mut b.sharpen_mix,
         &number(0.0, 1.0, 1.0).speed(0.002),
+    );
+    ui.field(
+        row.column(2, 3, 8.0),
+        "Edges",
+        "blur.sharpen_edges",
+        &mut b.sharpen_edges,
+        &number(0.0, 0.3, 0.0).decimals(3).speed(0.0003),
     );
     right.take_top(8.0);
     if heading(ui, right.take_top(22.0), "Motion blur", "motion blur") {

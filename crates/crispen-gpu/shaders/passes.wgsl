@@ -1126,7 +1126,25 @@ fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let g = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
     let d = g - soft(t1, id).rgb;
-    put(id, vec4<f32>(g + sign(d) * max(abs(d) - A.f0.y, vec3<f32>(0.0)) * A.f0.x, 1.0));
+    var share = 1.0;
+    if A.u0.x != 0u { share = min(soft(t2, id).r * 2.5, 1.0); }
+    put(id, vec4<f32>(g + sign(d) * max(abs(d) - A.f0.y, vec3<f32>(0.0)) * A.f0.x * share, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn find_steps(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    // A strong blur leaves a smaller picture.
+    let scale = vec2<f32>(textureDimensions(t0)) / vec2<f32>(A.size.xy);
+    let p = site(id);
+    let right = vec2<f32>(1.0, 0.0);
+    let down = vec2<f32>(0.0, 1.0);
+    let x = bilinear(t0, (p + right) * scale).rgb - bilinear(t0, (p - right) * scale).rgb;
+    let y = bilinear(t0, (p + down) * scale).rgb - bilinear(t0, (p - down) * scale).rgb;
+    let steep = sqrt(x * x + y * y);
+    let step = max(max(steep.r, steep.g), steep.b) * 0.5 * A.f0.x * 2.5066;
+    let edge = ramp(0.5, 1.5, step / max(A.f0.y, 1e-6));
+    put(id, vec4<f32>(edge, edge, edge, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

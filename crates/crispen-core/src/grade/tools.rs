@@ -1698,6 +1698,9 @@ params! {
         sharpen_mix: f32 = 1.0,
         /// Differences below this level are left alone.
         coring: f32 = 0.0,
+        /// Sharpen only edges where the level changes by at least about this much, 0..1.
+        /// Grain, noise and flat areas stay as they are. 0 sharpens everything.
+        sharpen_edges: f32 = 0.0,
     }
 }
 

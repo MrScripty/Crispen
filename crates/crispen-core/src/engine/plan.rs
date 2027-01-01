@@ -210,8 +210,11 @@ pub enum Op {
     /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
     /// [`Op::LensPrepare`].
     LensApply,
-    /// Unsharp mask. `f = [amount, coring]`.
+    /// Unsharp mask. Inputs: picture, blurred picture and, if `u = [1]`, where to
+    /// sharpen. `f = [amount, coring]`.
     Sharpen,
+    /// Where a blurred picture has edges. `f = [blur in pixels, smallest step in level]`.
+    Steps,
     /// Highlights above a threshold in linear light. `u = [node]`, `f = [threshold]`.
     GlowExtract,
     /// Add blurred light. `u = [node]`, `f = [r, g, b, share of the picture's own
@@ -3205,7 +3208,13 @@ impl<'a> Builder<'a> {
         }
         if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
-            g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
+            let mut inputs = vec![g, soft];
+            if c.blur.sharpen_edges > 0.0 {
+                inputs.push(self.find_edges(g, self.pixels(c.blur.sharpen_radius), &c.blur));
+            }
+            let limited = inputs.len() as u32 - 2;
+            let f = [amount, c.blur.coring];
+            g = self.pass(Op::Sharpen, &inputs, size, &[limited], &f);
         }
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
@@ -3319,6 +3328,22 @@ impl<'a> Builder<'a> {
             tex = self.pass(Op::Blur, &[tex], size, &[axis, reach], &s);
         }
         tex
+    }
+
+    /// Where edges are, and as far around them as sharpening with this radius, in
+    /// pixels, changes the picture.
+    fn find_edges(&mut self, picture: TexId, radius: f32, b: &BlurSharpen) -> TexId {
+        // Wide enough that single grains do not count.
+        let wide = radius.max(1.2);
+        let soft = self.blur(picture, [wide; 3]);
+        let found = self.pass(
+            Op::Steps,
+            &[soft],
+            self.size(),
+            &[],
+            &[wide, b.sharpen_edges],
+        );
+        self.blur(found, [wide * 1.5; 3])
     }
 
     fn upsample(&mut self, tex: TexId) -> TexId {

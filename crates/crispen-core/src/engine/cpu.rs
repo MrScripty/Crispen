@@ -457,12 +457,35 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             }
             Op::Sharpen => {
                 let (g, s) = (rgb(at(0)), rgb(soft(1)));
+                // Spreading the edges made them fainter.
+                let share = if p.u[0] != 0 {
+                    (soft(2)[0] * 2.5).min(1.0)
+                } else {
+                    1.0
+                };
                 let o = std::array::from_fn(|c| {
                     let d = g[c] - s[c];
                     let kept = d.signum() * (d.abs() - p.f[1]).max(0.0);
-                    g[c] + kept * p.f[0]
+                    g[c] + kept * p.f[0] * share
                 });
                 with_alpha(o, 1.0)
+            }
+            Op::Steps => {
+                // A strong blur leaves a smaller picture.
+                let s = src[0];
+                let scale = [s.width as f32 / w as f32, s.height as f32 / h as f32];
+                let near = |dx: f32, dy: f32| {
+                    rgb(s.bilinear((site.x + dx) * scale[0], (site.y + dy) * scale[1]))
+                };
+                let (x0, x1) = (near(-1.0, 0.0), near(1.0, 0.0));
+                let (y0, y1) = (near(0.0, -1.0), near(0.0, 1.0));
+                let steepest = (0..3)
+                    .map(|c| (x1[c] - x0[c]).hypot(y1[c] - y0[c]))
+                    .fold(0.0, f32::max);
+                // The height of a step that got as steep as this by the blur.
+                let step = steepest * 0.5 * p.f[0] * 2.5066;
+                let edge = ramp(0.5, 1.5, step / p.f[1].max(1e-6));
+                [edge, edge, edge, 1.0]
             }
             Op::GlowExtract => {
                 let lin = point::node_decode(q, p.u[0] as usize, rgb(at(0)));

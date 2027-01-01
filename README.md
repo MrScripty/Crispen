@@ -112,7 +112,8 @@ and everything runs on the CPU.
   optionally with a neural network;
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
-  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
+  also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth; the blur of a camera that moves, zooms or
   rolls; a mosaic of squares or hexagons that hides faces and number plates
@@ -206,9 +207,9 @@ made. It adds about 7 ms to a frame at HD and 20 ms at UHD.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. With nothing else on the card, following went through 17 to
+same one a few hundredths. With little else on the card, following went through 20 to
 21 frames of a UHD clip per second, or 7 with the larger network, while Resolve's Magic
-Mask did 26 to 27, or about 13 when set to Better. Depth took a twentieth of a second a
+Mask did 27, or about 13 when set to Better. Depth took a twentieth of a second a
 frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
 it went through 4 to 5 frames per second. Without a graphics card the first click takes

@@ -133,6 +133,8 @@ crispen-rpc call get_exports
 - `pick_even_out` pulls a node's colors toward the picked one: blotchy skin, a dress in
   mixed light. Limit the node to that thing first. `even_out.hue` and
   `even_out.saturation` keep the shading, `even_out.luminance` flattens it.
+- `blur.sharpen_edges` keeps `blur.sharpen` off grain: only steps in level of about this
+  size or more are sharpened. Start at 0.05.
 - `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a
   tint, `pick_haze` at the haziest, farthest place gives it the right color.
 - `lens_blur` blurs like a lens; after `find_depth`, set `by_depth` and `focus` (0 far,
