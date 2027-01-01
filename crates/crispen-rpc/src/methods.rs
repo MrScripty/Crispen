@@ -317,6 +317,11 @@ methods! {
         let all = &s.project().clip(p.clip)?.dead_pixels;
         data(json!({"found": found, "dead_pixels": all}))
     };
+    /// Measure how far the lens spreads red and blue apart towards the corners, from the edges of things in up to three frames, and correct it in the whole clip. Sets `red_fringe`, `blue_fringe`, `red_edge` and `blue_edge` of the clip's `lens`, which `update_clip` can copy to other clips of the same lens. `pixels` is how far the worst color was moved in the corners; 0 means that the lens needs no correction.
+    edit find_fringes(ClipOnly) = |s, p| {
+        let found = s.find_fringes(p.clip)?;
+        data(json!({"pixels": found.pixels, "lens": s.project().clip(p.clip)?.lens}))
+    };
     /// Cover the dead pixel nearest to a place in the picture (fractions of its width and height). If one is covered there already, it is shown again instead. `covered` tells which of the two was done.
     edit mark_dead_pixel(MarkDeadPixel) = |s, p| {
         let covered = s.mark_dead_pixel(p.clip, p.frame, [p.x, p.y])?;
@@ -1021,8 +1026,8 @@ params! {
         sizing: Option<Map<String, Value>>,
         /// Partial lens correction: `distortion`, −1 to 1, straightens the
         /// bulging lines of wide lenses when positive; `red_fringe` and
-        /// `blue_fringe`, −1 to 1, move a color outward; `vignette`, 0 to 1,
-        /// brightens the corners.
+        /// `blue_fringe`, −1 to 1, move a color outward, `red_edge` and `blue_edge`
+        /// more so towards the corners; `vignette`, 0 to 1, brightens the corners.
         lens: Option<Map<String, Value>>,
         /// Dead pixels of the camera to cover, each as x and y in pixels of the file and how
         /// many pixels around it are wrong as well (0 to 8). Replaces all; an empty list

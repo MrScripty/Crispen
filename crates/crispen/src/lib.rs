@@ -24,6 +24,7 @@ mod effect_nodes;
 mod effects;
 mod engine;
 mod export;
+mod fringes;
 mod grades;
 mod live;
 mod masks;

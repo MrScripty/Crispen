@@ -6,6 +6,7 @@ use crispen_core::math::mul;
 use crispen_core::track::Follower;
 use crispen_core::{ColorSpace, Image};
 use crispen_core::{analyze, chart, matching};
+use rayon::prelude::*;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -112,7 +113,15 @@ impl Session {
 
     /// Convert a timeline-space picture for a node that grades elsewhere.
     pub(crate) fn converted(&self, image: &Arc<Image>, to: ColorSpace) -> Arc<Image> {
-        let from = self.project().color.timeline;
+        self.converted_from(image, self.project().color.timeline, to)
+    }
+
+    pub(crate) fn converted_from(
+        &self,
+        image: &Arc<Image>,
+        from: ColorSpace,
+        to: ColorSpace,
+    ) -> Arc<Image> {
         if from == to {
             return image.clone();
         }
@@ -120,10 +129,10 @@ impl Session {
         let (a, b) = (from.transfer.params(), to.transfer.params());
         use crispen_core::color::transfer::{decode_rgb, encode_rgb};
         let mut out = (**image).clone();
-        for p in &mut out.pixels {
+        out.pixels.par_iter_mut().for_each(|p| {
             let lin = crispen_core::math::apply(&m, decode_rgb(&a, [p[0], p[1], p[2]]));
             [p[0], p[1], p[2]] = encode_rgb(&b, lin);
-        }
+        });
         Arc::new(out)
     }
 

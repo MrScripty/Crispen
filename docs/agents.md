@@ -86,6 +86,9 @@ crispen-rpc call get_exports
 - `repair.bands` turns bands in skies and on walls back into gradients. It is the height of
   the steps: about 0.004 for 8-bit material in a display space, 0.002 in a log one, more
   when it was compressed. Put it into the first node, before anything raises contrast.
+- `find_fringes` measures and removes red and blue fringes of the lens in a whole clip. If the
+  clip shows too little, search another clip of the same lens and copy its `lens` with
+  `update_clip`.
 - `find_dead_pixels` covers stuck and dead pixels of the camera in a whole clip. If the
   camera stands still, search another clip of the same camera and copy its `dead_pixels`
   with `update_clip`. `mark_dead_pixel` covers one that you see.

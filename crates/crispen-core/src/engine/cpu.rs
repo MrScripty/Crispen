@@ -1066,8 +1066,11 @@ fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
     let (dx, dy) = (s.x - w * 0.5, s.y - h * 0.5);
     // Distance from the center, where a corner is at 1.
     let far = 4.0 * (dx * dx + dy * dy) / (w * w + h * h);
+    let bent = (1.0 - p.f[0] * far * p.f[1] * p.f[1]) * p.f[1];
+    // A color that lies apart does so by its distance in the recorded picture.
+    let apart = |by: f32, edge: f32| 1.0 - by - edge * far * bent * bent;
     let fetch = |scale: f32| {
-        let k = (1.0 - p.f[0] * far * p.f[1] * p.f[1]) * p.f[1] * scale;
+        let k = bent * scale;
         let (x, y) = (w * 0.5 + dx * k, h * 0.5 + dy * k);
         if x < 0.0 || y < 0.0 || x > w || y > h {
             return [0.0; 4];
@@ -1075,11 +1078,11 @@ fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
         sharp(src, x, y)
     };
     let mut o = fetch(1.0);
-    if p.f[2] != 1.0 {
-        o[0] = fetch(p.f[2])[0];
+    if p.f[2] != 0.0 || p.f[5] != 0.0 {
+        o[0] = fetch(apart(p.f[2], p.f[5]))[0];
     }
-    if p.f[3] != 1.0 {
-        o[2] = fetch(p.f[3])[2];
+    if p.f[3] != 0.0 || p.f[6] != 0.0 {
+        o[2] = fetch(apart(p.f[3], p.f[6]))[2];
     }
     if p.u[0] != 0 && p.f[4] > 0.0 {
         let gain = 1.0 + p.f[4] * far;

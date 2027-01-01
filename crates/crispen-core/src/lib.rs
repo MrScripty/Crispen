@@ -17,6 +17,7 @@ pub mod depth;
 pub mod edit;
 pub mod edl;
 pub mod engine;
+pub mod fringes;
 pub mod grade;
 pub mod image;
 pub mod light;

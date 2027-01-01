@@ -980,6 +980,8 @@ fn every_tool_matches_the_reference() {
             distortion: bend,
             red_fringe: 0.8,
             blue_fringe: -0.6,
+            red_edge: -0.5,
+            blue_edge: 0.9,
             vignette: 0.4,
         };
         c.tolerance = 2e-3;

@@ -887,20 +887,20 @@ fn dead_pixels_are_found_and_marked() {
     d.shell.app.secondary = 9;
     d.shell.app.framing = 3;
     d.settle();
-    d.click(773.0, 868.0);
+    d.click(773.0, 896.0);
     d.frame();
     d.shot("38-dead-pixels-search");
     (0..20).for_each(|_| d.frame());
     assert_eq!(known(&d), 2);
     // Marking shows where they are, and a click on one no longer covers it.
-    d.click(1006.0, 868.0);
+    d.click(1006.0, 896.0);
     d.settle();
     d.shot("37-dead-pixels");
     let at = [200.5, 60.5].map(|v| v * 754.0 / 960.0);
     d.click(365.0 + at[0], 71.0 + at[1]);
     d.settle();
     assert_eq!(known(&d), 1);
-    d.click(1110.0, 844.0);
+    d.click(1110.0, 872.0);
     d.settle();
     assert_eq!(known(&d), 0);
 }

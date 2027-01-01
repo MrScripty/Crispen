@@ -125,9 +125,11 @@ fn resample(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Undo a lens: every point is fetched from where the lens put it.
-fn through_lens(from_center: vec2<f32>, far: f32, scale: f32) -> vec4<f32> {
+// `apart` is how far a color lies from the others, everywhere and towards the corners.
+fn through_lens(from_center: vec2<f32>, far: f32, apart: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(t0));
-    let k = (1.0 - A.f0.x * far * A.f0.y * A.f0.y) * A.f0.y * scale;
+    let bent = (1.0 - A.f0.x * far * A.f0.y * A.f0.y) * A.f0.y;
+    let k = bent * (1.0 - apart.x - apart.y * far * bent * bent);
     let at = size * 0.5 + from_center * k;
     if any(at < vec2<f32>(0.0)) || any(at > size) { return vec4<f32>(0.0); }
     return sharp(t0, at);
@@ -202,9 +204,11 @@ fn lens(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = site(id) - size * 0.5;
     // Distance from the center, where a corner is at 1.
     let far = 4.0 * dot(d, d) / dot(size, size);
-    var o = through_lens(d, far, 1.0);
-    if A.f0.z != 1.0 { o.r = through_lens(d, far, A.f0.z).r; }
-    if A.f0.w != 1.0 { o.b = through_lens(d, far, A.f0.w).b; }
+    var o = through_lens(d, far, vec2<f32>(0.0));
+    let red = vec2<f32>(A.f0.z, A.f1.y);
+    let blue = vec2<f32>(A.f0.w, A.f1.z);
+    if any(red != vec2<f32>(0.0)) { o.r = through_lens(d, far, red).r; }
+    if any(blue != vec2<f32>(0.0)) { o.b = through_lens(d, far, blue).b; }
     if A.u0.x != 0u && A.f1.x > 0.0 {
         let t = tf(A.u0.x - 1u + I_TF);
         o = vec4<f32>(encode(t, decode(t, o.rgb) * (1.0 + A.f1.x * far)), o.a);

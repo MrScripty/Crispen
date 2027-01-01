@@ -2123,6 +2123,88 @@ fn dead_pixels_are_covered_in_the_whole_clip() {
 }
 
 #[test]
+fn fringes_are_found_in_the_colors_of_the_file() {
+    let d = Dir::new("fringes");
+    // Blocks of many colors, with red a little too large and blue too small.
+    let part = |x: f32, y: f32, c: usize| {
+        let (x, y) = (x + 0.3 * y + 900.0, y - 0.3 * x + 900.0);
+        let tile = |x: f32, y: f32| {
+            let h = ((x / 31.0).floor() * 12.99 + (y / 31.0).floor() * 78.23).sin() * 437.5;
+            0.3 + 0.4 * h.rem_euclid(1.0) + 0.1 * (h * (c + 2) as f32).rem_euclid(1.0)
+        };
+        (0..16)
+            .map(|k| tile(x + (k % 4) as f32 * 0.5, y + (k / 4) as f32 * 0.5))
+            .sum::<f32>()
+            / 16.0
+    };
+    let (w, h) = (960u32, 540u32);
+    let picture = |spread: [f32; 3]| -> Vec<[u8; 4]> {
+        let pixel = |i: u32| {
+            let (x, y) = ((i % w) as f32 - 479.5, (i / w) as f32 - 269.5);
+            let v = [0, 1, 2].map(|c| part(x / spread[c], y / spread[c], c));
+            [v[0], v[1], v[2], 1.0].map(|v| (v * 255.0).round() as u8)
+        };
+        (0..w * h).map(pixel).collect()
+    };
+    let write = |name: &str, spread| {
+        let path = d.0.join(name);
+        let px = PixelBuffer::U8(picture(spread));
+        save(&path, StillFormat::Png8, w, h, &px, ColorSpace::SRGB).unwrap();
+        path
+    };
+    let (good, bad) = (
+        write("good.png", [1.0; 3]),
+        write("bad.png", [0.997, 1.0, 1.002]),
+    );
+    let mut s = Session::new();
+    let (good, bad) = (
+        s.import(&good, None).unwrap(),
+        s.import(&bad, None).unwrap(),
+    );
+    assert_eq!(s.find_fringes(good).unwrap().pixels, 0.0);
+    assert_eq!(s.project().clip(good).unwrap().lens, Default::default());
+
+    let show = |s: &mut Session, clip| {
+        let f = s.render(clip, 0, &FrameOptions::default()).unwrap();
+        s.read(&f).unwrap()
+    };
+    let differ = |a: &Image, b: &Image| {
+        let all = a.pixels.iter().zip(&b.pixels).enumerate();
+        let inside = all.filter(|(i, _)| (20..w - 20).contains(&(*i as u32 % w)));
+        let (mut sum, mut n) = (0.0, 0.0);
+        for (_, (a, b)) in inside {
+            sum += (a[0] - b[0]).abs() + (a[2] - b[2]).abs();
+            n += 2.0;
+        }
+        sum / n
+    };
+    let truth = show(&mut s, good);
+    let before = differ(&show(&mut s, bad), &truth);
+    let found = s.find_fringes(bad).unwrap();
+    assert!(
+        (found.red[0] - 0.6).abs() < 0.04 && (found.blue[0] + 0.4).abs() < 0.04,
+        "{found:?}"
+    );
+    let after = differ(&show(&mut s, bad), &truth);
+    // As good as with the true numbers. What remains comes from moving a color at all.
+    s.edit(None, |p| {
+        let lens = &mut p.clip_mut(bad)?.lens;
+        (lens.red_fringe, lens.blue_fringe) = (0.6, -0.4);
+        (lens.red_edge, lens.blue_edge) = (0.0, 0.0);
+        Ok(())
+    })
+    .unwrap();
+    let best = differ(&show(&mut s, bad), &truth);
+    assert!(
+        after < 0.75 * before && after < 1.03 * best,
+        "{before} → {after}, {best}"
+    );
+    assert!(s.undo());
+    assert!(s.undo());
+    assert_eq!(s.project().clip(bad).unwrap().lens, Default::default());
+}
+
+#[test]
 fn dead_pixels_need_a_camera_that_moves() {
     let d = Dir::new("still-camera");
     let path = d.sequence(6, |_, x, y| {
