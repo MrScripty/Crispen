@@ -5,4 +5,5 @@ pub mod cpu;
 pub mod plan;
 pub mod point;
 mod shape;
+pub mod texture;
 mod tone_curves;

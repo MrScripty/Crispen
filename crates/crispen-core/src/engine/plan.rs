@@ -14,6 +14,7 @@ use super::block::{
     self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, film,
     flag, input, light, node, output, stroke, window,
 };
+use super::texture;
 use super::tone_curves::{contrast, log_wheels};
 use crate::color::aces2;
 use crate::color::gamut::Gamut;
@@ -89,6 +90,13 @@ pub enum Op {
     /// Structure of areas in a range of brightness. Inputs: picture, averages of
     /// [`Op::ToneSolve`]. `f = [gain, low, high, fade]`.
     ContrastPop,
+    /// The next coarser level of a pyramid.
+    Halve,
+    /// One size of texture, on top of the sizes above it. Inputs: this level, one
+    /// `u[0]` levels finer, the sizes above it (half the size).
+    /// `u = [levels, weights, has sizes above, is the picture]`, `f = [amount, edge]`
+    /// and for the picture `[.., shadows, midtones, highlights, low, high]`.
+    TextureBand,
     /// The highest value along a line. `u = [axis, reach]`, `f = [sign]`; the lowest
     /// with a sign of −1.
     Morph,
@@ -1772,6 +1780,51 @@ impl<'a> Builder<'a> {
         self.pass(Op::ContrastPop, &[picture, areas], self.size(), &[], &f)
     }
 
+    /// Make sizes of texture stronger or weaker.
+    fn texture_sizes(&mut self, t: &Texture, picture: TexId) -> TexId {
+        // The smallest size is one pixel in HD. In a larger picture it covers what is
+        // finer still, and a smaller one does not have it.
+        let octave = (self.size()[1] as f32 / 1080.0).log2().round() as i32;
+        let sizes = t.sizes();
+        let amount = |level: usize| match level as i32 - octave {
+            ..0 => sizes[0],
+            i => sizes.get(i as usize).copied().unwrap_or(0.0),
+        };
+        let mut levels = vec![picture];
+        let most = (6 + octave).max(0) as usize;
+        let Some(top) = (0..most).rev().find(|&l| amount(l) != 0.0) else {
+            return picture;
+        };
+        while levels.len() <= top {
+            let last = levels[levels.len() - 1];
+            let size = self.textures[last];
+            if size[0].min(size[1]) < 8 {
+                break;
+            }
+            levels.push(self.pass(Op::Halve, &[last], size.map(|s| s.div_ceil(2)), &[], &[]));
+        }
+        let tone = [t.shadows, t.midtones, t.highlights, t.low, t.high];
+        let mut above = None;
+        for (level, &own) in levels.iter().enumerate().rev() {
+            // From a finer level the edges are still sharp. The step from the finest one
+            // to the next changes nothing that shows.
+            let steps = level.saturating_sub(1).min(texture::STEPS);
+            let weights = self.block(texture::WEIGHTS);
+            self.put(weights, &texture::weights(steps));
+            let u = [
+                steps,
+                weights,
+                above.is_some() as usize,
+                (level == 0) as usize,
+            ];
+            let f = [[amount(level), 0.5 * t.strength].as_slice(), &tone].concat();
+            let inputs = [own, levels[level - steps], above.unwrap_or(own)];
+            let size = self.textures[own];
+            above = Some(self.pass(Op::TextureBand, &inputs, size, &u.map(|v| v as u32), &f));
+        }
+        above.unwrap_or(picture)
+    }
+
     /// Gaussian average of all four channels.
     fn average(&mut self, t: TexId, sigma: f32) -> TexId {
         self.mean_of(t, sigma, 0)
@@ -2595,6 +2648,9 @@ impl<'a> Builder<'a> {
         }
         if pops(c) {
             g = self.contrast_pop(&c.contrast_pop, g);
+        }
+        if c.texture.is_active() {
+            g = self.texture_sizes(&c.texture, g);
         }
         if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
@@ -3461,6 +3517,7 @@ fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     looks_around(c)
         || pops(c)
+        || c.texture.is_active()
         || !c.sizing.is_neutral()
         || c.repair.dirt > 0.0
         || c.repair.flicker > 0.0

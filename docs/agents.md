@@ -90,6 +90,10 @@ crispen-rpc call get_exports
   With `from_light` the flare goes out when something passes in front. For an anamorphic
   lens: `{"amount": 1, "star": 0, "streak": 1.2, "stretch": 0.6}`. A list of `ghosts`
   replaces the reflections.
+- `texture` makes one size of structure weaker or stronger and leaves edges alone. For
+  skin: `{"fine": -0.4, "small": -0.3}`, best with a key or a window. `strength` says
+  how much contrast is still texture; raise it when little happens. The sizes belong to
+  the picture: `tiny` does not show in one much smaller than HD.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

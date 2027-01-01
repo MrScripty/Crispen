@@ -476,6 +476,15 @@ fn every_tool_matches_the_reference() {
             (c.contrast_pop.size, c.contrast_pop.softness) = (0.1, 0.0);
             c.primaries.shadows = 0.4;
         }),
+        Case::new("texture", |c| {
+            (c.texture.tiny, c.texture.fine) = (0.6, -0.5);
+            (c.texture.medium, c.texture.coarse) = (0.8, -1.0);
+            c.texture.shadows = 0.3;
+        }),
+        Case::new("one size of texture", |c| {
+            (c.texture.rough, c.texture.strength) = (1.0, 0.6);
+            (c.texture.highlights, c.texture.high) = (0.2, 0.5);
+        }),
         Case::new("patch", |c| {
             (c.patch.enabled, c.patch.source) = (true, [0.3, -0.7]);
             c.windows.push(Window::default());
