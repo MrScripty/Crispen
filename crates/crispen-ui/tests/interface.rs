@@ -755,7 +755,7 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     let a = exr(&d.dir, "stone.exr", 0.0);
     d.import(&[a]);
     d.click(1002.0, 635.0);
-    d.drag([755.0, 891.0], [766.0, 891.0]);
+    d.drag([755.0, 917.0], [766.0, 917.0]);
     let bands = d.grade().repair.bands;
     assert!((0.002..0.01).contains(&bands), "{bands}");
     d.click(1068.0, 669.0);

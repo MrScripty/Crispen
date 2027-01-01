@@ -1070,8 +1070,17 @@ impl App {
             WINDOWS => self.windows(ui, area, &mut c),
             OBJECT => self.object(ui, s, area, &mut c),
             6 => {
-                if let Some(rest) = detail(ui, area, &mut c, &mut self.detail_tool) {
+                let mut measure = false;
+                let tool = &mut self.detail_tool;
+                if let Some(rest) = detail(ui, area, &mut c, tool, &mut measure) {
                     self.steady_light(ui, s, rest, &mut c.steady);
+                }
+                if measure {
+                    let (node, frame) = (self.node, self.frame);
+                    self.act(move |a, s| {
+                        a.target()
+                            .map_or(Ok(()), |t| s.measure_noise(t, node, frame))
+                    });
                 }
             }
             7 => self.effects(ui, area, &mut c),
@@ -3687,8 +3696,15 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
     }
 }
 
-/// Returns the room that is left.
-fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<Rect> {
+/// Returns the room that is left. `measure` becomes true if the strength for the noise
+/// should be found.
+fn detail(
+    ui: &mut Ui,
+    r: Rect,
+    c: &mut Corrector,
+    tool: &mut usize,
+    measure: &mut bool,
+) -> Option<Rect> {
     let mut area = r;
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
@@ -3698,10 +3714,9 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
     let has_ai = n.ai > 0.0;
     let ai_over_time = has_ai && n.ai_fast;
     let over_time = n.temporal_frames > 0 && !ai_over_time;
-    let mut height = 22.0 + 7.0 * 28.0 + 8.0 + 22.0 + 2.0 * 28.0;
+    let mut height = 22.0 + 7.0 * 28.0 + 26.0 + 8.0 + 22.0 + 2.0 * 28.0;
     height += if ai_over_time { 0.0 } else { 28.0 };
     height += if over_time { 80.0 } else { 0.0 };
-    height += if has_ai { 24.0 } else { 0.0 };
     let offset = ui.scroll("detail", left, height);
     ui.d.push_clip(left);
     let shown = if height > left.h { 8.0 } else { 0.0 };
@@ -3770,9 +3785,10 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
         &mut n.ai,
         &number(0.0, 1.0, 0.0),
     );
+    let mut row = left.take_top(26.0);
+    *measure = ui.button(row.take_right(72.0).inset(1.0), "Measure");
     if has_ai {
-        let row = left.take_top(24.0);
-        ui.check(row, "AI sees other frames (faster)", &mut n.ai_fast);
+        ui.check(row, "AI sees other frames", &mut n.ai_fast);
     }
     ui.slider(
         left.take_top(28.0),

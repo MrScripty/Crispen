@@ -576,6 +576,8 @@ methods! {
     edit pick_black_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::Black)?; node_result(s, p.clip, p.scope, p.node) };
     /// Make the picked position neutral diffuse white with the node's gain. Pick the brightest thing that should be plain white, not a lamp.
     edit pick_white_point(SampleColor) = |s, p| { s.pick_level(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y], Level::White)?; node_result(s, p.clip, p.scope, p.node) };
+    /// Set `noise_reduction.ai`, the strength of the neural noise reduction, to what the noise of this frame needs. The frames next to it tell noise from detail; a still alone is a rougher guide. Choose a frame like most of the shot, and not one beside a cut or a flash.
+    edit measure_noise(NodeFrame) = |s, p| { s.measure_noise(target(p.clip, p.scope), p.node, p.frame)?; node_result(s, p.clip, p.scope, p.node) };
     /// Clear the haze in a node, whose color is that at the picked position: the haziest, farthest place without a lamp or a lit thing in it, often just above the horizon. Sets `dehaze.color`, and `dehaze.amount` if that is 0. `dehaze` finds the color itself while it is black, so use this where that goes wrong.
     edit pick_haze(SampleColor) = |s, p| { s.pick_haze(target(p.clip, p.scope), p.node, p.frame, [p.x, p.y])?; node_result(s, p.clip, p.scope, p.node) };
     /// Pull the colors of a node toward the one at the picked position, to even out blotchy skin or a product in uneven light. Limit the node to that thing first, with a key, a window or an object. Sets `even_out.color`, and hue and saturation to 0.5 if all amounts are 0; `even_out.luminance` flattens shading as well.
