@@ -23,6 +23,7 @@ use crate::color::perceptual;
 use crate::color::render::{self, OutputTransform, ToneMap, ToneScale};
 use crate::color::space::ColorSpace;
 use crate::color::white;
+use crate::dead::DeadPixel;
 use crate::depth::DEPTH_SIZE;
 use crate::grade::curve::{Curve, Domain};
 use crate::grade::graph::{
@@ -46,6 +47,10 @@ pub enum Op {
     /// pixels (`x' = f0·x + f1·y + f2`, `y' = f3·x + f4·y + f5`), then the
     /// footprint in source pixels.
     Resample,
+    /// Cover dead pixels with what is around them. `u = [parameters, cells in a row]`.
+    /// There is a cell for every 64 × 64 pixels. The parameters are the place of each
+    /// cell's first entry in them, and then the entries: x, y and reach.
+    Repair,
     /// Straighten the picture of a lens. `u = [input block + 1, or 0 to leave
     /// brightness alone]`, `f = [distortion, zoom, red scale, blue scale,
     /// corner gain]`.
@@ -593,6 +598,35 @@ pub struct Lens {
     pub vignette: f32,
 }
 
+impl Lens {
+    fn bend(&self) -> [f32; 2] {
+        let bend = self.distortion.clamp(-1.0, 1.0) * 0.35;
+        // Lines bent inward move the edges in; enlarge to keep them outside.
+        [bend, 1.0 / (1.0 - bend).max(1.0)]
+    }
+
+    /// The point of the recorded picture seen at a point of the corrected one, both as
+    /// fractions of width and height.
+    pub fn to_source(&self, size: [u32; 2], at: [f32; 2]) -> [f32; 2] {
+        let [bend, zoom] = self.bend();
+        let [w, h] = size.map(|s| s as f32);
+        let [x, y] = at.map(|v| v - 0.5);
+        let far = 4.0 * ((x * w).powi(2) + (y * h).powi(2)) / (w * w + h * h);
+        let k = (1.0 - bend * far * zoom * zoom) * zoom;
+        [x, y].map(|v| 0.5 + v * k)
+    }
+
+    /// Reverses [`Lens::to_source`].
+    pub fn from_source(&self, size: [u32; 2], at: [f32; 2]) -> [f32; 2] {
+        let mut p = at;
+        for _ in 0..30 {
+            let there = self.to_source(size, p);
+            p = std::array::from_fn(|k| p[k] + (at[k] - there[k]) * 0.8);
+        }
+        p
+    }
+}
+
 impl Default for Lens {
     fn default() -> Self {
         Self {
@@ -695,6 +729,8 @@ pub struct RenderRequest<'a> {
     /// Table in [`LutLibrary`] that replaces the output transform, mapping the
     /// timeline signal to display code values.
     pub output_lut: Option<&'a str>,
+    /// Pixels of the clip's frames to cover, before everything else.
+    pub dead: &'a [DeadPixel],
     pub lens: Lens,
     pub sizing: Sizing,
     pub stabilizer: Option<&'a Stabilizer>,
@@ -754,6 +790,10 @@ struct Builder<'a> {
     steady: Vec<Pose>,
     /// Pictures already straightened, by the texture they came from.
     straight: HashMap<TexId, TexId>,
+    /// Frames without their dead pixels, by the texture they came from.
+    whole: HashMap<TexId, TexId>,
+    /// Where the parameters list the dead pixels, once they do.
+    dead: Option<usize>,
     effects: Vec<EffectCall>,
     edges: Vec<Vec<Tile>>,
     /// Frame being processed: the request's, or a neighbour of it.
@@ -837,13 +877,16 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
             s.corrections(rq.source_size[0] as f32 / rq.source_size[1] as f32)
         }),
         straight: HashMap::new(),
+        whole: HashMap::new(),
+        dead: None,
         effects: Vec::new(),
         edges: Vec::new(),
         frame: rq.frame,
         done: Vec::new(),
     };
     b.input_block = b.pack_input();
-    let source = b.straighten(0, true);
+    let whole = b.repair(0);
+    let source = b.straighten(whole, true);
     b.base = b.resample(source);
     let mut current = Lazy::raw(b.base);
 
@@ -2479,9 +2522,7 @@ impl<'a> Builder<'a> {
         if let Some(done) = self.straight.get(&tex) {
             return *done;
         }
-        let bend = l.distortion.clamp(-1.0, 1.0) * 0.35;
-        // Lines bent inward move the edges in; enlarge to keep them outside.
-        let zoom = 1.0 / (1.0 - bend).max(1.0);
+        let [bend, zoom] = l.bend();
         let shift = |v: f32| 1.0 - v.clamp(-1.0, 1.0) * 0.005;
         let f = [
             bend,
@@ -2500,10 +2541,58 @@ impl<'a> Builder<'a> {
         done
     }
 
-    /// The clip's picture at a frame, with only the lens corrected.
+    /// The clip's picture at a frame, with only dead pixels and the lens corrected.
     fn source(&mut self, frame: u32) -> TexId {
         let raw = self.frame_texture(frame);
-        self.straighten(raw, true)
+        let whole = self.repair(raw);
+        self.straighten(whole, true)
+    }
+
+    /// Cover the dead pixels in a frame of the clip.
+    fn repair(&mut self, frame: TexId) -> TexId {
+        const CELL: u32 = 64;
+        let size = self.textures[frame];
+        let cells = size.map(|s| s.div_ceil(CELL));
+        let inside = |p: &&DeadPixel| p.at[0] < size[0] && p.at[1] < size[1];
+        let dead = self.rq.dead.iter().take(DeadPixel::COUNT).filter(inside);
+        let dead: Vec<_> = dead.collect();
+        if dead.is_empty() {
+            return frame;
+        }
+        if let Some(done) = self.whole.get(&frame) {
+            return *done;
+        }
+        let at = match self.dead {
+            Some(at) => at,
+            None => {
+                let mut lists = vec![Vec::new(); (cells[0] * cells[1]) as usize];
+                for p in dead {
+                    let reach = p.reach.min(DeadPixel::MOST);
+                    let from = p.at.map(|v| v.saturating_sub(reach) / CELL);
+                    let to = [0, 1].map(|k| ((p.at[k] + reach) / CELL).min(cells[k] - 1));
+                    for (y, x) in
+                        (from[1]..=to[1]).flat_map(|y| (from[0]..=to[0]).map(move |x| (y, x)))
+                    {
+                        lists[(y * cells[0] + x) as usize].push([p.at[0], p.at[1], reach]);
+                    }
+                }
+                let at = self.params.len();
+                let mut next = at + lists.len() + 1;
+                for l in &lists {
+                    self.params.push(next as f32);
+                    next += 3 * l.len();
+                }
+                self.params.push(next as f32);
+                let entries = lists.iter().flatten().flatten().map(|v| *v as f32);
+                self.params.extend(entries);
+                self.dead = Some(at);
+                at
+            }
+        };
+        let u = [at as u32, cells[0]];
+        let done = self.pass(Op::Repair, &[frame], size, &u, &[]);
+        self.whole.insert(frame, done);
+        done
     }
 
     /// The clip's unprocessed picture at a frame.

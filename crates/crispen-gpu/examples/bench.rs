@@ -217,6 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 timeline: ColorSpace::DAVINCI,
                 output: &out,
                 output_lut: None,
+                dead: &[],
                 lens: Lens::default(),
                 sizing: Sizing::default(),
                 stabilizer: None,

@@ -100,6 +100,7 @@ fn graded(rgb: [f32; 3], space: ColorSpace, p: &Primaries) -> [f32; 3] {
         timeline: space,
         output: &OutputTransform::default(),
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,

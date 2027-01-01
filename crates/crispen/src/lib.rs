@@ -19,6 +19,7 @@
 mod analysis;
 mod conform;
 mod cuts;
+mod dead_pixels;
 mod effect_nodes;
 mod effects;
 mod engine;
@@ -52,6 +53,7 @@ pub use crispen_scene as scene3d;
 #[cfg(feature = "objects")]
 pub use crispen_segment as segment;
 pub use cuts::{CUT_THRESHOLD, Cuts};
+pub use dead_pixels::DeadPixelSearch;
 pub use effect_nodes::EffectInfo;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
 pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};

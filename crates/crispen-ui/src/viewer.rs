@@ -30,6 +30,8 @@ pub(crate) enum Picker {
     White,
     /// Make the clicked color neutral black or white.
     Level(Level),
+    /// Cover a dead pixel, or show it again.
+    DeadPixel,
     /// Give dehazing the clicked color.
     Haze,
     /// The color that others come closer to.
@@ -604,6 +606,7 @@ impl App {
             Picker::White => "Click something that should be neutral.",
             Picker::Level(Level::Black) => "Click the darkest thing that should be black.",
             Picker::Level(Level::White) => "Click the brightest thing that should be white.",
+            Picker::DeadPixel => "Click a dead pixel to cover it, or a circle to remove it.",
             Picker::Haze => "Click the haziest, farthest place.",
             Picker::EvenOut => "Click the color that the others should come closer to.",
             Picker::Screen => "Click the bare screen where it is lit evenly.",
@@ -792,6 +795,25 @@ impl App {
         let screen = |q: &[f32; 2]| [image.x + q[0] * image.w, image.y + q[1] * image.h];
         match std::mem::take(&mut self.viewer.picker) {
             Picker::White if res.clicked => self.act(move |_, s| s.pick_white(t, node, frame, at)),
+            Picker::DeadPixel => {
+                if res.clicked {
+                    self.act(move |_, s| s.mark_dead_pixel(t.clip, frame, at).map(drop));
+                }
+                self.viewer.picker = Picker::DeadPixel;
+                let c = s.project().clip(t.clip).ok().cloned();
+                let Some((c, info)) = c.zip(s.media_info(t.clip).ok()) else {
+                    return;
+                };
+                let size = [info.width, info.height];
+                let framing = c.framing(frame, size);
+                for p in &c.dead_pixels {
+                    let at = [0, 1].map(|k| (p.at[k] as f32 + 0.5) / size[k] as f32);
+                    let at = framing.from_source(size, c.lens.from_source(size, at));
+                    if at.iter().all(|v| (0.0..=1.0).contains(v)) {
+                        ui.d.circle(screen(&at), 7.0, 1.5, ACCENT);
+                    }
+                }
+            }
             Picker::Haze if res.clicked => self.act(move |_, s| s.pick_haze(t, node, frame, at)),
             Picker::EvenOut if res.clicked => {
                 self.act(move |_, s| s.pick_even_out(t, node, frame, at))
@@ -1041,9 +1063,28 @@ impl App {
         }
     }
 
+    /// Look at one more frame for dead pixels.
+    fn search_dead_pixels(&mut self, s: &mut Session) {
+        let Some(mut search) = self.searching.take() else {
+            return;
+        };
+        let done = s.look_for_dead_pixels(&mut search);
+        if done.is_ok() && !search.is_complete() {
+            self.searching = Some(search);
+            return;
+        }
+        match done.and_then(|_| s.cover_dead_pixels(&search)) {
+            Ok(0) => self.say("No new dead pixels found"),
+            Ok(1) => self.say("One dead pixel found and covered"),
+            Ok(n) => self.say(format!("{n} dead pixels found and covered")),
+            Err(e) => self.say(e),
+        }
+    }
+
     /// Measure some more of a clip's movement, or its light.
     pub(crate) fn steady(&mut self, s: &mut Session) {
         self.meter(s);
+        self.search_dead_pixels(s);
         let Some((clip, key)) = self.steadying.clone() else {
             return;
         };

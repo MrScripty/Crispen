@@ -118,6 +118,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
         };
         match p.op {
             Op::Resample => resample(src[0], &p.f, site),
+            Op::Repair => repair(q, src[0], p, [x as i32, y as i32]),
             Op::Lens => lens(q, src[0], p, site),
             Op::Chain => chain(q, p, at(0), at(1)[3], at(2)[3], site, [w as f32, h as f32]),
             Op::Qualify => [point::run_qualify(q, p.u[0] as usize, rgb(at(0))); 4],
@@ -937,6 +938,73 @@ fn filter_solve(means: [[f32; 4]; 4], what: u32, noise: f32) -> [f32; 4] {
 }
 
 /// Undo a lens: every point is fetched from where the lens put it.
+fn repair(q: Params, src: &Image, p: &Pass, [x, y]: [i32; 2]) -> [f32; 4] {
+    let cell = p.u[0] as usize + (y as usize / 64) * p.u[1] as usize + x as usize / 64;
+    for i in (q.p[cell] as usize..q.p[cell + 1] as usize).step_by(3) {
+        let d = [x - q.p[i] as i32, y - q.p[i + 1] as i32];
+        let reach = q.p[i + 2] as i32;
+        if d[0].abs().max(d[1].abs()) <= reach {
+            return bridge(src, [x, y], d, reach);
+        }
+    }
+    src.clamped(x, y)
+}
+
+/// What fits at a pixel of a square hole, `d` from its middle: lines across it between
+/// its edges, most of all those with the same color at both ends.
+fn bridge(src: &Image, [x, y]: [i32; 2], d: [i32; 2], reach: i32) -> [f32; 4] {
+    const LINES: [[i32; 2]; 8] = [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+        [1, -1],
+        [2, 1],
+        [1, 2],
+        [2, -1],
+        [1, -2],
+    ];
+    let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+    for line in LINES {
+        // Steps until the line leaves the hole.
+        let steps = |way: i32| {
+            let one = |k: usize| match line[k] * way {
+                0 => i32::MAX,
+                s => (reach - d[k] * s.signum()) / s.abs() + 1,
+            };
+            one(0).min(one(1))
+        };
+        let end = |way: i32, steps: i32| {
+            let [x, y] = [x + line[0] * way * steps, y + line[1] * way * steps];
+            let inside = x >= 0 && y >= 0 && x < src.width as i32 && y < src.height as i32;
+            (src.clamped(x, y), inside)
+        };
+        let (near, far) = (steps(1), steps(-1));
+        let ((a, a_is), (b, b_is)) = (end(1, near), end(-1, far));
+        if !a_is && !b_is {
+            continue;
+        }
+        let (a, b) = (if a_is { a } else { b }, if b_is { b } else { a });
+        let square = |v: [f32; 4]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        let bright = square(a) + square(b);
+        let differs = if a_is && b_is {
+            square(std::array::from_fn(|c| a[c] - b[c]))
+        } else {
+            0.01 * bright
+        };
+        let length = ((line[0] * line[0] + line[1] * line[1]) as f32).sqrt();
+        let all = (near + far) as f32;
+        let w = 1.0 / ((differs + 1e-4 * bright + 1e-10).powi(2) * all * length);
+        let t = near as f32 / all;
+        sum = std::array::from_fn(|c| sum[c] + (a[c] + (b[c] - a[c]) * t) * w);
+        total += w;
+    }
+    if total > 0.0 {
+        sum.map(|v| v / total)
+    } else {
+        src.clamped(x, y)
+    }
+}
+
 fn lens(q: Params, src: &Image, p: &Pass, s: Site) -> [f32; 4] {
     let (w, h) = (src.width as f32, src.height as f32);
     let (dx, dy) = (s.x - w * 0.5, s.y - h * 0.5);

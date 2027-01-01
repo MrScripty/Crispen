@@ -280,6 +280,24 @@ fn an_agent_can_load_view_adjust_and_export() {
         json!({"clip": clip, "range": [], "lens": {"distortion": 0}}),
     );
 
+    // Dead pixels have to lie in the picture.
+    for wrong in [
+        json!([[100_000, 1, 1]]),
+        json!([[1, 1, 9]]),
+        json!([[1, 1]]),
+    ] {
+        r.err("update_clip", json!({"clip": clip, "dead_pixels": wrong}));
+    }
+    let info = r.ok(
+        "update_clip",
+        json!({"clip": clip, "dead_pixels": [[3, 4, 1]]}),
+    );
+    assert_eq!(info["dead_pixels"], json!([[3, 4, 1]]));
+    let info = r.ok("update_clip", json!({"clip": clip, "dead_pixels": []}));
+    assert_eq!(info["dead_pixels"], json!(null));
+    r.err("find_dead_pixels", json!({"clip": clip}));
+    r.err("mark_dead_pixel", json!({"clip": clip, "x": 2, "y": 0}));
+
     // A second eye, here the same file.
     let right = r.dir.join("in.png");
     r.err("set_stereo", json!({"clip": clip, "convergence": 0.01}));

@@ -12,7 +12,7 @@ use crispen_core::grade::NodeId;
 use crispen_core::grade::animate::at_frame;
 use crispen_core::scopes::{self, Scopes};
 use crispen_core::yuv::YuvFormat;
-use crispen_core::{Image, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizing, View};
+use crispen_core::{Image, Lens, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizing, View};
 use crispen_io::{Media, MediaInfo, Picture, PixelBuffer, RawSettings};
 use crispen_scene::Scene;
 #[cfg(all(feature = "objects", feature = "gpu"))]
@@ -52,6 +52,8 @@ pub struct FrameOptions {
     pub timeline_signal: bool,
     /// Show the whole source: no sizing, steadying or blanking.
     pub unframed: bool,
+    /// Without repairing dead pixels and correcting the lens.
+    pub as_recorded: bool,
     /// Render for another display than the project's.
     pub output: Option<OutputTransform>,
     /// Do not wait for slow effects. They are worked out in the background, and the
@@ -772,7 +774,16 @@ impl Engine {
             timeline: shot.color.timeline,
             output,
             output_lut: table,
-            lens: shot.clip.lens,
+            dead: if o.as_recorded {
+                &[]
+            } else {
+                &shot.clip.dead_pixels
+            },
+            lens: if o.as_recorded {
+                Lens::default()
+            } else {
+                shot.clip.lens
+            },
             sizing,
             stabilizer: (!o.unframed).then_some(&shot.clip.stabilizer),
             blanking: shot.blanking.filter(|_| !o.unframed && !o.timeline_signal),

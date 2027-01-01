@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use crispen_core::color::{ColorSpace, OutputTransform};
 use crispen_core::grade::animate::{at_frame, follow_windows, key_changes};
 use crispen_core::grade::{Animation, NodeGraph, NodeId, NodeKind};
-use crispen_core::{Framing, Lens, Pose, Sizing, Stabilizer};
+use crispen_core::{DeadPixel, Framing, Lens, Pose, Sizing, Stabilizer};
 use crispen_io::RawSettings;
 use crispen_scene::SceneSettings;
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,9 @@ pub struct Clip {
     pub sizing: Sizing,
     #[serde(default)]
     pub lens: Lens,
+    /// Dead and stuck pixels of the camera, which are covered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dead_pixels: Vec<DeadPixel>,
     /// First and last frame used, inclusive; the whole file if not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[u32; 2]>,
@@ -216,6 +219,8 @@ impl Clip {
             let half = s.convergence * 0.5;
             if right {
                 c.path = s.right.clone();
+                // That is another camera.
+                c.dead_pixels.clear();
                 c.sizing.pan -= half;
                 c.sizing.tilt += s.vertical;
                 c.sizing.rotation += s.rotation;

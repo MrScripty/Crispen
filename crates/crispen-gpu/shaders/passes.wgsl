@@ -133,6 +133,68 @@ fn through_lens(from_center: vec2<f32>, far: f32, scale: f32) -> vec4<f32> {
     return sharp(t0, at);
 }
 
+// What fits at a pixel of a square hole, `d` from its middle: lines across it between its
+// edges, most of all those with the same color at both ends.
+const LINES = array<vec2<i32>, 8>(
+    vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1), vec2<i32>(1, -1),
+    vec2<i32>(2, 1), vec2<i32>(1, 2), vec2<i32>(2, -1), vec2<i32>(1, -2),
+);
+
+// Steps in this direction until the hole ends.
+fn steps_out(d: vec2<i32>, line: vec2<i32>, reach: i32) -> i32 {
+    var n = 1000;
+    if line.x != 0 { n = min(n, (reach - d.x * sign(line.x)) / abs(line.x) + 1); }
+    if line.y != 0 { n = min(n, (reach - d.y * sign(line.y)) / abs(line.y) + 1); }
+    return n;
+}
+
+fn bridge(p: vec2<i32>, d: vec2<i32>, reach: i32) -> vec4<f32> {
+    let size = vec2<i32>(A.size.xy);
+    var lines = LINES;
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let line = lines[i];
+        let near = steps_out(d, line, reach);
+        let far = steps_out(d, -line, reach);
+        let pa = p + line * near;
+        let pb = p - line * far;
+        let a_is = all(pa >= vec2<i32>(0)) && all(pa < size);
+        let b_is = all(pb >= vec2<i32>(0)) && all(pb < size);
+        if !a_is && !b_is { continue; }
+        let va = load(t0, pa);
+        let vb = load(t0, pb);
+        let a = select(vb, va, a_is);
+        let b = select(va, vb, b_is);
+        let bright = dot(a.rgb, a.rgb) + dot(b.rgb, b.rgb);
+        let differs = select(0.01 * bright, dot(a.rgb - b.rgb, a.rgb - b.rgb), a_is && b_is);
+        let whole = f32(near + far);
+        let d = differs + 1e-4 * bright + 1e-10;
+        let w = 1.0 / (d * d * whole * length(vec2<f32>(line)));
+        sum += (a + (b - a) * (f32(near) / whole)) * w;
+        total += w;
+    }
+    if total > 0.0 { return sum / total; }
+    return load(t0, p);
+}
+
+@compute @workgroup_size(8, 8)
+fn repair(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let cell = A.u0.x + (id.y / 64u) * A.u0.y + id.x / 64u;
+    let end = u32(P[cell + 1u]);
+    for (var i = u32(P[cell]); i < end; i += 3u) {
+        let d = p - vec2<i32>(vec2<f32>(P[i], P[i + 1u]));
+        let reach = i32(P[i + 2u]);
+        if max(abs(d.x), abs(d.y)) <= reach {
+            put(id, bridge(p, d, reach));
+            return;
+        }
+    }
+    put(id, load(t0, p));
+}
+
 @compute @workgroup_size(8, 8)
 fn lens(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

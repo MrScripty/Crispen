@@ -2029,3 +2029,75 @@ fn a_window_is_posed_at_frames_and_let_go_again() {
     s.undo();
     assert_eq!(turns(&window(&s)), [(6, 50.0)]);
 }
+
+#[test]
+fn dead_pixels_are_covered_in_the_whole_clip() {
+    let d = Dir::new("dead-pixels");
+    // A camera that pans over soft shapes, with two broken pixels.
+    let path = d.sequence(12, |n, x, y| {
+        let (a, b) = ((x + 9 * n) as f32, (y + 4 * n) as f32);
+        let v = 0.4 + 0.2 * (a * 0.13).sin() * (b * 0.09).cos();
+        match (x, y) {
+            (100, 60) => [1.0; 3],
+            (250, 120) => [0.9, v, v],
+            _ => [v; 3],
+        }
+    });
+    let mut s = Session::new();
+    let clip = s.import(&path, None).unwrap();
+    let places = |s: &Session| {
+        let all = s.project().clip(clip).unwrap().dead_pixels.iter();
+        let mut all: Vec<_> = all.map(|p| p.at).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(s.find_dead_pixels(clip).unwrap(), 2);
+    assert_eq!(places(&s), [[100, 60], [250, 120]]);
+    // Nothing new, and no step to undo.
+    assert_eq!(s.find_dead_pixels(clip).unwrap(), 0);
+
+    let o = FrameOptions::default();
+    let f = s.render(clip, 7, &o).unwrap();
+    let i = s.read(&f).unwrap();
+    for [x, y] in [[100, 60], [250, 120]] {
+        let (v, beside) = (i.at(x, y), i.at(x + 4, y));
+        assert!(
+            (0..3).all(|c| (v[c] - beside[c]).abs() < 0.12),
+            "{v:?} {beside:?}"
+        );
+    }
+
+    // A click shows one again, and the next one covers it. Framing is counted in.
+    s.edit(None, |p| {
+        p.clip_mut(clip)?.sizing.flip_x = true;
+        Ok(())
+    })
+    .unwrap();
+    let at = [1.0 - 101.0 / 320.0, 61.0 / 180.0];
+    assert!(!s.mark_dead_pixel(clip, 3, at).unwrap());
+    assert_eq!(places(&s), [[250, 120]]);
+    assert!(s.mark_dead_pixel(clip, 3, at).unwrap());
+    assert_eq!(places(&s), [[100, 60], [250, 120]]);
+    let calm = s.mark_dead_pixel(clip, 3, [0.5, 0.9]).unwrap_err();
+    assert!(calm.to_string().contains("no pixel stands out"), "{calm}");
+    for _ in 0..3 {
+        assert!(s.undo());
+    }
+    assert_eq!(places(&s), [[100, 60], [250, 120]]);
+    assert!(s.undo());
+    assert!(places(&s).is_empty());
+}
+
+#[test]
+fn dead_pixels_need_a_camera_that_moves() {
+    let d = Dir::new("still-camera");
+    let path = d.sequence(6, |_, x, y| {
+        let v = 0.4 + 0.2 * (x as f32 * 0.13).sin() * (y as f32 * 0.09).cos();
+        [if (x, y) == (100, 60) { 1.0 } else { v }; 3]
+    });
+    let mut s = Session::new();
+    let clip = s.import(&path, None).unwrap();
+    let e = s.find_dead_pixels(clip).unwrap_err();
+    assert!(e.to_string().contains("hardly moves"), "{e}");
+    assert!(s.project().clip(clip).unwrap().dead_pixels.is_empty());
+}

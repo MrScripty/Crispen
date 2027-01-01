@@ -93,6 +93,7 @@ fn crispen(colors: &[[f32; 3]], source: ColorSpace, output: &OutputTransform) ->
         timeline: ColorSpace::DAVINCI,
         output,
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,
