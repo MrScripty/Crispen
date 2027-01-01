@@ -76,6 +76,8 @@ pub fn render_with(
                     };
                     effects.run(call, input)?
                 }
+            } else if p.op == Op::Edges {
+                super::edges::refine(&plan.edges[p.u[0] as usize], input(0), input(1), input(2))
             } else {
                 run(plan, p, [input(0), input(1), input(2), input(3)])
             }
@@ -700,7 +702,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                     _ => with_alpha(std::array::from_fn(|c| 0.5 + (a[c] - b[c]) * 0.5), 1.0),
                 }
             }
-            Op::Effect => unreachable!("effects are not per pixel"),
+            Op::Effect | Op::Edges => unreachable!("they need whole pictures"),
         }
     };
     let mut pixels = vec![[0.0; 4]; w as usize * h as usize];

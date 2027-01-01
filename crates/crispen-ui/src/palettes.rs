@@ -2146,21 +2146,25 @@ impl App {
         {
             let picker = Picker::Object { exclude };
             let on = self.viewer.picker == picker;
-            if ui.toggle(row.column(i, 5, 6.0), name, on) {
+            if ui.toggle(row.column(i, 6, 6.0), name, on) {
                 self.viewer.picker = if on { Picker::None } else { picker };
             }
         }
         let shown = self.viewer.matte_shown();
-        if ui.toggle(row.column(2, 5, 6.0), "Show matte", shown) {
+        if ui.toggle(row.column(2, 6, 6.0), "Show matte", shown) {
             self.viewer.show_matte(!shown);
         }
         let o = &mut c.object;
-        if ui.toggle(row.column(3, 5, 6.0), "Invert", o.invert) {
+        if ui.toggle(row.column(3, 6, 6.0), "Invert", o.invert) {
             o.invert ^= true;
         }
         // Selects with the larger network.
-        if ui.toggle(row.column(4, 5, 6.0), "Better", o.better) {
+        if ui.toggle(row.column(4, 6, 6.0), "Better", o.better) {
             o.better ^= true;
+        }
+        // Finds fine edges with a network of their own.
+        if ui.toggle(row.column(5, 6, 6.0), "Hair", o.hair) {
+            o.hair ^= true;
         }
         r.take_top(10.0);
         let Some(t) = self.target() else { return };
@@ -2233,6 +2237,7 @@ impl App {
             }
             *o = ObjectMask {
                 better: o.better,
+                hair: o.hair,
                 ..Default::default()
             };
         }

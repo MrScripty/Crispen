@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use bytemuck::{Pod, Zeroable};
 use crispen_core::Image;
 use crispen_core::engine::plan::DENOISE_REACH;
+use crispen_core::engine::tiles::{Span, cut};
 use sha2::{Digest, Sha256};
 
 use crate::context::{Context, GpuError};
@@ -327,7 +328,7 @@ impl Denoiser {
         background: bool,
     ) -> Result<(), GpuError> {
         assert_eq!(pictures.len(), if self.fast { FRAMES } else { 1 });
-        let tiles = size.map(|n| cut(n as usize, tile, self.margin));
+        let tiles = size.map(|n| cut(n as usize, tile, self.margin, STEP));
         // Numbers for pictures without a first network.
         let nothing = self.buffer("nothing", 16);
         if !self.fast {
@@ -553,45 +554,6 @@ impl Denoiser {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(x, y, 1);
     }
-}
-
-/// Part of a row or column that is worked on at once.
-#[derive(Debug, Clone, PartialEq)]
-struct Span {
-    start: usize,
-    size: usize,
-    /// What is used of the result, in the picture.
-    keep: std::ops::Range<usize>,
-}
-
-/// Cut a length into spans of at most `tile`, which overlap by twice the margin.
-fn cut(length: usize, tile: usize, margin: usize) -> Vec<Span> {
-    if length <= tile {
-        return vec![Span {
-            start: 0,
-            size: length.next_multiple_of(STEP),
-            keep: 0..length,
-        }];
-    }
-    let inner = tile - 2 * margin;
-    let parts = (length - 2 * margin).div_ceil(inner);
-    let step = (length - 2 * margin).div_ceil(parts).next_multiple_of(STEP);
-    (0..parts)
-        .map(|i| {
-            let start = i * step;
-            let first = if i == 0 { 0 } else { start + margin };
-            let last = i + 1 == parts;
-            Span {
-                start,
-                size: if last {
-                    (length - start).next_multiple_of(STEP)
-                } else {
-                    step + 2 * margin
-                },
-                keep: first..if last { length } else { start + step + margin },
-            }
-        })
-        .collect()
 }
 
 fn number(bytes: &[u8], i: usize) -> f32 {
@@ -841,27 +803,6 @@ impl FastDvdNet<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn spans_cover_a_length_once() {
-        for (length, margin) in [1, 7, 256, 799, 801, 1080, 1920, 2160, 3840, 4096]
-            .into_iter()
-            .flat_map(|l| [(l, 40), (l, 80)])
-        {
-            let spans = cut(length, LARGEST_TILE, margin);
-            let mut next = 0;
-            for s in &spans {
-                assert_eq!(s.keep.start, next, "{length}: {spans:?}");
-                assert!(s.size <= LARGEST_TILE && s.size % STEP == 0 && s.start % STEP == 0);
-                assert!(s.keep.start == 0 || s.keep.start >= s.start + margin);
-                let end = s.start + s.size;
-                assert!(s.keep.end == length || s.keep.end + margin <= end);
-                assert!(end < length + STEP && !s.keep.is_empty());
-                next = s.keep.end;
-            }
-            assert_eq!(next, length);
-        }
-    }
 
     /// Smooth color, also below black and above white, with noise that every program can make alike.
     fn noisy(width: u32, height: u32, amount: f32, frame: u32) -> Image {

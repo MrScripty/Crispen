@@ -121,6 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (c.even_out.hue, c.even_out.saturation) = (0.7, 0.6);
         }),
         ("screen key", |c| c.screen.enabled = true),
+        ("object mask", |c| c.object.mask = "disc".into()),
+        ("object mask with hair", |c| {
+            (c.object.mask, c.object.hair) = ("disc".into(), true);
+        }),
         ("motion blur", |c| c.motion_blur.shutter = 0.5),
         ("circle window", |c| c.windows.push(Window::default())),
         ("curve window", |c| {

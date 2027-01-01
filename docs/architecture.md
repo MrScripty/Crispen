@@ -76,7 +76,10 @@ An object mask is a small grid, 256 cells square, for each frame. It is a rough
 guide: along the outline the renderer compares each pixel with the colors that are surely
 on the object and surely off it nearby, so hair and other soft edges come from the
 full-size picture. How the matte follows from the colors changes slowly from place to
-place, so that is worked out in a small picture and costs little. Finding the grids takes a
+place, so that is worked out in a small picture and costs little. With `hair` on, a small
+network (`edges.rs` in both crates) then corrects the matte in strips of the full-size
+picture near the outline. Its weights are part of the program;
+[hair-network.md](hair-network.md) tells how it was trained. Finding the grids takes a
 neural network and a fraction of a second a frame, so it happens once, on threads
 of its own, and rendering only reads the result. The network's first half studies a
 picture and takes most of the time; the second half answers clicks. Both have shaders
