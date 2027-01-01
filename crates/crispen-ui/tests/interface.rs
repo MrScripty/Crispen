@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crispen::core::bands::FalseColor;
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
 use crispen::core::grade::{
     Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, WindowShape,
 };
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
-use crispen::{Engine, Keeper, Session, Target};
+use crispen::{Engine, FrameOptions, Keeper, Session, Target};
 use crispen_rpc::{Shared, lock};
 use crispen_ui::Shell;
 use crispen_ui::app::Ask;
@@ -1102,6 +1103,34 @@ fn at(x: f32, y: f32) -> [f32; 2] {
     [365.0 + x * 754.0, 71.0 + y * 424.0]
 }
 
+/// The window colors the picture as the library does.
+fn false_colors_agree(d: &mut Desk, scale: FalseColor) {
+    d.settle();
+    let window = d.pixels();
+    let mut s = lock(&d.session);
+    let clip = s.project().clips[0].id;
+    let options = FrameOptions {
+        output: scale.output(),
+        ..FrameOptions::default()
+    };
+    let frame = s.render(clip, 0, &options).unwrap();
+    let picture = s.read(&frame).unwrap();
+    let (mut same, mut all) = (0, 0);
+    // The sky between the windows that are drawn over it.
+    for (i, j) in (50..64).flat_map(|i| (2..58).map(move |j| (i, j))) {
+        let [u, v] = [i, j].map(|k| k as f32 / 100.0);
+        let [x, y] = at(u, v).map(|k| k as usize);
+        let seen = window[y * SIZE[0] as usize + x];
+        let c = picture.bilinear(u * picture.width as f32, v * picture.height as f32);
+        let (want, _) = scale.show([c[0], c[1], c[2]]);
+        let near = |k: usize| (seen[k] as f32 - want[k] * 255.0).abs() < 4.0;
+        all += 1;
+        same += (0..3).all(near) as u32;
+    }
+    // Borders between bands are softened on screen.
+    assert!(same * 100 > all * 97, "{scale:?}: {same} of {all}");
+}
+
 #[test]
 fn grading_with_the_mouse() {
     let Some(mut d) = Desk::new("mouse") else {
@@ -1248,6 +1277,11 @@ fn grading_with_the_mouse() {
     d.shot("15-menu");
     d.click(402.0, 49.0 + 13.0 + 4.0 + 24.0 * 1.5);
     d.shot("16-false-color");
+    false_colors_agree(&mut d, FalseColor::Levels);
+    d.click(402.0, 49.0);
+    d.click(402.0, 49.0 + 13.0 + 4.0 + 24.0 * 2.5);
+    d.shot("16-exposure");
+    false_colors_agree(&mut d, FalseColor::Exposure);
     d.click(402.0, 49.0);
     d.click(402.0, 49.0 + 13.0 + 4.0 + 12.0);
     d.click(520.0, 49.0);

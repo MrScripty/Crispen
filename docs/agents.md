@@ -40,6 +40,10 @@ crispen-rpc call get_exports
   `limits`.
 - Look with `view_frame` (final, ungraded, one node's output, its matte, or
   highlighted), judge with `measure_frame` and `view_scope`.
+- How a shot is exposed tells `view_frame` with `"view": "ungraded", "false_color":
+  "exposure"`: each color stands for one stop of light from middle grey, and
+  `false_color.bands` in the answer lists how much of the picture has it. Use `region` to
+  ask about a face alone. The same with view `final` tells what the grade does to it.
 - `select_object` limits a node to the person or thing at a point, and
   `track_object` follows it through the shot, also when it is hidden for a while. A
   long track goes on in the background; `get_object` reports on it. View `highlight` to
