@@ -104,7 +104,8 @@ and everything runs on the CPU.
   lights, worked out from the iris and the wavelengths of light; reflections of
   everything bright between the lenses; lens flares with glare, star, streak and up to 16 reflections, which follow a
   tracked window and go out with their light
-- **Framing** lens correction (distortion, color fringes, vignette); stabilizer
+- **Framing** finding and covering dead pixels of the camera; lens correction (distortion,
+  color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
@@ -324,6 +325,9 @@ Linux; `CRISPEN_BRAW` names another one.
   compression get weaker, but do not go away.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
+- Dead pixels are found only where the camera moves, and never if they stand close together
+  or next to writing over the picture. In real clips with planted defects it found 23 to 28
+  of 30 and nothing else; single colored pixels are the ones it misses. Click those.
 - Flicker removal reads ten more frames, so a UHD export ran at about 16 frames a
   second with it. It does not remove narrow dark bars that roll through the picture.
 - There is no HDR viewer on macOS or X11.

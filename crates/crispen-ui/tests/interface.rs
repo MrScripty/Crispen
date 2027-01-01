@@ -774,6 +774,58 @@ fn the_camera_blurs_and_cells_hide() {
 }
 
 #[test]
+fn dead_pixels_are_found_and_marked() {
+    let Some(mut d) = Desk::new("dead-pixels") else {
+        return;
+    };
+    // The camera pans, and two of its pixels are stuck.
+    let files: Vec<_> = (1..=8)
+        .map(|i| {
+            let path = d.dir.join(format!("shot.{i:04}.exr"));
+            let (w, h, mut px) = scene(0.0);
+            px.chunks_mut(w as usize)
+                .for_each(|row| row.rotate_left(i * 37));
+            for at in [[200, 60], [610, 345]] {
+                px[(at[1] * w + at[0]) as usize] = [4.0, 0.2, 3.0, 1.0];
+            }
+            let acescg: ColorSpace = "acescg".parse().unwrap();
+            let px = PixelBuffer::F32(px);
+            save(&path, StillFormat::Exr16, w, h, &px, acescg).unwrap();
+            path
+        })
+        .collect();
+    d.import(&files);
+    let clip = d.shell.app.clip.unwrap();
+    let known = |d: &Desk| {
+        lock(&d.session)
+            .project()
+            .clip(clip)
+            .unwrap()
+            .dead_pixels
+            .len()
+    };
+    d.shell.app.secondary = 9;
+    d.shell.app.framing = 3;
+    d.settle();
+    d.click(773.0, 868.0);
+    d.frame();
+    d.shot("38-dead-pixels-search");
+    (0..20).for_each(|_| d.frame());
+    assert_eq!(known(&d), 2);
+    // Marking shows where they are, and a click on one no longer covers it.
+    d.click(1006.0, 868.0);
+    d.settle();
+    d.shot("37-dead-pixels");
+    let at = [200.5, 60.5].map(|v| v * 754.0 / 960.0);
+    d.click(365.0 + at[0], 71.0 + at[1]);
+    d.settle();
+    assert_eq!(known(&d), 1);
+    d.click(1110.0, 844.0);
+    d.settle();
+    assert_eq!(known(&d), 0);
+}
+
+#[test]
 fn a_lens_flare_and_its_reflections_are_edited() {
     let Some(mut d) = Desk::new("flare") else {
         return;

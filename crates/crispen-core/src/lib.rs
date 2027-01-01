@@ -11,6 +11,7 @@ pub mod cdl;
 pub mod chart;
 pub mod color;
 pub mod cuts;
+pub mod dead;
 pub mod depth;
 pub mod edit;
 pub mod edl;
@@ -31,6 +32,7 @@ pub mod track;
 pub mod yuv;
 
 pub use color::{ColorSpace, Gamut, OutputTransform, ToneMap, Transfer};
+pub use dead::DeadPixel;
 pub use depth::Depth;
 pub use engine::plan::{Framing, Lens, MatteInfo, Plan, RenderRequest, Sizing, View};
 pub use grade::{Corrector, NodeGraph, NodeId};

@@ -14,7 +14,7 @@ use crispen::core::grade::{
     Compound, Corrector, INPUT, Interpolation, NodeGraph, NodeId, NodeKind, QualifierMode, SCRIPT,
     StrokeUse, limits::tool_limits, tool_docs,
 };
-use crispen::core::{ColorSpace, Sizing};
+use crispen::core::{ColorSpace, DeadPixel, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
 use crispen::scene3d::{Object, SceneCamera};
 use crispen::{
@@ -304,6 +304,18 @@ methods! {
     edit remove_clip(ClipOnly) = |s, p| { s.remove_clip(p.clip)?; ok() };
     /// Change a clip's name, input color space, group, used frames, framing, lens correction or raw development. Sizing fields are pan and tilt (fractions of the frame), zoom, rotation (degrees), flip_x and flip_y. `raw` develops Blackmagic RAW differently: kelvin, tint, exposure (stops), iso and highlight_recovery; null returns a field to what the camera recorded. `placement` says how the clip sits among others in a joined export: speed (frames of the file per frame of the edit, below 0 backwards), and in frames gap (black before it), dissolve (out of the clip before) and fade_out (to black after it). `stabilizer` sets how a clip that `stabilize_clip` analyzed is steadied.
     edit update_clip(UpdateClip) = update_clip;
+    /// Find dead and stuck pixels of the camera, which show the same in every frame, and cover them before anything else is done to the picture. Keeps those that are already covered; `found` counts the new ones. Works only if the camera moves. The clip's `dead_pixels` list them, and `update_clip` can copy them to other clips of the same camera.
+    edit find_dead_pixels(ClipOnly) = |s, p| {
+        let found = s.find_dead_pixels(p.clip)?;
+        let all = &s.project().clip(p.clip)?.dead_pixels;
+        data(json!({"found": found, "dead_pixels": all}))
+    };
+    /// Cover the dead pixel nearest to a place in the picture (fractions of its width and height). If one is covered there already, it is shown again instead. `covered` tells which of the two was done.
+    edit mark_dead_pixel(MarkDeadPixel) = |s, p| {
+        let covered = s.mark_dead_pixel(p.clip, p.frame, [p.x, p.y])?;
+        let all = &s.project().clip(p.clip)?.dead_pixels;
+        data(json!({"covered": covered, "dead_pixels": all}))
+    };
     /// Steady a shaky clip: measures how the camera moved, then applies the clip's `stabilizer` settings, which `update_clip` changes. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `restart` measures again, for example after replacing the file.
     edit stabilize_clip(StabilizeClip) = |s, p| {
         if p.restart {
@@ -994,6 +1006,10 @@ params! {
         /// `blue_fringe`, −1 to 1, move a color outward; `vignette`, 0 to 1,
         /// brightens the corners.
         lens: Option<Map<String, Value>>,
+        /// Dead pixels of the camera to cover, each as x and y in pixels of the file and how
+        /// many pixels around it are wrong as well (0 to 8). Replaces all; an empty list
+        /// covers none.
+        dead_pixels: Option<Vec<[u32; 3]>>,
         /// First and last frame used, inclusive. An empty list uses the whole
         /// file. Frame numbers always count from the start of the file.
         range: Option<Vec<u32>>,
@@ -1009,6 +1025,7 @@ params! {
         stabilizer: Option<Map<String, Value>>,
     }
     StabilizeClip { clip: u32, #[serde(default)] restart: bool, }
+    MarkDeadPixel { clip: u32, #[serde(default)] frame: u32, x: f32, y: f32, }
     FindCuts {
         clip: u32,
         /// How much a cut has to change the picture, 0 to 1. Default 0.04; lower
@@ -1377,6 +1394,11 @@ fn clip_info(s: &mut Session, id: u32) -> Result<Value, RpcError> {
         ),
         ("sizing", json!(c.sizing), c.sizing != Default::default()),
         ("lens", json!(c.lens), c.lens != Default::default()),
+        (
+            "dead_pixels",
+            json!(c.dead_pixels),
+            !c.dead_pixels.is_empty(),
+        ),
         ("raw", json!(c.raw), c.raw != Default::default()),
         ("stereo", json!(c.stereo), c.stereo.is_some()),
         ("stabilizer", stabilizer, c.stabilizer != Default::default()),
@@ -1419,6 +1441,18 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
             Some(raw)
         }
     };
+    if let Some(dead) = &p.dead_pixels {
+        let info = s.media_info(p.clip)?;
+        let (w, h) = (info.width, info.height);
+        let fits = |d: &[u32; 3]| d[0] < w && d[1] < h && d[2] <= DeadPixel::MOST;
+        if dead.len() > DeadPixel::COUNT || !dead.iter().all(fits) {
+            return Err(invalid(format!(
+                "dead_pixels: at most {} places inside {w} × {h} pixels, each reaching 0 to {}",
+                DeadPixel::COUNT,
+                DeadPixel::MOST
+            )));
+        }
+    }
     let range = match p.range.as_deref() {
         None => None,
         Some([]) => Some(None),
@@ -1454,6 +1488,9 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
                 .map_err(|e| crispen::Error::Invalid(format!("sizing: {e}")))?;
         }
         c.range = range.unwrap_or(c.range);
+        if let Some(dead) = p.dead_pixels {
+            c.dead_pixels = dead.into_iter().map(DeadPixel::from).collect();
+        }
         if let Some(patch) = p.lens {
             let mut v = serde_json::to_value(c.lens).expect("plain data");
             v.as_object_mut().expect("a struct").extend(patch);

@@ -292,6 +292,7 @@ impl Engine {
                 timeline: shot.color.timeline,
                 output: &output,
                 output_lut: None,
+                dead: &[],
                 lens: Default::default(),
                 sizing: Sizing::default(),
                 stabilizer: None,

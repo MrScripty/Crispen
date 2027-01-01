@@ -14,9 +14,9 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SC
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipId, ExportFormat, ExportRequest, Eyes, Grade, GradeSource, JobState,
-    Keeper, LightInfo, LightMeter, Lost, NodePlacement, Project, Scope, Session, Stereo, StillId,
-    Target, TrackMotions, WindowTracker,
+    CUT_THRESHOLD, Clip, ClipId, DeadPixelSearch, ExportFormat, ExportRequest, Eyes, Grade,
+    GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost, NodePlacement, Project, Scope,
+    Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -184,6 +184,7 @@ pub struct App {
     pub(crate) copied: Option<Corrector>,
     pub(crate) steadying: Option<(ClipId, String)>,
     pub(crate) metering: Option<Metering>,
+    pub(crate) searching: Option<DeadPixelSearch>,
     /// The clip that is searched for cuts, to be split there.
     cutting: Option<ClipId>,
     /// Whether all clips are shown in place of the strip, gallery and nodes.
@@ -321,6 +322,7 @@ impl App {
             copied: None,
             steadying: None,
             metering: None,
+            searching: None,
             cutting: None,
             lightbox: false,
             lightbox_kind: 0,
@@ -1941,6 +1943,7 @@ impl App {
                     self.tracking = None;
                     self.steadying = None;
                     self.metering = None;
+                    self.searching = None;
                     self.cutting = None;
                 }
                 _ => {}
@@ -2366,6 +2369,7 @@ impl Shell {
         app.cut(s);
         let actions = std::mem::take(&mut app.actions);
         busy |= !actions.is_empty() || app.tracking.is_some();
+        busy |= app.searching.is_some();
         busy |= app.steadying.is_some() || app.metering.is_some() || app.cutting.is_some();
         for a in actions {
             if let Err(e) = a(app, s) {

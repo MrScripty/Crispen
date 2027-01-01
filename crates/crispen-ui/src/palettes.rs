@@ -3076,6 +3076,45 @@ impl App {
                 range,
             );
         }
+        r.take_top(8.0);
+        let known = s.project().clip(clip).map_or(0, |c| c.dead_pixels.len());
+        let forget = move |s: &mut Session| {
+            s.edit(None, |p| {
+                p.clip_mut(clip)?.dead_pixels.clear();
+                Ok(())
+            })
+        };
+        if heading(ui, r.take_top(22.0), "Dead pixels", "dead pixels") && known > 0 {
+            self.act(move |_, s| forget(s));
+        }
+        let row = r.take_top(26.0);
+        let button = row.column(0, 2, 6.0);
+        if let Some(search) = &self.searching {
+            let [seen, of] = search.progress();
+            if ui.button(button, &format!("Stop ({seen} of {of})")) {
+                self.searching = None;
+            }
+        } else if ui.button(button, "Find") {
+            self.playing = None;
+            match s.search_dead_pixels(clip) {
+                Ok(search) => self.searching = Some(search),
+                Err(e) => self.say(e),
+            }
+        }
+        let marking = self.viewer.picker == Picker::DeadPixel;
+        if ui.toggle(row.column(1, 2, 6.0), "Mark", marking) {
+            self.viewer.picker = if marking {
+                Picker::None
+            } else {
+                Picker::DeadPixel
+            };
+        }
+        let note = match known {
+            0 => "None covered".into(),
+            1 => "One covered".into(),
+            n => format!("{n} covered"),
+        };
+        ui.note(r.take_top(22.0), &note, Align::Left);
         if l != before {
             let merge = App::merge_key(ui);
             let done = s.edit(merge.as_deref(), |p| {

@@ -155,6 +155,7 @@ fn scripts_match_the_cpu() {
             timeline: ColorSpace::DAVINCI,
             output: &OutputTransform::default(),
             output_lut: None,
+            dead: &[],
             lens: Lens::default(),
             sizing: Sizing::default(),
             stabilizer: None,

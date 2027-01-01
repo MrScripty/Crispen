@@ -332,6 +332,7 @@ impl Session {
                 let own = p.clip_mut(id)?;
                 (own.versions, own.active_version) = (c.versions, c.active_version);
                 (own.sizing, own.lens) = (c.sizing, c.lens);
+                own.dead_pixels = c.dead_pixels;
                 (own.stabilizer, own.raw) = (c.stabilizer, c.raw);
                 own.source_space = c.source_space;
                 own.group = c.group.or(own.group.take());

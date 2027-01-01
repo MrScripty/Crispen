@@ -122,6 +122,7 @@ fn render_graph(
         timeline: to,
         output: output.unwrap_or(&unused),
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,

@@ -79,6 +79,9 @@ crispen-rpc call get_exports
 - `repair.bands` turns bands in skies and on walls back into gradients. It is the height of
   the steps: about 0.004 for 8-bit material in a display space, 0.002 in a log one, more
   when it was compressed. Put it into the first node, before anything raises contrast.
+- `find_dead_pixels` covers stuck and dead pixels of the camera in a whole clip. If the
+  camera stands still, search another clip of the same camera and copy its `dead_pixels`
+  with `update_clip`. `mark_dead_pixel` covers one that you see.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
 - `adaptation` in `adjust_node` is for known lights: a scene in the light of bulbs is

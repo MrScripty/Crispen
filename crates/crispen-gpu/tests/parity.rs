@@ -77,6 +77,7 @@ struct Case {
     source: ColorSpace,
     output: OutputTransform,
     size: Option<[u32; 2]>,
+    dead: &'static [DeadPixel],
     lens: Lens,
     sizing: Sizing,
     stabilizer: Option<Stabilizer>,
@@ -96,6 +97,7 @@ impl Case {
             source: ColorSpace::SRGB,
             output: OutputTransform::default(),
             size: None,
+            dead: &[],
             lens: Lens::default(),
             sizing: Sizing::default(),
             stabilizer: None,
@@ -137,6 +139,7 @@ fn compare(r: &mut Renderer, c: &Case, luts: &LutLibrary) -> Option<String> {
         timeline: ColorSpace::DAVINCI,
         output: &c.output,
         output_lut: None,
+        dead: c.dead,
         lens: c.lens,
         sizing: c.sizing,
         stabilizer: c.stabilizer.as_ref(),
@@ -864,6 +867,31 @@ fn every_tool_matches_the_reference() {
             (c.hdr.shadow.exposure, c.hdr.dark.exposure) = (2.5, 2.0);
         }));
     }
+    const DEAD: [&[DeadPixel]; 3] = [
+        &[
+            DeadPixel {
+                at: [60, 50],
+                reach: 2,
+            },
+            DeadPixel {
+                at: [70, 50],
+                reach: 0,
+            },
+        ],
+        &[DeadPixel {
+            at: [0, 0],
+            reach: 3,
+        }],
+        &[DeadPixel {
+            at: [64, 64],
+            reach: 8,
+        }],
+    ];
+    for dead in DEAD {
+        let mut c = Case::new(format!("dead pixels {:?}", dead[0].at), |_| ());
+        c.dead = dead;
+        cases.push(c);
+    }
     for bend in [0.7, -0.7] {
         let mut c = Case::new(format!("lens {bend}"), |c| {
             c.primaries.offset.master = 0.1;
@@ -1060,6 +1088,7 @@ fn scopes_and_quantized_readback_match_the_reference() {
         timeline: ColorSpace::DAVINCI,
         output: &OutputTransform::default(),
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,
@@ -1142,6 +1171,7 @@ fn video_planes_convert_like_the_cpu() {
                 timeline: ColorSpace::DAVINCI,
                 output: &OutputTransform::default(),
                 output_lut: None,
+                dead: &[],
                 lens: Lens::default(),
                 sizing: Sizing::default(),
                 stabilizer: None,
@@ -1353,6 +1383,7 @@ fn plan_of_nothing(w: u32, h: u32) -> crispen_core::engine::plan::Plan {
         timeline: ColorSpace::DAVINCI,
         output: &OutputTransform::default(),
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,
@@ -1431,6 +1462,7 @@ fn several_frames_and_effects_match_the_cpu() {
         timeline: ColorSpace::DAVINCI,
         output: &OutputTransform::default(),
         output_lut: None,
+        dead: &[],
         lens: Lens::default(),
         sizing: Sizing::default(),
         stabilizer: None,
