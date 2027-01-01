@@ -349,6 +349,33 @@ fn retouch(part: FacePart) -> (&'static str, Corrector) {
             c.primaries.saturation = 1.12;
             "Lips"
         }
+        // Shine is what is brighter than the rest.
+        FacePart::Forehead | FacePart::Chin => {
+            c.primaries.highlights = -0.15;
+            match part {
+                FacePart::Chin => "Chin",
+                _ => "Forehead",
+            }
+        }
+        FacePart::Cheeks => {
+            (c.primaries.gain.r, c.primaries.gain.g) = (1.05, 0.97);
+            "Cheeks"
+        }
+        FacePart::Eyelids => {
+            c.primaries.gain.master = 0.9;
+            c.primaries.saturation = 1.1;
+            "Eyelids"
+        }
+        FacePart::UnderEyes => {
+            c.primaries.shadows = 0.15;
+            c.skin.amount = 0.6;
+            "Under the eyes"
+        }
+        FacePart::Teeth => {
+            c.primaries.saturation = 0.7;
+            c.primaries.gain.master = 1.05;
+            "Teeth"
+        }
     };
     (label, c)
 }
@@ -831,9 +858,10 @@ impl Session {
         self.start_face(t, node, vec![(part, mask)], place, at, range)
     }
 
-    /// Retouch a face on frames `from` to `to`: adds nodes behind the others that
-    /// smooth its skin, brighten its eyes and give its lips more color, a little of
-    /// each. Returns the search, which belongs to the first of them, and all three.
+    /// Retouch a face on frames `from` to `to`: adds a node for each of `parts` behind
+    /// the others that changes it a little, such as smoother skin, brighter eyes, blush
+    /// on the cheeks or less shine on the forehead. Returns the search, which belongs to
+    /// the first of them, and all nodes.
     /// Of several faces it takes the one at `place` on frame `at`, or the largest.
     pub fn retouch_face(
         &mut self,
@@ -841,24 +869,29 @@ impl Session {
         at: u32,
         place: Option<[f32; 2]>,
         range: [u32; 2],
-    ) -> Result<(Arc<ObjectJob>, [NodeId; 3])> {
+        parts: &[FacePart],
+    ) -> Result<(Arc<ObjectJob>, Vec<NodeId>)> {
+        if parts.is_empty() {
+            return Err(Error::Invalid("name at least one part of the face".into()));
+        }
         let place = self.face_place(t.clip, at, place, range)?;
         self.project().grade(t)?;
-        let parts = [FacePart::Skin, FacePart::Eyes, FacePart::Lips];
-        let parts = parts.map(|part| (part, self.masks.fork(t.clip, None)));
+        let forked = |part: &FacePart| (*part, self.masks.fork(t.clip, None));
+        let parts: Vec<_> = parts.iter().map(forked).collect();
         let nodes = self.edit(None, |p| {
             let graph = &mut p.grade_mut(t)?.graph;
-            let mut nodes = [0; 3];
-            for (id, (part, mask)) in nodes.iter_mut().zip(&parts) {
+            let mut nodes = Vec::new();
+            for (part, mask) in &parts {
                 let (label, mut c) = retouch(*part);
                 (c.object.enabled, c.object.mask) = (true, mask.clone());
                 c.object.frame = at;
-                *id = graph.append(c);
-                graph.node_mut(*id)?.label = label.into();
+                let id = graph.append(c);
+                graph.node_mut(id)?.label = label.into();
+                nodes.push(id);
             }
             Ok(nodes)
         })?;
-        let job = self.start_face(t, nodes[0], parts.into(), place, at, range)?;
+        let job = self.start_face(t, nodes[0], parts, place, at, range)?;
         Ok((job, nodes))
     }
 

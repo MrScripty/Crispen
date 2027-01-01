@@ -205,13 +205,19 @@ pub enum Op {
     LensPrepare,
     /// Gather the discs of what is in front of the focus, or of the rest. `u =
     /// [front, reach, blades]`, `f = [light of a disc with radius 1, curvature,
-    /// rotation in radians, width, rim, mirror]`.
+    /// rotation in radians, width, rim, mirror, highlights]`.
     LensBlur,
     /// Inputs: picture, blurred rest, depth, blurred front. `u` and `f` like
     /// [`Op::LensPrepare`].
     LensApply,
-    /// Unsharp mask. `f = [amount, coring]`.
+    /// The depth of a tilted focus; the input is not read. `f = [x and y of the way down
+    /// per pixel, where the line is on it, half the band, fade above, fade below]`.
+    Tilt,
+    /// Unsharp mask. Inputs: picture, blurred picture and, if `u = [1]`, where to
+    /// sharpen. `f = [amount, coring]`.
     Sharpen,
+    /// Where a blurred picture has edges. `f = [blur in pixels, smallest step in level]`.
+    Steps,
     /// Highlights above a threshold in linear light. `u = [node]`, `f = [threshold]`.
     GlowExtract,
     /// Add blurred light. `u = [node]`, `f = [r, g, b, share of the picture's own
@@ -1806,16 +1812,26 @@ impl<'a> Builder<'a> {
     fn lens_blur(&mut self, c: &Corrector, block: usize, picture: TexId) -> TexId {
         let l = &c.lens_blur;
         let radius = self.pixels(l.radius);
-        let depth = if l.by_depth { self.depth() } else { None };
-        if radius < 0.5 || (l.by_depth && depth.is_none()) {
+        if radius < 0.5 {
             return picture;
         }
-        let depth = depth.map(|d| self.moved(&c.sizing, d));
+        let (mut focus, mut sharp) = (l.focus, l.sharp);
+        let depth = if l.by_depth {
+            let Some(depth) = self.depth() else {
+                return picture;
+            };
+            Some(self.moved(&c.sizing, depth))
+        } else if l.tilt {
+            (focus, sharp) = (0.0, 0.0);
+            Some(self.tilted(l, picture))
+        } else {
+            None
+        };
         let factor = (radius / LARGEST_DISC).ceil().max(1.0) as u32;
         let size = self.size();
         let small = size.map(|s| s.div_ceil(factor));
         let u = [block as u32, factor, depth.is_some() as u32];
-        let f = [radius / factor as f32, l.focus, l.sharp, l.highlights];
+        let f = [radius / factor as f32, focus, sharp, l.highlights];
         let near = depth.unwrap_or(picture);
         let light = self.pass(Op::LensPrepare, &[picture, near], small, &u, &f);
         let wide = 1.0 / l.oval.clamp(0.4, 2.5).sqrt();
@@ -1827,6 +1843,7 @@ impl<'a> Builder<'a> {
             wide,
             l.rim,
             l.mirror,
+            l.highlights,
         ];
         let mut gather = |front| {
             let u = [front, reach, l.blades];
@@ -1838,6 +1855,19 @@ impl<'a> Builder<'a> {
             all.extend([depth, gather(1)]);
         }
         self.pass(Op::LensApply, &all, size, &u, &f)
+    }
+
+    /// The depth of a plane that a tilted lens is focused on: 0 in the sharp band, and
+    /// half a range of depths away where the blur is full. What is below the line is near.
+    fn tilted(&mut self, l: &LensBlur, picture: TexId) -> TexId {
+        let [width, height] = self.size().map(|s| s as f32);
+        let (sin, cos) = l.tilt_angle.to_radians().sin_cos();
+        let [x, y] = l.tilt_center;
+        let down = [-sin / height, cos / height];
+        let start = x * width * down[0] + y * height * down[1];
+        let [above, below] = l.tilt_fade.map(|f| f.max(1e-4));
+        let f = [down[0], down[1], start, l.tilt_sharp, above, below];
+        self.pass(Op::Tilt, &[picture], self.size(), &[], &f)
     }
 
     /// The movement is split into as many steps as it has pixels. Averages of a few far
@@ -3124,7 +3154,13 @@ impl<'a> Builder<'a> {
         }
         if let Some(amount) = c.blur.detail() {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
-            g = self.pass(Op::Sharpen, &[g, soft], size, &[], &[amount, c.blur.coring]);
+            let mut inputs = vec![g, soft];
+            if c.blur.sharpen_edges > 0.0 {
+                inputs.push(self.find_edges(g, self.pixels(c.blur.sharpen_radius), &c.blur));
+            }
+            let limited = inputs.len() as u32 - 2;
+            let f = [amount, c.blur.coring];
+            g = self.pass(Op::Sharpen, &inputs, size, &[limited], &f);
         }
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
@@ -3238,6 +3274,22 @@ impl<'a> Builder<'a> {
             tex = self.pass(Op::Blur, &[tex], size, &[axis, reach], &s);
         }
         tex
+    }
+
+    /// Where edges are, and as far around them as sharpening with this radius, in
+    /// pixels, changes the picture.
+    fn find_edges(&mut self, picture: TexId, radius: f32, b: &BlurSharpen) -> TexId {
+        // Wide enough that single grains do not count.
+        let wide = radius.max(1.2);
+        let soft = self.blur(picture, [wide; 3]);
+        let found = self.pass(
+            Op::Steps,
+            &[soft],
+            self.size(),
+            &[],
+            &[wide, b.sharpen_edges],
+        );
+        self.blur(found, [wide * 1.5; 3])
     }
 
     fn upsample(&mut self, tex: TexId) -> TexId {

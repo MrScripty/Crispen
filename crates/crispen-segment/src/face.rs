@@ -34,7 +34,7 @@ pub struct Face {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum FacePart {
     /// Everything from the hairline to the chin.
     Face,
@@ -42,6 +42,30 @@ pub enum FacePart {
     Skin,
     Eyes,
     Lips,
+    Forehead,
+    /// Where blush goes.
+    Cheeks,
+    Chin,
+    /// Between the eyes and the brows.
+    Eyelids,
+    UnderEyes,
+    /// What is bright and has little color between the lips.
+    Teeth,
+}
+
+impl FacePart {
+    pub const ALL: [Self; 10] = [
+        Self::Face,
+        Self::Skin,
+        Self::Eyes,
+        Self::Lips,
+        Self::Forehead,
+        Self::Cheeks,
+        Self::Chin,
+        Self::Eyelids,
+        Self::UnderEyes,
+        Self::Teeth,
+    ];
 }
 
 /// Something that finds faces, like [`FaceModel`].
@@ -280,10 +304,68 @@ impl Face {
             mixtures.fold(0.0, f32::max)
         };
 
+        // Strongest in the middle and gone at the rim, as makeup is put on.
+        let soft = |p, c, [w, h]: [f32; 2]| {
+            let [x, y]: [f32; 2] = local(p, c);
+            let inside = 1.0 - ((x / w).hypot(y / h) - 0.25) / 0.75;
+            let t = inside.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let both = |f: &dyn Fn([f32; 2], [f32; 2]) -> f32| f(eye_a, mouth_a).max(f(eye_b, mouth_b));
+        // Near an eye, `y` further down the face.
+        let by_eye = |p, y: f32, size| {
+            both(&|e, _| {
+                let [x, own] = local(e, eyes);
+                soft(p, at(x, own + y), size)
+            })
+        };
+        let cheeks = |p| {
+            both(&|e, m| {
+                let middle = mid(e, m);
+                // The cheek that is turned away looks narrower.
+                let out = local(middle, nose);
+                let width = (out[0].hypot(out[1]) * 0.95).clamp(0.12, 0.5);
+                let [x, y] = local(middle, eyes);
+                soft(p, at(x + out[0] * 0.3, y + 0.02), [width, 0.42])
+            })
+        };
+        let usual = tone(color(places[2]))[1].max(tone(color(places[3]))[1]);
+        let usual = [usual.max(0.05), skins[skins.len() / 2][0]];
+        let like_teeth = |p| {
+            let [y, r, _] = tone(color(p));
+            let pale = ((0.75 - r / usual[0]) / 0.3).clamp(0.0, 1.0);
+            pale * ((y / usual[1] - 0.45) / 0.25).clamp(0.0, 1.0)
+        };
+
         let value = |i: usize| {
             let [x, y] = [i % GRID, i / GRID].map(|v| (v as f32 + 0.5) / GRID as f32);
             let p = [x * aspect, y];
+            let on_skin = |v: f32| match v * whole(p) {
+                0.0 => 0.0,
+                v => v * like_skin(p),
+            };
             match part {
+                FacePart::Forehead => {
+                    // Hair that falls into it is often a darker shade of skin.
+                    let light = tone(color(p))[0] / skins[skins.len() / 2][0].max(0.02);
+                    let bare = ((light - 0.6) / 0.2).clamp(0.0, 1.0);
+                    on_skin(soft(p, at(side, -0.62), [1.0, 0.5]) * bare)
+                }
+                FacePart::Cheeks => on_skin(cheeks(p) * (1.0 - eye(p, 0.05))),
+                FacePart::Chin => {
+                    on_skin(soft(p, at(side * 0.5, 1.42), [0.6, 0.4]) * (1.0 - lips(p, 0.05)))
+                }
+                // Makeup may already have another color than skin.
+                FacePart::Eyelids => {
+                    by_eye(p, -0.16, [0.44, 0.24]) * (1.0 - by_eye(p, 0.03, [0.3, 0.14]))
+                }
+                FacePart::UnderEyes => {
+                    on_skin(by_eye(p, 0.24, [0.42, 0.2]) * (1.0 - by_eye(p, 0.0, [0.3, 0.14])))
+                }
+                FacePart::Teeth => match lips(p, -0.02) {
+                    0.0 => 0.0,
+                    v => v * like_teeth(p),
+                },
                 FacePart::Face => whole(p),
                 FacePart::Eyes => eye(p, 0.0),
                 FacePart::Lips => lips(p, 0.0),
@@ -345,6 +427,35 @@ mod tests {
             ] {
                 let got = [&all, &bare, &eyes, &lips].map(|v| look(v, x, y));
                 assert_eq!(got, want, "{x} {y} {turn}");
+            }
+        }
+        // The smaller parts, upright and lying. A mouth that shows its teeth.
+        let smile = |p: [f32; 2]| match p {
+            [x, y] if (x - 1.0).abs() < 0.03 && (y - 0.55).abs() < 0.006 => [0.8, 0.79, 0.72],
+            [x, y] if (x - 1.0).abs() < 0.05 && (y - 0.55).abs() < 0.015 => [0.6, 0.25, 0.25],
+            _ => skin(p),
+        };
+        let lying_smile = |p: [f32; 2]| smile([1.0 + (p[1] - 0.5), 0.5 - (p[0] - 1.0)]);
+        for (part, inside, outside) in [
+            (FacePart::Forehead, [1.0, 0.385], [1.0, 0.45]),
+            (FacePart::Cheeks, [0.935, 0.5], [1.0, 0.5]),
+            (FacePart::Cheeks, [1.065, 0.5], [1.0, 0.63]),
+            (FacePart::Chin, [1.0, 0.588], [1.0, 0.55]),
+            (FacePart::Eyelids, [0.95, 0.43], [0.95, 0.455]),
+            (FacePart::UnderEyes, [1.05, 0.475], [1.05, 0.45]),
+            (FacePart::Teeth, [1.0, 0.55], [1.0, 0.562]),
+            (FacePart::Teeth, [1.0, 0.55], [1.0, 0.5]),
+        ] {
+            let upright = face.outline(part, aspect, &smile);
+            let turned = lying.outline(part, aspect, &lying_smile);
+            let turn = |[x, y]: [f32; 2]| at(&turned, 1.0 - (y - 0.5), 0.5 + (x - 1.0));
+            for (v, [x, y]) in [(&upright, inside), (&upright, outside)] {
+                let want = [x, y] == inside;
+                let found = [at(v, x, y), turn([x, y])];
+                let right = found
+                    .iter()
+                    .all(|v| if want { *v > 0.7 } else { *v < 0.05 });
+                assert!(right, "{part:?} at {x} {y}: {found:?}");
             }
         }
         // Hair over the face is no skin.

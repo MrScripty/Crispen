@@ -793,6 +793,26 @@ fn the_camera_blurs_and_cells_hide() {
 }
 
 #[test]
+fn a_lens_is_tilted_below_what_fits_in_the_palette() {
+    let Some(mut d) = Desk::new("tilt") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.shell.app.secondary = 7;
+    d.drag([1042.0, 863.0], [1080.0, 863.0]);
+    assert!(d.grade().lens_blur.radius > 0.01);
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -10.0;
+    d.settle();
+    d.click(985.0, 934.0);
+    d.settle();
+    d.shot("37-tilted-lens");
+    let lens = d.grade().lens_blur;
+    assert!(lens.tilt && !lens.by_depth, "{lens:?}");
+}
+
+#[test]
 fn dead_pixels_are_found_and_marked() {
     let Some(mut d) = Desk::new("dead-pixels") else {
         return;

@@ -2379,6 +2379,16 @@ fn depth_selects_and_relights() {
     assert!((level(&ball_sharp, 40, 50) - 0.5).abs() < 0.01);
     let wall_sharp = blurred(0.0);
     assert!(level(&wall_sharp, 50, 50) < 0.75 && level(&wall_sharp, 5, 50) > 0.88);
+    // A tilted lens needs no depth, but depth comes first.
+    let both = |by_depth, tilt| {
+        let g = edited(|c| {
+            (c.lens_blur.radius, c.lens_blur.focus) = (0.05, 1.0);
+            (c.lens_blur.by_depth, c.lens_blur.tilt) = (by_depth, tilt);
+        });
+        render_of(&g, 0, &line)
+    };
+    assert_eq!(max_error(&both(true, true), &ball_sharp), 0.0);
+    assert!(max_error(&both(false, true), &ball_sharp) > 0.01);
 
     let lit = |kind, position, height| {
         edited(|c| {
@@ -3203,4 +3213,134 @@ fn bands_become_gradients_and_grain_stays() {
         assert!((out.at(120, 479)[2] - src.at(120, 479)[2]).abs() < 0.005);
         assert!((out.at(120, 480)[2] - 0.2).abs() < 0.005);
     }
+}
+
+/// A soft edge in grain: the edge gets steeper, and the grain stays as it is.
+#[test]
+fn lights_stand_out_of_a_blur_but_bright_areas_do_not_change() {
+    let level = |o: &Image, x: usize, y: usize| o.pixels[y * 200 + x][1];
+    let mut image = Image::new(200, 100);
+    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+        let (x, y) = (i % 200, i / 200);
+        let light = x.abs_diff(50) < 2 && y.abs_diff(50) < 2;
+        let v = if light || x >= 100 { 0.95 } else { 0.2 };
+        *pixel = [v, v, v, 1.0];
+    }
+    // The stronger blur works on a smaller picture.
+    for radius in [0.08, 0.3] {
+        let blurred = |highlights| {
+            let g = edited(|c| {
+                (c.lens_blur.radius, c.lens_blur.highlights) = (radius, highlights);
+            });
+            srgb(&g, &image)
+        };
+        let (plain, more) = (blurred(0.0), blurred(0.8));
+        let over = |o| level(o, 50, 50) - 0.2;
+        assert!(over(&more) > 3.0 * over(&plain), "{}", over(&more));
+        for (x, v) in [(170, 0.95), (5, 0.2)] {
+            assert!(
+                (level(&more, x, 50) - v).abs() < 2e-3,
+                "{}",
+                level(&more, x, 50)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tilted_lens_is_sharp_along_a_line() {
+    let level = |o: &Image, x: usize, y: usize| o.pixels[y * 100 + x][1];
+    // Thin lines, whose contrast tells how sharp a row or column is.
+    let lines = |across: bool| {
+        let mut image = Image::new(100, 100);
+        for (i, pixel) in image.pixels.iter_mut().enumerate() {
+            let along = if across { i % 100 } else { i / 100 };
+            let v = if along % 4 == 0 { 0.8 } else { 0.2 };
+            *pixel = [v, v, v, 1.0];
+        }
+        image
+    };
+    let tilted = |angle: f32, image: &Image| {
+        let g = edited(|c| {
+            let l = &mut c.lens_blur;
+            (l.radius, l.tilt, l.tilt_center) = (0.06, true, [0.5, 0.4]);
+            (l.tilt_angle, l.tilt_sharp, l.tilt_fade) = (angle, 0.1, [0.2, 0.4]);
+        });
+        srgb(&g, image)
+    };
+    let upright = lines(true);
+    let o = tilted(0.0, &upright);
+    let contrast = |y| level(&o, 48, y) - level(&o, 50, y);
+    let whole = level(&upright, 48, 0) - level(&upright, 50, 0);
+    for y in [32, 40, 48] {
+        assert!(
+            (contrast(y) - whole).abs() < 1e-3,
+            "row {y}: {}",
+            contrast(y)
+        );
+    }
+    // It fades twice as fast above the line as below it.
+    assert!(contrast(5) < 0.1 * whole && contrast(95) < 0.1 * whole);
+    assert!(
+        contrast(18) < 0.5 * contrast(62),
+        "{} {}",
+        contrast(18),
+        contrast(62)
+    );
+
+    // Turned by a quarter, the line goes down the picture, and what was below is left.
+    let o = tilted(90.0, &lines(false));
+    let contrast = |x| level(&o, x, 48) - level(&o, x, 50);
+    assert!((contrast(50) - whole).abs() < 1e-3);
+    assert!(
+        contrast(82) < 0.5 * contrast(28),
+        "{} {}",
+        contrast(82),
+        contrast(28)
+    );
+}
+
+#[test]
+fn only_edges_are_sharpened() {
+    let (w, h) = (160u32, 90u32);
+    let noise = |x: u32, y: u32| {
+        let n =
+            (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+        ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0 - 0.5
+    };
+    let image = Image::from_fn(w, h, |x, y| {
+        let edge = ((x as f32 - 80.0) / 3.0).clamp(-1.0, 1.0) * 0.15;
+        let v = 0.45 + edge + noise(x, y) * 0.06;
+        [v, v, v, 1.0]
+    });
+    let sharpened = |edges: f32| {
+        let graph = edited(|c| {
+            (c.blur.sharpen, c.blur.sharpen_radius) = (2.0, 2.0 / h as f32);
+            c.blur.sharpen_edges = edges;
+        });
+        working(&graph, &image)
+    };
+    let (all, only) = (sharpened(0.0), sharpened(0.15));
+    // Grain in the flat part, as its spread.
+    let spread = |i: &Image| {
+        let all: Vec<f32> = (10..80)
+            .flat_map(|y| (10..60).map(move |x| i.at(x, y)[1]))
+            .collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        (all.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / all.len() as f32).sqrt()
+    };
+    // Mean height of the overshoot beside the edge.
+    let step = |i: &Image| {
+        let side = |x: u32| (10..80).map(|y| i.at(x, y)[1]).sum::<f32>() / 70.0;
+        side(83) - side(77)
+    };
+    let (grain, height) = (spread(&image), step(&image));
+    assert!(spread(&all) > grain * 2.0);
+    assert!(
+        (spread(&only) / grain - 1.0).abs() < 0.02,
+        "{} {grain}",
+        spread(&only)
+    );
+    let gained = (step(&only) - height) / (step(&all) - height);
+    assert!(gained > 0.85, "{gained}");
 }

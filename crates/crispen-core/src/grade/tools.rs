@@ -1698,6 +1698,9 @@ params! {
         sharpen_mix: f32 = 1.0,
         /// Differences below this level are left alone.
         coring: f32 = 0.0,
+        /// Sharpen only edges where the level changes by at least about this much, 0..1.
+        /// Grain, noise and flat areas stay as they are. 0 sharpens everything.
+        sharpen_edges: f32 = 0.0,
     }
 }
 
@@ -2295,7 +2298,7 @@ params! {
         /// Radius of the discs as a fraction of the picture's height; with depth,
         /// of what is half the range of depths away from the focus.
         radius: f32 = 0.0,
-        /// 0..1, makes bright lights stand out more.
+        /// 0..1, makes bright lights stand out more from what is darker around them.
         highlights: f32 = 0.0,
         /// Blades of the aperture, which give the discs corners. Below 3 it is round.
         blades: u32 = 0,
@@ -2317,6 +2320,18 @@ params! {
         focus: f32 = 0.8,
         /// How far from the focus things still are sharp.
         sharp: f32 = 0.05,
+        /// Without a known depth: sharp along a line and blurred away from it, as if
+        /// the picture were a small model. `by_depth` comes first.
+        tilt: bool = false,
+        /// A place on that line, in fractions of the picture.
+        tilt_center: [f32; 2] = [0.5, 0.5],
+        /// Turns the line clockwise, in degrees; 0 is level.
+        tilt_angle: f32 = 0.0,
+        /// Half the width of the sharp band as a fraction of the picture's height.
+        tilt_sharp: f32 = 0.04,
+        /// From the band to the full blur, above and below the line, as fractions of
+        /// the picture's height. It grows evenly, as behind a tilted lens.
+        tilt_fade: [f32; 2] = [0.6, 0.6],
     }
 }
 

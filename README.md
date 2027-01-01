@@ -93,9 +93,9 @@ and everything runs on the CPU.
   that follow what is under them, also in perspective, and change their outline over
   time; objects selected with a click and
   followed through the shot, also after they were hidden, with a network for the edge of
-  hair; the skin, eyes or lips of a
-  face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
-  matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
+  hair; the skin, eyes, lips, forehead, cheeks, chin, eyelids or teeth of a face, or what
+  is under its eyes, one at a time or several retouched in one step; mattes from other
+  files, OpenEXR layers and Cryptomattes; keys and matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
   in keys, objects and depth; a key as the transparency of the finished picture; a
   range of depth
 - **Light** a sun or a lamp that follows the shapes in the picture; rays of light out of
@@ -112,9 +112,10 @@ and everything runs on the CPU.
   optionally with a neural network;
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
-  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
+  also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
-  anamorphic and mirror lenses, also by depth; the blur of a camera that moves, zooms or
+  anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a mosaic of squares or hexagons that hides faces and number plates
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
   flicker and gate weave, with looks to start from
@@ -206,9 +207,9 @@ made. It adds about 7 ms to a frame at HD and 20 ms at UHD.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. With nothing else on the card, following went through 17 to
+same one a few hundredths. With little else on the card, following went through 20 to
 21 frames of a UHD clip per second, or 7 with the larger network, while Resolve's Magic
-Mask did 26 to 27, or about 13 when set to Better. Depth took a twentieth of a second a
+Mask did 27, or about 13 when set to Better. Depth took a twentieth of a second a
 frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
 it went through 4 to 5 frames per second. Without a graphics card the first click takes
@@ -305,7 +306,8 @@ Linux; `CRISPEN_BRAW` names another one.
   wrong, click again there and continue.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
   the picture. They hold while both eyes can be seen. Retouching smooths skin,
-  brightens eyes and colors lips; it does not reshape a face or remove single marks,
+  brightens eyes, colors lips, cheeks and eyelids, takes off shine and whitens teeth; it
+  does not reshape a face or remove single marks,
   and something in front of the face, such as a microphone, can be smoothed too.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
@@ -592,7 +594,9 @@ three, Light Flicker:
 
 Lens blur averages linear light, as a lens does, and the discs have smooth edges.
 Resolve averages the encoded signal and offers its Highlights slider to make up for
-the bright lights that this loses. Crispen has no counterpart for its shapes such as
+the bright lights that this loses. In both, highlights make lights stand out and leave
+large bright areas as they are. With a tilted focus, the blur grows evenly away from the
+sharp band, as in Resolve's Tilt-Shift Blur. Crispen has no counterpart for its shapes such as
 hearts, or for blurring the colors apart.
 
 Window trackers followed a flat sign through five made-up clips of 960×540 and 40
