@@ -473,11 +473,17 @@ fn a_face_is_followed_also_where_it_is_missed() {
     let skin = matte(&mut s, t, 0);
     assert!(skin.at(80, 90)[0] > 0.9 && skin.at(70, 85)[0] < 0.1);
 
-    // Skin, eyes and lips in one step, each in a node of its own.
-    let (job, nodes) = s.retouch_face(t, 0, None, [0, 0]).unwrap();
+    // Several parts in one step, each in a node of its own.
+    let parts = [FacePart::Skin, FacePart::Eyes, FacePart::Cheeks];
+    assert!(s.retouch_face(t, 0, None, [0, 0], &[]).is_err());
+    let (job, nodes) = s.retouch_face(t, 0, None, [0, 0], &parts).unwrap();
     assert_eq!(finish(job).done, 1);
     let graph = &s.project().grade(t).unwrap().graph;
-    let masks = nodes.map(|n| graph.corrector(n).unwrap().object.mask.clone());
+    let masks = nodes
+        .iter()
+        .map(|n| &graph.corrector(*n).unwrap().object.mask);
+    let masks: Vec<_> = masks.cloned().collect();
+    assert_eq!(graph.node(nodes[2]).unwrap().label, "Cheeks");
     assert!(masks.iter().all(|m| s.masks().get(t.clip, m, 0).is_some()));
     assert!(s.undo());
     assert_eq!(s.project().grade(t).unwrap().graph.nodes.len(), 1);

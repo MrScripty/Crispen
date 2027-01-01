@@ -60,9 +60,11 @@ crispen-rpc call get_exports
 - A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
   the picture; for an object or depth range that is `post_filter`. A noisy key: raise
   `pre_filter` first. For the hair of a person or animal turn on `object.hair`.
-- `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
-  shot. `retouch_face` adds a node for each of the three with a light retouch;
-  change its strength with `skin.amount` in the first. Keep it subtle.
+- `select_face` limits a node to part of a face on the whole shot: `skin`, `eyes`,
+  `lips`, `forehead`, `cheeks`, `chin`, `eyelids`, `under-eyes` or `teeth`.
+  `retouch_face` adds a node with a light retouch for each of the `parts` you name, or
+  for the first three; change its strength with `skin.amount` in the first. Keep it
+  subtle.
 - `match_clip` brings a shot close to another one. Pick frames that show the same
   things; where they differ much it changes little, so finish by eye. For a look over
   several shots, put them in a group (`update_clip`) and grade with `scope`

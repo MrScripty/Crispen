@@ -18,6 +18,8 @@ use crispen::core::grade::{
 use crispen::core::{ColorSpace, DeadPixel, Sizing};
 use crispen::io::{StillFormat, VideoFormat, encode_rgba8, ffmpeg_available};
 use crispen::scene3d::{Object, SceneCamera};
+#[cfg(feature = "objects")]
+use crispen::segment::FacePart;
 use crispen::{
     CUT_THRESHOLD, ExportFormat, ExportRequest, Eyes, FrameOptions, FrameView, Level, LightInfo,
     NodePlacement, Rendered, Scope, ScopeKind, Session, Target, TrackMotions, plot,
@@ -155,7 +157,7 @@ methods! {
     };
     /// Follow a node's selected object from a frame that has its outline to another frame, forward or backward. Takes about a twentieth of a second a frame with a graphics card, seconds without; when `state` is still `running` in the answer, follow it with `get_object`. If the object goes out of sight, the frames after it are searched for it: `missed` counts them, and once it is found the frames between get an empty outline. `lost` means it was not found again after frame `reached`; frames after that are left ungraded by this node. Check the first frames after a gap with `view_frame`, since somebody in the same clothes can be taken for the person.
     job track_object(TrackObject) = |s, p| Ok(s.track_object(target(p.clip, p.scope), p.node, p.from, p.to)?);
-    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes` or `lips`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame` (default: `from`), or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
+    /// Limit a node to part of a face on frames `from` to `to` (default: the frames in use): `face`, `skin` (without eyes, brows and lips), `eyes`, `lips`, `forehead`, `cheeks`, `chin`, `eyelids`, `under-eyes` or `teeth`. Of several faces it takes the one at `place`, `[x, y]` in fractions of the picture, on `frame` (default: `from`), or the largest there. Then grade as usual, for example `skin.amount` on skin or more `gain` on eyes. Takes a fraction of a second a frame; when `state` is still `running` in the answer, follow it with `get_object`.
     job select_face(SelectFace) = |s, p| {
         let info = s.media_info(p.clip)?;
         let [first, last] = s.project().clip(p.clip)?.span(info.frames);
@@ -164,13 +166,17 @@ methods! {
         let part = parse(p.part.into())?;
         Ok(s.select_face(target(p.clip, p.scope), p.node, part, frame, p.place, range)?)
     };
-    /// Retouch a face on frames `from` to `to` (default: the frames in use) in one step. Adds three nodes named Skin, Eyes and Lips behind the others that smooth the skin, brighten the eyes and give the lips more color, a little of each; `nodes` in the answer has their ids. Change them with `adjust_node`: `skin.amount` (0 to 1), `skin.size` for larger blemishes, `skin.texture` for pores. Which face is as in `select_face`. When `state` is still `running`, follow it with `get_object` on the first node. If no face was found, `undo` takes the nodes away again.
+    /// Retouch a face on frames `from` to `to` (default: the frames in use) in one step. Adds a node for each of `parts` behind the others, named after it, and `nodes` in the answer has their ids in this order. Each changes its part a little: smooths `skin` and `under-eyes` (also brighter), brightens `eyes`, gives `lips` more color and `cheeks` blush, darkens `eyelids` like eye shadow, takes shine off `forehead` and `chin`, and whitens `teeth`. Change them with `adjust_node`: `skin.amount` (0 to 1), `skin.size` for larger blemishes, `skin.texture` for pores. Which face is as in `select_face`. When `state` is still `running`, follow it with `get_object` on the first node. If no face was found, `undo` takes the nodes away again.
     edit retouch_face(RetouchFace) = |s, p| {
         let info = s.media_info(p.clip)?;
         let [first, last] = s.project().clip(p.clip)?.span(info.frames);
         let frame = p.frame.or(p.from).unwrap_or(first);
         let range = [p.from.unwrap_or(first.min(frame)), p.to.unwrap_or(last.max(frame))];
-        let (job, nodes) = s.retouch_face(target(p.clip, p.scope), frame, p.place, range)?;
+        let parts = match p.parts {
+            Some(names) => names.into_iter().map(|n| parse(n.into())).collect::<Result<_, _>>()?,
+            None => vec![FacePart::Skin, FacePart::Eyes, FacePart::Lips],
+        };
+        let (job, nodes) = s.retouch_face(target(p.clip, p.scope), frame, p.place, range, &parts)?;
         data(json!({"nodes": nodes, "state": job.status().state}))
     };
     /// Which frames have an outline of a node's object, as first and last, and how its latest selection or tracking went.
@@ -1242,6 +1248,8 @@ params! {
         frame: Option<u32>,
         place: Option<[f32; 2]>,
         from: Option<u32>, to: Option<u32>,
+        /// Default: `skin`, `eyes` and `lips`.
+        parts: Option<Vec<String>>,
     }
     FindDepth { clip: u32, from: Option<u32>, to: Option<u32>, }
     StopDepth { clip: u32, #[serde(default)] forget: bool, }

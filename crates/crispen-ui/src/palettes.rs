@@ -2479,10 +2479,29 @@ impl App {
             self.playing = None;
             let range = [first.min(from), last.max(from)];
             self.act(move |a, s| {
-                let (_, nodes) = s.retouch_face(t, from, None, range)?;
+                let parts = [FacePart::Skin, FacePart::Eyes, FacePart::Lips];
+                let (_, nodes) = s.retouch_face(t, from, None, range, &parts)?;
                 a.node = nodes[0];
                 Ok(())
             });
+        }
+        const OTHERS: [(&str, FacePart); 6] = [
+            ("Forehead", FacePart::Forehead),
+            ("Cheeks", FacePart::Cheeks),
+            ("Chin", FacePart::Chin),
+            ("Eyelids", FacePart::Eyelids),
+            ("Under the eyes", FacePart::UnderEyes),
+            ("Teeth", FacePart::Teeth),
+        ];
+        let names = || OTHERS.map(|o| o.0.to_owned()).to_vec();
+        let list = row.column(1, 2, 6.0);
+        if let Some(i) = ui.dropdown(list, "face part", "Another part of the face", names, None)
+            && !running
+        {
+            self.playing = None;
+            let range = [first.min(from), last.max(from)];
+            let part = OTHERS[i].1;
+            self.act(move |_, s| s.select_face(t, node, part, from, None, range).map(drop));
         }
         r.take_top(12.0);
         r.w = r.w.min(460.0);
