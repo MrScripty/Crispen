@@ -200,6 +200,9 @@ Video is decoded by an FFmpeg process that stays a few frames ahead. Its YUV
 planes go straight to the GPU and are converted there. Exports go the other way:
 the GPU packs the planes for the encoder (`to_yuv`, tested against
 `YuvFormat::encode`), and rendering, reading back and encoding overlap.
+Camera files store most frames as changes from earlier ones, so going back would start
+at a key frame for each. Instead a stretch of frames is kept and handed out in reverse,
+while the next process works on the stretch before.
 
 An FFmpeg process of 4K HEVC keeps one to two gigabytes. All decoders of a program
 share a budget of a sixteenth of the memory (`crispen-io/src/running.rs`): the ones
