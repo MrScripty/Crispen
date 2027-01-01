@@ -126,7 +126,10 @@ crispen-rpc call get_exports
 - `texture` makes one size of structure weaker or stronger and leaves edges alone. For
   skin: `{"fine": -0.4, "small": -0.3}`, best with a key or a window. `strength` says
   how much contrast is still texture; raise it when little happens. The sizes belong to
-  the picture: `tiny` does not show in one much smaller than HD.
+  the picture: `tiny` does not show in one much smaller than HD. With `"apart": true`
+  these change only brightness, and `color` (six sizes, from tiny to rough) with
+  `color_strength` changes colors: `{"apart": true, "color_strength": 0.3, "color": [0,
+  0, 0, -0.5, -0.5, 0]}` evens out red blotches and keeps pores.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

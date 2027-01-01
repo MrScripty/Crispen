@@ -152,6 +152,8 @@ pub struct App {
     pub light_tool: usize,
     /// Which tools the right half of the detail palette shows.
     pub detail_tool: usize,
+    /// The sliders for texture show what happens to color, not to brightness.
+    pub texture_color: bool,
     pub ghost: usize,
     pub info: usize,
     pub(crate) channel: usize,
@@ -299,6 +301,7 @@ impl App {
             framing: 0,
             light_tool: 0,
             detail_tool: 0,
+            texture_color: false,
             ghost: 0,
             info: 0,
             channel: 0,

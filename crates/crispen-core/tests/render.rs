@@ -3187,6 +3187,62 @@ fn texture_changes_by_its_size_and_leaves_edges() {
 }
 
 #[test]
+fn texture_of_color_changes_without_brightness_or_hue() {
+    // Small squares that differ in color only, and on the right in brightness only.
+    let src = Image::from_fn(400, 1080, |x, y| {
+        let side = if (x / 2 + y / 2) % 2 == 0 { 1.0 } else { -1.0 };
+        let (red, blue) = (0.03 * side, -0.02 * side);
+        let green = -(0.2126 * red + 0.0722 * blue) / 0.7152;
+        if x < 200 {
+            [0.5 + red, 0.5 + green, 0.5 + blue, 1.0]
+        } else {
+            let v = 0.5 + 0.02 * side;
+            [v, v, v, 1.0]
+        }
+    });
+    let render = |f: fn(&mut Texture)| {
+        let c = edited(|c| {
+            c.color_space = Some(ColorSpace::SRGB);
+            f(&mut c.texture);
+        });
+        srgb(&c, &src)
+    };
+    let step = |i: &Image, x: u32| {
+        let (a, b) = (i.at(x, 500), i.at(x + 2, 500));
+        [0, 1, 2].map(|c| a[c] - b[c])
+    };
+    let light = |d: [f32; 3]| 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
+    let before = [step(&src, 100), step(&src, 300)];
+
+    let calm = render(|t| {
+        (t.apart, t.color_strength) = (true, 0.6);
+        (t.color[0], t.color[1], t.color[2]) = (-1.0, -1.0, -1.0);
+    });
+    let (color, grey) = (step(&calm, 100), step(&calm, 300));
+    assert!(color[0].abs() < 0.3 * before[0][0].abs(), "{color:?}");
+    assert!(light(color).abs() < 1e-3, "{color:?}");
+    assert!((grey[0] / before[1][0] - 1.0).abs() < 0.01, "{grey:?}");
+
+    let vivid = render(|t| (t.apart, t.color_strength, t.color[0]) = (true, 0.6, 0.5));
+    let color = step(&vivid, 100);
+    assert!(color[0] / before[0][0] > 1.3, "{color:?}");
+    assert!(light(color).abs() < 1e-3, "{color:?}");
+    // Red and blue grow by the same share, so the hue stays.
+    let (own, was) = (color[2] / color[0], before[0][2] / before[0][0]);
+    assert!((own / was - 1.0).abs() < 0.02, "{own} {was}");
+
+    // The other way round.
+    let flat = render(|t| (t.apart, t.tiny, t.fine, t.small) = (true, -1.0, -1.0, -1.0));
+    let (color, grey) = (step(&flat, 100), step(&flat, 300));
+    assert!((color[0] / before[0][0] - 1.0).abs() < 0.01, "{color:?}");
+    assert!(grey[0].abs() < 0.3 * before[1][0].abs(), "{grey:?}");
+
+    // The sizes of color do nothing until they are asked for.
+    let same = render(|t| t.color = [-1.0; 6]);
+    assert_eq!(step(&same, 100), step(&render(|_| ()), 100));
+}
+
+#[test]
 fn bands_become_gradients_and_grain_stays() {
     // A sky from one brightness to another, smooth on the left, with faint grain on the
     // right, above an edge; all rounded to 8 bits.

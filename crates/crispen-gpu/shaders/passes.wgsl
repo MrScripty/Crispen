@@ -329,18 +329,44 @@ fn texture_change(d: vec3<f32>, amount: f32, power: f32, reach: f32) -> vec3<f32
     return d * p * held * held;
 }
 
+// Both differences in color change by the same share, which keeps hues.
+fn texture_change_apart(d: vec3<f32>, amount: vec2<f32>, power: vec2<f32>, reach: vec2<f32>) -> vec3<f32> {
+    let far = vec2<f32>(abs(d.x), max(length(d.yz), 1e-9));
+    let u = clamp(far / reach, vec2<f32>(1e-6), vec2<f32>(1.0));
+    let t = min(4.0 * u, vec2<f32>(1.0));
+    let held = select(t * (t - 2.0), vec2<f32>(1.0), amount <= vec2<f32>(0.0));
+    return d * ((pow(u, power) - 1.0) * held * held).xyy;
+}
+
+const SPREAD = vec2<f32>(1.5748, 1.8556);
+
+@compute @workgroup_size(8, 8)
+fn opponent(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let c = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let y = dot(LUMA, c);
+    put(id, vec4<f32>(y, (c.rb - y) / SPREAD, 1.0));
+}
+
+fn texture_power(amount: f32) -> f32 {
+    return select(-0.9 * pow(abs(amount), 0.6), -4.0 * amount, amount <= 0.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn texture_band(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let at = vec2<i32>(id.xy);
     let own = textureLoad(t0, at, 0).rgb;
     let amount = A.f0.x;
+    let apart = A.u1.x != 0u;
+    var color = vec2<f32>(0.0, 1.0);
+    if apart { color = p2(A.u0.y + u32(4 * TEXTURE_SIDE)); }
     var sum = vec3<f32>(0.0);
-    if amount != 0.0 {
+    if amount != 0.0 || color.x != 0.0 {
         let first = A.u0.y + (id.xy % 2u) * u32(2 * TEXTURE_SIDE);
         // How far the weights reach after this many levels.
         let reach = array<i32, 3>(4, 10, TEXTURE_REACH)[A.u0.x];
-        let power = select(-0.9 * pow(abs(amount), 0.6), -4.0 * amount, amount < 0.0);
+        let power = vec2<f32>(texture_power(amount), texture_power(color.x));
         let middle = at << vec2<u32>(A.u0.x);
         for (var j = -reach; j <= reach; j++) {
             let v = p2(first.y + u32(2 * (j + TEXTURE_REACH)));
@@ -349,7 +375,12 @@ fn texture_band(@builtin(global_invocation_id) id: vec3<u32>) {
                 let w = u.x * v.x - u.y * v.y;
                 if w == 0.0 { continue; }
                 let d = load(t1, middle + vec2<i32>(i, j)).rgb - own;
-                sum += w * texture_change(d, amount, power, A.f0.y);
+                if apart {
+                    let reaches = vec2<f32>(A.f0.y, color.y);
+                    sum += w * texture_change_apart(d, vec2<f32>(amount, color.x), power, reaches);
+                } else {
+                    sum += w * texture_change(d, amount, power.x, A.f0.y);
+                }
             }
         }
     }
@@ -365,12 +396,16 @@ fn texture_band(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if A.u0.w != 0u {
-        let y = dot(LUMA, own);
+        let y = select(dot(LUMA, own), own.x, apart);
         let t = clamp((y - vec2<f32>(A.f1.y, A.f1.z)) * 5.0 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
         let above = t * t * (3.0 - 2.0 * t);
         let part = A.f0.z * (1.0 - above.x)
             + above.x * (A.f0.w * (1.0 - above.y) + A.f1.x * above.y);
         sum = own + part * sum;
+        if apart {
+            let c = sum.yz * SPREAD;
+            sum = sum.x + vec3<f32>(c.x, -(LUMA.x * c.x + LUMA.z * c.y) / LUMA.y, c.y);
+        }
     }
     put(id, vec4<f32>(sum, 1.0));
 }

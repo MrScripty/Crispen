@@ -124,6 +124,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("bands", |c| c.repair.bands = 0.004),
         ("texture, one size", |c| c.texture.small = -0.5),
+        ("texture, all sizes, color apart", |c| {
+            let t = &mut c.texture;
+            t.apart = true;
+            (t.tiny, t.fine, t.small) = (-0.5, 0.3, -0.2);
+            (t.medium, t.coarse, t.rough) = (0.3, 0.2, 0.3);
+            t.color = [-1.0, -0.8, -0.6, -0.4, -0.3, -0.2];
+        }),
         ("texture, all sizes", |c| {
             let t = &mut c.texture;
             (t.tiny, t.fine, t.small) = (0.3, 0.3, 0.3);
