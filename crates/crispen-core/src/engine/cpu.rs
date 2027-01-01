@@ -307,9 +307,10 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             }
             Op::Retouch => {
                 let (g, fine, even) = (at(0), at(1), at(2));
+                let edge = (soft(3)[0] * 2.5).min(1.0);
                 let o = std::array::from_fn(|c| {
                     let smooth = even[c] + (g[c] - fine[c]) * p.f[1];
-                    mix(g[c], smooth, p.f[0])
+                    mix(g[c], smooth, p.f[0] * (1.0 - edge))
                 });
                 with_alpha(o, g[3])
             }
