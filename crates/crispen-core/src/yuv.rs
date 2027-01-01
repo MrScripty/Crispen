@@ -18,7 +18,7 @@ pub struct YuvFormat {
     /// Weights of red and blue in luma.
     pub weights: [f32; 2],
     /// Cb and Cr alternate in one plane, and all values are in the high bits of
-    /// their words, as card encoders take them (P010). Only for writing.
+    /// their words, as video units of graphics cards have them (NV12 and P010).
     pub paired: bool,
 }
 
@@ -80,6 +80,14 @@ impl YuvFormat {
         ]
     }
 
+    /// How far values are above the lowest bits of their words.
+    pub fn raised(&self) -> u32 {
+        match self.paired && self.depth > 8 {
+            true => 16 - self.depth,
+            false => 0,
+        }
+    }
+
     /// Bytes of one frame.
     pub fn bytes(&self, w: usize, h: usize) -> usize {
         let [cw, ch] = self.chroma_size(w, h);
@@ -116,15 +124,22 @@ impl YuvFormat {
         let wide = self.depth > 8;
         let step = if wide { 2 } else { 1 };
         let (luma, chroma) = data.split_at(w * h * step);
-        let (cb, cr) = chroma.split_at(cw * ch * step);
-        let row = |plane: &[u8], width: usize, y: usize, out: &mut [f32]| {
-            let bytes = &plane[y * width * step..][..width * step];
+        // Where the two start, and from one value to the next.
+        let (cr_at, apart) = match self.paired {
+            true => (step, 2),
+            false => (cw * ch * step, 1),
+        };
+        let (cb, cr) = (chroma, &chroma[cr_at.min(chroma.len())..]);
+        let raised = self.raised();
+        let row = |plane: &[u8], apart: usize, y: usize, out: &mut [f32]| {
+            let values = &plane[y * out.len() * apart * step..];
             if wide {
-                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
-                    *o = u16::from_le_bytes(*b) as f32;
+                let values = values.as_chunks::<2>().0.iter().step_by(apart);
+                for (o, b) in out.iter_mut().zip(values) {
+                    *o = (u16::from_le_bytes(*b) >> raised) as f32;
                 }
             } else {
-                for (o, b) in out.iter_mut().zip(bytes) {
+                for (o, b) in out.iter_mut().zip(values.iter().step_by(apart)) {
                     *o = *b as f32;
                 }
             }
@@ -138,12 +153,12 @@ impl YuvFormat {
                 let (u, rest) = rest.split_at_mut(w);
                 let (v, rest) = rest.split_at_mut(w);
                 let (near, far) = rest.split_at_mut(cw);
-                row(luma, w, y, l);
+                row(luma, 1, y, l);
                 for (plane, to) in [(cb, &mut *u), (cr, &mut *v)] {
                     let (a, b, t) = between(y, self.half[1], self.on_luma[1], ch);
-                    row(plane, cw, a, near);
+                    row(plane, apart, a, near);
                     if t > 0.0 {
-                        row(plane, cw, b, far);
+                        row(plane, apart, b, far);
                         for (n, f) in near.iter_mut().zip(&*far) {
                             *n += (*f - *n) * t;
                         }

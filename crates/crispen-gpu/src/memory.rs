@@ -256,7 +256,9 @@ impl ObjectMemory {
             (COUNT, &count),
         ];
         let results = [(NOW, PLACES * GROUPS)];
-        let [coarse] = self.back.run_to_keep(&inputs, &kept, results)?;
+        // Pointers come after the pictures.
+        let parts = grids as u32 + 1;
+        let [coarse] = self.back.run_grids(&inputs, &kept, results, parts)?;
         let fine = view.fine.clone();
         Ok(Studied { fine, coarse })
     }

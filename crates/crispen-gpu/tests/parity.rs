@@ -1143,6 +1143,22 @@ fn scopes_and_quantized_readback_match_the_reference() {
     assert!(moved(&got.cie, &want.cie) < n / 50);
 }
 
+/// Planes with the two of chroma in one, and ten bits at the top of their words.
+fn paired(planes: &[u8], luma: usize, depth: u32) -> Vec<u8> {
+    let bytes = if depth > 8 { 2 } else { 1 };
+    let samples: Vec<&[u8]> = planes.chunks_exact(bytes).collect();
+    let (y, chroma) = samples.split_at(luma);
+    let (cb, cr) = chroma.split_at(chroma.len() / 2);
+    let both = cb.iter().zip(cr).flat_map(|(b, r)| [*b, *r]);
+    let raise = |s: &[u8]| match *s {
+        [low, high] => (u16::from_le_bytes([low, high]) << (16 - depth))
+            .to_le_bytes()
+            .to_vec(),
+        _ => s.to_vec(),
+    };
+    y.iter().copied().chain(both).flat_map(raise).collect()
+}
+
 #[test]
 fn video_planes_convert_like_the_cpu() {
     use crispen_core::yuv::YuvFormat;
@@ -1192,20 +1208,30 @@ fn video_planes_convert_like_the_cpu() {
                 keep_timeline: false,
             };
             let p = plan(&rq).unwrap();
-            let mut render = |pixels| {
+            let mut render = |pixels: Pixels| {
                 let source = gpu.upload(w, h, pixels).unwrap();
                 let frame = gpu.render(&p, &source).unwrap();
                 gpu.read(&frame).unwrap()
             };
-            let got = render(Pixels::Yuv(f, &data));
             let want = render(Pixels::F32(&converted.pixels));
-            for (i, (a, b)) in got.pixels.iter().zip(&want.pixels).enumerate() {
-                for c in 0..4 {
-                    assert!(
-                        (a[c] - b[c]).abs() < 5e-5,
-                        "{format} {location} {i}: {a:?} {b:?}"
-                    );
+            let mut check = |f: YuvFormat, data: &[u8]| {
+                let got = render(Pixels::Yuv(f, data));
+                for (i, (a, b)) in got.pixels.iter().zip(&want.pixels).enumerate() {
+                    for c in 0..4 {
+                        assert!(
+                            (a[c] - b[c]).abs() < 5e-5,
+                            "{format} {location} {i}: {a:?} {b:?}"
+                        );
+                    }
                 }
+            };
+            check(f, &data);
+            if f.half == [true, true] {
+                // The same values as video units of graphics cards hand them out.
+                let card = YuvFormat { paired: true, ..f };
+                let paired = paired(&data, (w * h) as usize, f.depth);
+                assert_eq!(card.to_image(&paired, w, h), converted);
+                check(card, &paired);
             }
         }
     }

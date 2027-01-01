@@ -2096,11 +2096,13 @@ fn to_yuv(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // ── Video planes ────────────────────────────────────────────────────────────
-// Mirrors `yuv.rs`. u: chroma size, bytes per sample, flags.
+// Mirrors `yuv.rs`. u: chroma size, bytes per sample, flags and how far samples are
+// raised in their words.
 
 fn plane_sample(i: u32) -> f32 {
     if A.u0.z == 2u {
-        return f32((planes[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu);
+        let word = (planes[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu;
+        return f32(word >> (A.u0.w >> 8u));
     }
     return f32((planes[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu);
 }
@@ -2109,6 +2111,9 @@ fn chroma_at(x: i32, y: u32) -> vec2<f32> {
     let size = A.u0.xy;
     let i = y * size.x + u32(clamp(x, 0, i32(size.x) - 1));
     let first = A.size.x * A.size.y;
+    if (A.u0.w & 32u) != 0u {
+        return vec2<f32>(plane_sample(first + 2u * i), plane_sample(first + 2u * i + 1u));
+    }
     return vec2<f32>(plane_sample(first + i), plane_sample(first + size.x * size.y + i));
 }
 

@@ -578,7 +578,7 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
     var top = -1e30;
     for (var k = 0u; k < KEYS_EACH / 4u; k++) {
         let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
-        let v = select(vec4<f32>(V[first + k]), vec4<f32>(-1e30), none);
+        let v = select(vec4<f32>(V[first + k]) * SCALE, vec4<f32>(-1e30), none);
         top = max(top, max(max(v.x, v.y), max(v.z, v.w)));
     }
     tops[i] = top;
@@ -589,7 +589,7 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
     var sum = 0.0;
     for (var k = 0u; k < KEYS_EACH / 4u; k++) {
         let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
-        let v = exp(max(vec4<f32>(V[first + k]) - high, vec4<f32>(-80.0)));
+        let v = exp(max(vec4<f32>(V[first + k]) * SCALE - high, vec4<f32>(-80.0)));
         shares[k] = select(v, vec4<f32>(0.0), none);
         sum += dot(shares[k], vec4<f32>(1.0));
     }
@@ -605,15 +605,23 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
     }
 }
 
+// How many of the parts have keys.
+fn parts_here() -> u32 {
+    if S.offsets == NOTHING { return S.together; }
+    let g = grids(S.offsets);
+    return min(S.together, (g.x + min(g.y, 1u)) * PARTS);
+}
+
 // Joins what was found in all `together` parts.
 @compute @workgroup_size(8, 8)
 fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= S.size.x * S.size.y || id.y >= HEAD { return; }
+    let parts = parts_here();
     var whole = -60000.0;
-    for (var p = 0u; p < S.together; p++) { whole = max(whole, f32(V[weight_at(id.x, p)].x)); }
+    for (var p = 0u; p < parts; p++) { whole = max(whole, f32(V[weight_at(id.x, p)].x)); }
     var sum = vec4<f32>(0.0);
     var weights = 0.0;
-    for (var p = 0u; p < S.together; p++) {
+    for (var p = 0u; p < parts; p++) {
         let w = vec2<f32>(V[weight_at(id.x, p)].xy);
         let weight = exp(max(w.x - whole, -80.0) + w.y);
         weights += weight;

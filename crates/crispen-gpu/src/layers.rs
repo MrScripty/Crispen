@@ -66,14 +66,26 @@ pub(crate) enum Kind {
     WriteDown,
     // Those of `matrices.wgsl`.
     WideLinear,
+    ShortLinear,
     FitKeys,
     MixKeys,
+}
+
+impl Step {
+    /// The grid of keys that attention looks at in this step, if it is one of several.
+    fn grid(&self, kind: Kind) -> Option<u32> {
+        let looks = matches!(
+            kind,
+            Kind::Weigh | Kind::Collect | Kind::FitKeys | Kind::ShareKeys | Kind::MixKeys
+        );
+        (looks && self.offsets != NOTHING).then_some(self.count)
+    }
 }
 
 /// The first of `matrices.wgsl`.
 const MATRICES: usize = Kind::WideLinear as usize;
 
-const ENTRIES: [&str; 25] = [
+const ENTRIES: [&str; 26] = [
     "patches",
     "norm",
     "linear",
@@ -97,6 +109,7 @@ const ENTRIES: [&str; 25] = [
     "place",
     "write_down",
     "wide_linear",
+    "short_linear",
     "fit_keys",
     "mix_keys",
 ];
@@ -162,9 +175,10 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
             1,
         ],
         Kind::ShareKeys => [tokens, PARTS, 1],
-        Kind::WideLinear => [blocks, s.groups_out.div_ceil(16), 1],
-        Kind::FitKeys => [blocks, blocks, 1],
-        Kind::MixKeys => [blocks, head.div_ceil(64), PARTS],
+        Kind::WideLinear | Kind::ShortLinear => [blocks, s.groups_out.div_ceil(16), 1],
+        // Twice as many queries at a time.
+        Kind::FitKeys => [blocks.div_ceil(2), blocks, 1],
+        Kind::MixKeys => [blocks.div_ceil(2), head.div_ceil(64), PARTS],
         Kind::Norm | Kind::Compare | Kind::WriteDown => [w, h, 1],
         Kind::ManyKeys => [s.size[0] * s.size[1], s.heads, 1],
         Kind::FewKeys => [(s.size[0] * s.size[1]).div_ceil(8), s.heads.div_ceil(8), 1],
@@ -200,11 +214,14 @@ pub(crate) fn keeping(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 pub(crate) struct Machine {
     ctx: Context,
     numbers: Numbers,
+    /// One for every kind of step, and of those for matrix units one for every size.
     pipelines: Vec<wgpu::ComputePipeline>,
     group: wgpu::BindGroup,
     values: wgpu::Buffer,
     stride: u32,
     steps: Vec<(Kind, Step)>,
+    /// The pipeline of each step.
+    ways: Vec<usize>,
     /// Channels of each head.
     head: u32,
     /// Whether others that need the GPU get their turn between the steps.
@@ -306,23 +323,40 @@ impl Machine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |(i, name)| {
-            let module = match &matrices {
-                _ if i < MATRICES => &layers,
-                Some(m) => m,
-                None => return None,
+        // Those that are used, and the sizes that they are made for.
+        let mut known = Vec::new();
+        let ways = steps.iter().map(|(kind, s)| {
+            let sizes = match *kind as usize >= MATRICES {
+                true => [s.groups_in, s.groups_out],
+                false => [0; 2],
             };
-            Some(
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(name),
-                    layout: Some(&pipeline_layout),
-                    module,
-                    entry_point: Some(name),
-                    compilation_options: Default::default(),
-                    cache: None,
-                }),
-            )
+            let found = known.iter().position(|k| *k == (*kind, sizes));
+            found.unwrap_or_else(|| {
+                known.push((*kind, sizes));
+                known.len() - 1
+            })
+        });
+        let ways = ways.collect();
+        let pipeline = |(kind, [from, to]): (Kind, [u32; 2])| {
+            let name = ENTRIES[kind as usize];
+            let sizes = [("FROM", from.into()), ("TO", to.into())];
+            let (module, constants) = match &matrices {
+                Some(m) if kind as usize >= MATRICES => (m, &sizes[..]),
+                _ => (&layers, &[][..]),
+            };
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module,
+                entry_point: Some(name),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                cache: None,
+            })
         };
+        let pipelines = known.into_par_iter().map(pipeline).collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("network"),
             layout: &layout,
@@ -349,15 +383,12 @@ impl Machine {
         Some(Self {
             ctx: ctx.clone(),
             numbers,
-            pipelines: ENTRIES
-                .into_iter()
-                .enumerate()
-                .map_while(pipeline)
-                .collect(),
+            pipelines,
             group,
             values,
             stride,
             steps,
+            ways,
             head,
             patient: false,
             busy: Mutex::new(()),
@@ -380,7 +411,7 @@ impl Machine {
         kept: &[(u32, &wgpu::Buffer)],
         result: Range<u32>,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
-        let alone = self.start(inputs, kept)?;
+        let alone = self.start(inputs, kept, NOTHING)?;
         let (first, count) = (result.start as usize, result.len());
         let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
         // The next picture can start while this one is fetched.
@@ -396,7 +427,18 @@ impl Machine {
         kept: &[(u32, &wgpu::Buffer)],
         results: [(u32, u32); N],
     ) -> Result<[wgpu::Buffer; N], GpuError> {
-        let _alone = self.start(inputs, kept)?;
+        self.run_grids(inputs, kept, results, NOTHING)
+    }
+
+    /// The same with attention that looks at only this many grids of keys.
+    pub fn run_grids<const N: usize>(
+        &self,
+        inputs: &[(u32, &[[f32; 4]])],
+        kept: &[(u32, &wgpu::Buffer)],
+        results: [(u32, u32); N],
+        grids: u32,
+    ) -> Result<[wgpu::Buffer; N], GpuError> {
+        let _alone = self.start(inputs, kept, grids)?;
         let Context { device, queue, .. } = &self.ctx;
         let mut encoder = device.create_command_encoder(&Default::default());
         let results = results.map(|(at, groups)| {
@@ -415,6 +457,7 @@ impl Machine {
         &self,
         inputs: &[(u32, &[[f32; 4]])],
         kept: &[(u32, &wgpu::Buffer)],
+        grids: u32,
     ) -> Result<MutexGuard<'_, ()>, GpuError> {
         let Context { device, queue, .. } = &self.ctx;
         let packed = inputs.iter().map(|(at, values)| {
@@ -439,9 +482,12 @@ impl Machine {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
             for (i, (kind, s)) in steps.iter().enumerate() {
-                let offset = (n * STEPS_AT_ONCE + i) as u32 * self.stride;
-                pass.set_pipeline(&self.pipelines[*kind as usize]);
-                pass.set_bind_group(0, &self.group, &[offset]);
+                if s.grid(*kind).is_some_and(|g| g >= grids) {
+                    continue;
+                }
+                let number = n * STEPS_AT_ONCE + i;
+                pass.set_pipeline(&self.pipelines[self.ways[number]]);
+                pass.set_bind_group(0, &self.group, &[number as u32 * self.stride]);
                 let [x, y, z] = groups(*kind, s, self.head);
                 pass.dispatch_workgroups(x, y, z);
             }
@@ -480,7 +526,14 @@ fn for_matrix_units(steps: Vec<(Kind, Step)>, weights: &mut [f32], head: u32) ->
                         *w = blocks[block * 16 + i % 4 * 4 + o % 4];
                     }
                 });
-                out.push((Kind::WideLinear, s));
+                // What is added to the values that are carried through the network has to
+                // be more exact: errors there add up from block to block.
+                let short = s.plus == NOTHING || s.special == 1;
+                let kind = match short {
+                    true => Kind::ShortLinear,
+                    false => Kind::WideLinear,
+                };
+                out.push((kind, s));
             }
             // Every token of a large grid looks at all others.
             Kind::Score if looks_everywhere(&s) => {
@@ -508,8 +561,10 @@ fn for_matrix_units(steps: Vec<(Kind, Step)>, weights: &mut [f32], head: u32) ->
                 ]);
             }
             Kind::Gather if looks_everywhere(&s) => {}
-            Kind::Weigh => out.push((Kind::FitKeys, s)),
-            Kind::Collect => out.extend([(Kind::ShareKeys, s), (Kind::MixKeys, s)]),
+            Kind::Weigh if tokens(&s) == MANY => out.push((Kind::FitKeys, s)),
+            Kind::Collect if tokens(&s) == MANY => {
+                out.extend([(Kind::ShareKeys, s), (Kind::MixKeys, s)]);
+            }
             _ => out.push((kind, s)),
         }
     }
@@ -522,12 +577,15 @@ fn linear_fits(s: &Step) -> bool {
     whole.iter().all(|n| n.is_multiple_of(4)) && s.src.is_multiple_of(2)
 }
 
+fn tokens(s: &Step) -> u32 {
+    s.size[0] * s.size[1]
+}
+
 /// Tokens that attention by matrix units is for, in [`PARTS`].
 const MANY: u32 = 64 * 64;
 
 fn looks_everywhere(s: &Step) -> bool {
-    let tokens = s.size[0] * s.size[1];
-    tokens == MANY && s.count == MANY && s.from == s.size && s.together == 1
+    tokens(s) == MANY && s.count == MANY && s.from == s.size && s.together == 1
 }
 
 pub(crate) fn numbers(bytes: &[u8]) -> Vec<f32> {

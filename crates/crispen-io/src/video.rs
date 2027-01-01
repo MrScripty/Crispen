@@ -2,6 +2,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -127,7 +128,12 @@ fn longest_group(path: &Path) -> Result<f64, IoError> {
 pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     let json = describe(
         path,
-        &["-select_streams", "v:0", "-show_streams", "-show_format"],
+        &[
+            &["-select_streams", "v:0", "-show_streams", "-show_format"][..],
+            // Enough to see how the file begins.
+            &["-show_packets", "-read_intervals", "%+#64"],
+        ]
+        .concat(),
     )?;
     let s = &json["streams"][0];
     let text = |k: &str| s[k].as_str().unwrap_or("");
@@ -155,7 +161,13 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
         (width, height) = (height, width);
     }
     let (mean, finest) = (ratio("avg_frame_rate"), ratio("r_frame_rate"));
-    let (fps, even) = steady_rate(mean, finest);
+    let (fps, mut even) = steady_rate(mean, finest);
+    // A part cut out of a longer file without encoding it again. It begins with frames
+    // that are not shown, and lacks some at its end.
+    let cut = json["packets"].as_array().is_some_and(|all| {
+        let hidden = |p: &serde_json::Value| Some(p["flags"].as_str()?.contains('D'));
+        all.iter().any(|p| hidden(p) == Some(true))
+    });
     let seconds = text("duration")
         .parse::<f64>()
         .ok()
@@ -167,11 +179,13 @@ pub(crate) fn probe(path: &Path) -> Result<Probe, IoError> {
     let listed = text("nb_frames").parse::<u32>().ok();
     let frames = match (even, listed, slots) {
         // Either the file leaves out some of its frames, or the length is wrong.
-        (true, Some(n), _) if length.is_some_and(|l| (l - n as f64).abs() > 0.1) => {
+        (true, Some(n), _) if cut || length.is_some_and(|l| (l - n as f64).abs() > 0.1) => {
             let end = start + seconds.unwrap_or(0.0);
             let last = frame_times(path, &format!("{:.3}%", (end - 1.0).max(0.0)))?;
             let last = last.iter().map(|f| f.0).reduce(f64::max);
-            last.map_or(n, |t| ((t - start) * fps).round() as u32 + 1)
+            let shown = last.map_or(n, |t| ((t - start) * fps).round() as u32 + 1);
+            even = !cut && shown <= n;
+            shown
         }
         (true, Some(n), _) => n,
         // The last frame of some files has hardly any length.
@@ -378,6 +392,39 @@ impl Drop for Process {
     }
 }
 
+/// Decoders that run on the graphics card. Each takes up to a gigabyte of its memory
+/// there, so the others run on the processor.
+static ON_CARD: AtomicUsize = AtomicUsize::new(0);
+const MOST_ON_CARD: usize = 2;
+
+/// Pictures with more pixels are decoded on the graphics card. For others the processor
+/// is quick enough, and quicker to start.
+const LARGE: u32 = 1920 * 1088;
+
+/// Whether the card has decoded anything yet, and how many files it could not decode
+/// before. After some of them, it is not asked any more.
+static WORKS: AtomicBool = AtomicBool::new(false);
+static MISSES: AtomicUsize = AtomicUsize::new(0);
+const MOST_MISSES: usize = 3;
+
+/// A place on the graphics card, given back when dropped.
+struct Place;
+
+impl Place {
+    fn take() -> Option<Self> {
+        // Counted first, and given back if there were too many.
+        let taken = ON_CARD.fetch_add(1, Relaxed) < MOST_ON_CARD;
+        let place = Self;
+        taken.then_some(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        ON_CARD.fetch_sub(1, Relaxed);
+    }
+}
+
 /// Frames decoded ahead of the one being shown.
 const AHEAD: usize = 4;
 
@@ -388,10 +435,17 @@ struct Stream {
     frames: Option<Receiver<Vec<u8>>>,
     thread: Option<JoinHandle<()>>,
     next: u32,
+    /// Set if it runs on the graphics card.
+    place: Option<Place>,
 }
 
 impl Stream {
-    fn start(command: Command, size: usize, next: u32) -> Result<Self, IoError> {
+    fn start(
+        command: Command,
+        size: usize,
+        next: u32,
+        place: Option<Place>,
+    ) -> Result<Self, IoError> {
         let mut process = Process::spawn(command)?;
         let mut out = process.child.stdout.take().expect("stdout is piped");
         let (send, frames) = sync_channel(AHEAD);
@@ -408,6 +462,7 @@ impl Stream {
             frames: Some(frames),
             thread: Some(thread),
             next,
+            place,
         })
     }
 
@@ -436,6 +491,8 @@ pub(crate) struct VideoReader {
     stream: Arc<Slot<Stream>>,
     /// Set for ProRes whose frames can be read as they are.
     coded: Option<Frames>,
+    /// What the graphics card would make of this file, until it fails to.
+    card: Option<YuvFormat>,
 }
 
 /// Skipping this many frames is faster than starting over at a keyframe.
@@ -450,6 +507,7 @@ impl VideoReader {
             .filter(|f| f.len() == probe.frames as usize);
         Self {
             path: path.to_owned(),
+            card: on_card(&probe),
             probe,
             stream: POOL.slot(),
             coded,
@@ -469,6 +527,12 @@ impl VideoReader {
 
     fn start(&self, frame: u32) -> Result<Stream, IoError> {
         let mut c = ffmpeg();
+        let hopeful = WORKS.load(Relaxed) || MISSES.load(Relaxed) < MOST_MISSES;
+        let card = self.card.filter(|_| hopeful);
+        let card = card.and_then(|l| Some((l, Place::take()?)));
+        if card.is_some() {
+            c.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+        }
         let (fps, times) = (self.probe.fps, self.probe.times);
         // Between frames, so that rounding cannot select a neighbor.
         let from = (frame as f64 - 0.5) / fps;
@@ -483,13 +547,23 @@ impl VideoReader {
         if frame > 0 || !times.even {
             filters.push(format!("setpts=PTS-({:.6})/TB", times.start));
         }
+        // Fails if FFmpeg went back to the processor by itself, whose planes differ.
+        let fetch = card.as_ref().map(|(l, _)| match l.depth {
+            8 => "hwdownload,format=nv12".to_owned(),
+            _ => "hwdownload,format=p010le".to_owned(),
+        });
         if !times.even {
+            filters.extend(fetch.clone());
             let [second, long] = rate(fps);
             filters.push(format!("fps={second}/{long}"));
             filters.push("tpad=stop=-1:stop_mode=clone".to_owned());
         }
         if frame > 0 {
             filters.push(format!("select='gte(t,{from:.6})'"));
+        }
+        if times.even {
+            // Only frames that are wanted are fetched.
+            filters.extend(fetch);
         }
         c.args(["-protocol_whitelist", "file,pipe", "-i"])
             .arg(local(&self.path));
@@ -511,7 +585,7 @@ impl VideoReader {
             c.args(["-vf", &filters.join(",")]);
         }
         c.args(["-f", "rawvideo", "pipe:1"]);
-        Stream::start(c, self.size(), frame)
+        Stream::start(c, self.size(), frame, card.map(|c| c.1))
     }
 
     pub fn read(&mut self, frame: u32) -> Result<Picture, IoError> {
@@ -526,6 +600,14 @@ impl VideoReader {
         let stream = running.as_mut().expect("just started");
         let bytes = loop {
             let Some(bytes) = stream.take() else {
+                if stream.place.is_some() {
+                    // Such as a card whose memory is full. The processor can do the same.
+                    self.card = None;
+                    MISSES.fetch_add(1, Relaxed);
+                    *running = None;
+                    drop(running);
+                    return self.read(frame);
+                }
                 let message = format!("frame {frame}: {}", stream.process.message());
                 *running = None;
                 return Err(decode_error(&self.path, message));
@@ -534,8 +616,15 @@ impl VideoReader {
                 break bytes;
             }
         };
+        let layout = match stream.place.is_some() {
+            true => {
+                WORKS.store(true, Relaxed);
+                self.card
+            }
+            false => self.probe.layout,
+        };
         let (width, height) = (self.probe.width, self.probe.height);
-        let pixels = match (self.probe.layout, self.probe.unpacked) {
+        let pixels = match (layout, self.probe.unpacked) {
             (Some(l), _) => PixelBuffer::Yuv(l, bytes),
             (None, Some(l)) => {
                 let (planes, alpha) = bytes.split_at(l.bytes(width as usize, height as usize));
@@ -563,6 +652,23 @@ impl VideoReader {
             space: Some(self.probe.space),
         })
     }
+}
+
+/// The planes that an NVIDIA card makes of large files in formats that all of them know.
+fn on_card(p: &Probe) -> Option<YuvFormat> {
+    let known = match p.codec.as_str() {
+        "h264" => p.bits == 8,
+        "hevc" => p.bits <= 10,
+        _ => false,
+    };
+    let wanted = known && p.width * p.height > LARGE && p.width.is_multiple_of(2);
+    let layout = p.layout.filter(|l| {
+        wanted && p.height.is_multiple_of(2) && l.half == [true, true] && matches!(l.depth, 8 | 10)
+    })?;
+    Some(YuvFormat {
+        paired: true,
+        ..layout
+    })
 }
 
 /// How FFmpeg resamples chroma.
@@ -1064,5 +1170,76 @@ impl Drop for VideoWriter {
         spare::clear();
         // After a successful finish this no longer exists.
         let _ = std::fs::remove_file(&self.partial);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A short film whose every frame differs.
+    fn film(name: &str, arguments: &str) -> Option<PathBuf> {
+        let path = std::env::temp_dir().join(format!("crispen-{}-{name}", std::process::id()));
+        let mut c = ffmpeg();
+        c.args(["-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=25:d=1"]);
+        let made = c.args(arguments.split(' ')).arg(&path).output();
+        made.is_ok_and(|o| o.status.success()).then_some(path)
+    }
+
+    /// Bits of a frame, and whether the graphics card decoded it.
+    fn frame(r: &mut VideoReader, n: u32) -> (Vec<[u32; 4]>, bool) {
+        let picture = r.read(n).unwrap();
+        let card = matches!(&picture.pixels, PixelBuffer::Yuv(l, _) if l.paired);
+        let pixels = picture.to_image().pixels;
+        (pixels.iter().map(|p| p.map(f32::to_bits)).collect(), card)
+    }
+
+    #[test]
+    fn the_graphics_card_decodes_the_same_frames() {
+        for (name, arguments) in [
+            (
+                "8.mp4",
+                "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 10 -bf 2",
+            ),
+            (
+                "10.mp4",
+                "-c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params log-level=error:keyint=10",
+            ),
+        ] {
+            let Some(path) = film(name, arguments) else {
+                eprintln!("skipped: FFmpeg cannot make {name}");
+                continue;
+            };
+            let probe = probe(&path).unwrap();
+            let mut card = VideoReader::new(&path, probe.clone());
+            assert!(card.card.is_some());
+            let mut processor = VideoReader::new(&path, probe);
+            processor.card = None;
+            for n in [0, 1, 2, 17, 5, 24] {
+                let ((a, on_card), (b, _)) = (frame(&mut card, n), frame(&mut processor, n));
+                assert!(a == b, "{name}: frame {n} differs, on the card: {on_card}");
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_the_graphics_card_cannot_decode_comes_from_the_processor() {
+        let arguments = "-c:v ffv1 -pix_fmt yuv420p -g 1";
+        let Some(path) = film("other.mkv", arguments) else {
+            eprintln!("skipped: FFmpeg is not there");
+            return;
+        };
+        let probe = probe(&path).unwrap();
+        assert!(on_card(&probe).is_none());
+        let mut plain = VideoReader::new(&path, probe.clone());
+        let mut hopeful = VideoReader::new(&path, probe.clone());
+        hopeful.card = probe.layout.map(|l| YuvFormat { paired: true, ..l });
+        for n in [3, 4, 0] {
+            let (found, on_card) = frame(&mut hopeful, n);
+            assert!(!on_card && found == frame(&mut plain, n).0);
+        }
+        assert!(hopeful.card.is_none());
+        std::fs::remove_file(path).unwrap();
     }
 }

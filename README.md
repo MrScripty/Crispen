@@ -205,9 +205,10 @@ made. It adds about 7 ms to a frame at HD and 20 ms at UHD.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. Following went through 19 to 20 frames of a UHD clip per
-second, or 7 with the larger network, while Resolve's Magic Mask did 24 to 25, or 21 to 22 when set to Better. Depth took a
-twentieth of a second a frame, and a face a tenth. Following uses the matrix units of
+same one a few hundredths. With nothing else on the card, following went through 17 to
+21 frames of a UHD clip per second, or 7 with the larger network, while Resolve's Magic
+Mask did 26 to 27, or about 13 when set to Better. Depth took a twentieth of a second a
+frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
 it went through 4 to 5 frames per second. Without a graphics card the first click takes
 five seconds or more, so does each frame while following, and depth takes one to one
@@ -675,6 +676,13 @@ graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects wi
 
 ProRes 422 and 4444, with or without transparency, are decoded and encoded on the
 graphics card. Interlaced files go through FFmpeg, which is slower.
+
+H.264 with 8 bits and H.265 with up to 10, both 4:2:0 and larger than HD, are decoded by
+the video unit of NVIDIA graphics cards, to exactly the same values as on the processor.
+On a busy machine, exporting UHD H.265 to the same format went from 34 to 55 frames per
+second, and a jump to another frame from about 1.2 to 0.8 seconds. Two clips at a time
+are decoded there; everything else, and every file the card cannot decode, on the
+processor.
 
 ## Develop
 

@@ -307,6 +307,46 @@ fn jumps_show_the_same_frames_as_playing() {
     }
 }
 
+/// Cutting a file without encoding it again leaves out frames just before the last one.
+#[test]
+fn every_frame_of_a_cut_file_can_be_read() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: FFmpeg is not installed");
+        return;
+    }
+    let d = Dir::new("part");
+    let (whole, part) = (d.0.join("whole.mp4"), d.0.join("part.mp4"));
+    let brighter = "geq=lum='40+2*N':cb=128:cr=128";
+    let from = format!(
+        "-f lavfi -i color=black:s=64x64:r=24000/1001:d=4,format=yuv420p,{brighter} \
+         -c:v libx264 -qp 4 -g 30 -bf 2"
+    );
+    ffmpeg(&from, &whole);
+    let cut = format!("-ss 2.1 -i {} -t 0.9 -c copy", whole.display());
+    ffmpeg(&cut, &part);
+    let number = |i: &crispen_core::image::Image| {
+        ((i.at(30, 30)[1] * 219.0 + 16.0 - 40.0) / 2.0).round() as u32
+    };
+    let mut played = Media::open(&part).unwrap();
+    let count = played.info().frames;
+    let mut numbers = Vec::new();
+    for n in 0..count {
+        let got = number(&played.read(n).unwrap().to_image());
+        let alone = Media::open(&part).unwrap().read(n).unwrap().to_image();
+        assert_eq!(number(&alone), got, "after a jump to {n}");
+        numbers.push(got);
+    }
+    let first = numbers[0];
+    assert!(numbers.is_sorted(), "{numbers:?}");
+    assert_eq!(
+        numbers[count as usize - 1],
+        first + count - 1,
+        "{numbers:?}"
+    );
+    let repeated = numbers.windows(2).filter(|n| n[0] == n[1]).count();
+    assert!((1..=3).contains(&repeated), "{numbers:?}");
+}
+
 #[test]
 fn sound_stays_with_its_picture() {
     if !ffmpeg_available() {
