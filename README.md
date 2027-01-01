@@ -115,7 +115,7 @@ and everything runs on the CPU.
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
   also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
-  anamorphic and mirror lenses, also by depth; the blur of a camera that moves, zooms or
+  anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a mosaic of squares or hexagons that hides faces and number plates
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
   flicker and gate weave, with looks to start from
@@ -574,7 +574,9 @@ three, Light Flicker:
 
 Lens blur averages linear light, as a lens does, and the discs have smooth edges.
 Resolve averages the encoded signal and offers its Highlights slider to make up for
-the bright lights that this loses. Crispen has no counterpart for its shapes such as
+the bright lights that this loses. In both, highlights make lights stand out and leave
+large bright areas as they are. With a tilted focus, the blur grows evenly away from the
+sharp band, as in Resolve's Tilt-Shift Blur. Crispen has no counterpart for its shapes such as
 hearts, or for blurring the colors apart.
 
 Window trackers followed a flat sign through five made-up clips of 960×540 and 40

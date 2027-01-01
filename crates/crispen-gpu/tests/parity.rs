@@ -459,6 +459,12 @@ fn every_tool_matches_the_reference() {
             (l.radius, l.blades, l.curvature, l.rotation) = (0.03, 6, 0.4, 20.0);
             (l.oval, l.rim, l.mirror) = (1.8, 0.6, 0.3);
         }),
+        Case::new("tilted focus", |c| {
+            let l = &mut c.lens_blur;
+            (l.radius, l.tilt, l.tilt_center) = (0.03, true, [0.45, 0.6]);
+            (l.tilt_angle, l.tilt_sharp, l.tilt_fade) = (15.0, 0.08, [0.3, 0.15]);
+            l.highlights = 0.7;
+        }),
         Case::new("mist", |c| (c.mist.amount, c.mist.radius) = (0.5, 0.04)),
         Case::new("despill", |c| c.despill.amount = 0.9),
         Case::new("steady light", |c| {
