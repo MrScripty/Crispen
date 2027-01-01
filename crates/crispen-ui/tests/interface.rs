@@ -687,6 +687,32 @@ fn light_rays_come_from_where_they_are_dragged() {
 }
 
 #[test]
+fn sizes_of_texture_are_softened_together_and_alone() {
+    let Some(mut d) = Desk::new("texture") else {
+        return;
+    };
+    let a = exr(&d.dir, "stone.exr", 0.0);
+    d.import(&[a]);
+    d.click(1002.0, 635.0);
+    d.click(1130.0, 669.0);
+    d.drag([1094.5, 841.0], [1120.0, 841.0]);
+    let coarse = d.grade().texture.coarse;
+    assert!((0.4..0.6).contains(&coarse), "{coarse}");
+    d.drag([1100.0, 721.0], [1070.0, 721.0]);
+    let t = d.grade().texture;
+    assert!((-0.7..-0.4).contains(&t.tiny), "{t:?}");
+    assert!((t.coarse - t.tiny - coarse).abs() < 0.01, "{t:?}");
+    d.settle();
+    d.shot("34-texture");
+    // The arrow resets it, and the blur is back behind its name.
+    d.click(1206.0, 669.0);
+    assert_eq!(d.grade().texture, Default::default());
+    d.click(1006.0, 669.0);
+    d.drag([1044.0, 697.0], [1070.0, 697.0]);
+    assert!(d.grade().blur.blur[0] > 0.0);
+}
+
+#[test]
 fn a_lens_flare_and_its_reflections_are_edited() {
     let Some(mut d) = Desk::new("flare") else {
         return;

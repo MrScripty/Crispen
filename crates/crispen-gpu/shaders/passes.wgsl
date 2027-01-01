@@ -191,6 +191,79 @@ fn contrast_pop(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(g + more, 1.0));
 }
 
+// The next coarser level of a pyramid.
+@compute @workgroup_size(8, 8)
+fn halve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var k = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 5; j++) {
+        for (var i = 0; i < 5; i++) {
+            sum += k[i] * k[j] * load(t0, 2 * vec2<i32>(id.xy) + vec2<i32>(i, j) - 2);
+        }
+    }
+    put(id, sum);
+}
+
+// See `engine/texture.rs`.
+const TEXTURE_REACH = 22;
+const TEXTURE_SIDE = 45;
+
+fn texture_change(d: vec3<f32>, amount: f32, power: f32, reach: f32) -> vec3<f32> {
+    let u = clamp(abs(d) / reach, vec3<f32>(1e-6), vec3<f32>(1.0));
+    let p = pow(u, vec3<f32>(power)) - 1.0;
+    if amount < 0.0 { return d * p; }
+    let t = min(4.0 * u, vec3<f32>(1.0));
+    let held = t * (t - 2.0);
+    return d * p * held * held;
+}
+
+@compute @workgroup_size(8, 8)
+fn texture_band(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let at = vec2<i32>(id.xy);
+    let own = textureLoad(t0, at, 0).rgb;
+    let amount = A.f0.x;
+    var sum = vec3<f32>(0.0);
+    if amount != 0.0 {
+        let first = A.u0.y + (id.xy % 2u) * u32(2 * TEXTURE_SIDE);
+        // How far the weights reach after this many levels.
+        let reach = array<i32, 3>(4, 10, TEXTURE_REACH)[A.u0.x];
+        let power = select(-0.9 * pow(abs(amount), 0.6), -4.0 * amount, amount < 0.0);
+        let middle = at << vec2<u32>(A.u0.x);
+        for (var j = -reach; j <= reach; j++) {
+            let v = p2(first.y + u32(2 * (j + TEXTURE_REACH)));
+            for (var i = -reach; i <= reach; i++) {
+                let u = p2(first.x + u32(2 * (i + TEXTURE_REACH)));
+                let w = u.x * v.x - u.y * v.y;
+                if w == 0.0 { continue; }
+                let d = load(t1, middle + vec2<i32>(i, j)).rgb - own;
+                sum += w * texture_change(d, amount, power, A.f0.y);
+            }
+        }
+    }
+    if A.u0.z != 0u {
+        // The sizes above, doubled.
+        let odd = vec2<f32>(id.xy % 2u);
+        let u = mix(vec3<f32>(0.125, 0.75, 0.125), vec3<f32>(0.0, 0.5, 0.5), odd.x);
+        let v = mix(vec3<f32>(0.125, 0.75, 0.125), vec3<f32>(0.0, 0.5, 0.5), odd.y);
+        for (var j = 0; j < 3; j++) {
+            for (var i = 0; i < 3; i++) {
+                sum += u[i] * v[j] * load(t2, at / 2 + vec2<i32>(i, j) - 1).rgb;
+            }
+        }
+    }
+    if A.u0.w != 0u {
+        let y = dot(LUMA, own);
+        let t = clamp((y - vec2<f32>(A.f1.y, A.f1.z)) * 5.0 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        let above = t * t * (3.0 - 2.0 * t);
+        let part = A.f0.z * (1.0 - above.x)
+            + above.x * (A.f0.w * (1.0 - above.y) + A.f1.x * above.y);
+        sum = own + part * sum;
+    }
+    put(id, vec4<f32>(sum, 1.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn tone_solve(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

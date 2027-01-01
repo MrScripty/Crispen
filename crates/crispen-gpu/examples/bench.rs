@@ -1,7 +1,8 @@
 //! Frame times for representative grades: `cargo run --release -p crispen-gpu --example bench`.
 //!
 //! Each figure is the median of 60 frames, from planning to the GPU reporting
-//! completion, with the source already uploaded.
+//! completion, with the source already uploaded. A word after `--` limits the run to
+//! the grades with it in their name.
 
 use std::time::Instant;
 
@@ -58,6 +59,7 @@ impl MaskSource for Disc {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let only = std::env::args().nth(1).unwrap_or_default();
     let ctx = Context::headless()?;
     let mut r = Renderer::new(&ctx);
     println!("{}", ctx.name());
@@ -103,6 +105,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("lens flare", |c| c.flare.amount = 1.0),
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
+        ("texture, one size", |c| c.texture.small = -0.5),
+        ("texture, all sizes", |c| {
+            let t = &mut c.texture;
+            (t.tiny, t.fine, t.small) = (0.3, 0.3, 0.3);
+            (t.medium, t.coarse, t.rough) = (0.3, 0.3, 0.3);
+        }),
         ("patch", |c| {
             c.patch.enabled = true;
             c.windows.push(Default::default());
@@ -182,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let [now, next] = moving;
         let moving = [now?, next?];
-        for (name, g) in &grades {
+        for (name, g) in grades.iter().filter(|(name, _)| name.contains(&only)) {
             let moves = name.ends_with("motion blur");
             let rq = RenderRequest {
                 reach: &[],

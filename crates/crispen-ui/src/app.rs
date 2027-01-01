@@ -150,6 +150,8 @@ pub struct App {
     pub framing: usize,
     /// Light rays or lens flare, and the reflection of the flare that is edited.
     pub light_tool: usize,
+    /// Texture instead of blur in the Detail tab.
+    pub texture: bool,
     pub ghost: usize,
     pub info: usize,
     pub(crate) channel: usize,
@@ -295,6 +297,7 @@ impl App {
             secondary: 0,
             framing: 0,
             light_tool: 0,
+            texture: false,
             ghost: 0,
             info: 0,
             channel: 0,
