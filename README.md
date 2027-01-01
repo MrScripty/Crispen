@@ -417,6 +417,18 @@ Crispen learned from shots of the same shoots. With the tested shoot left out it
 help: 36 percent of the log pictures ended further away with Crispen, 59 percent with
 Resolve.
 
+Auto color was tested the same way, on 28 of these pictures:
+
+| | no change | Resolve's Auto Color | Crispen |
+|---|---|---|---|
+| Log pictures | 6.9 | 12.7 | 5.8 |
+| Rec.709 pictures | 6.2 | 10.0 | 5.8 |
+| Log pictures that were right before | 0 | 11.8 | 2.8 |
+
+Here too Crispen's limits were chosen on these shoots. Resolve also gives pictures more
+contrast, which is a matter of taste and counts against it in this measure. 36 percent of the
+log pictures ended further away with Crispen, 79 percent with Resolve.
+
 Crispen differs from Resolve on purpose here:
 
 - An object mask and a connected key limit each other, as all selections of a node do,

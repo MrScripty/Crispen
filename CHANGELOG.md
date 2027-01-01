@@ -15,3 +15,5 @@ The first version with packages to install, for Linux on x86_64.
 - **AI** noise reduction for video is built in, with a network of Crispen's own that is
   more than four times as fast as the one before. `crispen-models noise` is only needed for
   stills. **Measure** and `measure_noise` find the strength that a shot needs.
+- **Auto color** keeps what is plausible: fog, night and stage lights stay what they are,
+  and other pictures come out nearer to a good exposure than before.

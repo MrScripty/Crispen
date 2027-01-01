@@ -7,6 +7,7 @@
 //! scene told, on average, of the camera.
 
 use crate::analyze::{channel, percentile};
+use crate::color::space::ColorSpace;
 use crate::engine::point::LUMA;
 use crate::grade::tools::Primaries;
 use crate::image::Image;
@@ -117,21 +118,31 @@ fn unlikeness(have: &[[f32; 3]], want: &[[f32; 3]], change: &Change) -> f32 {
     MIXTURES.map(one).iter().sum::<f32>() / MIXTURES.len() as f32
 }
 
+/// For [`meaning_of`]. Shots in daylight vary by 0.02, under stage lights by 0.05.
+pub(crate) const USUAL_VARIETY: f32 = 0.06;
+
 /// How much differences between the pictures mean, 0 to 1.
 fn meaning(have: &[[f32; 3]], want: &[[f32; 3]]) -> f32 {
-    meaning_of_color(have).min(meaning_of_color(want))
+    meaning_of_color(have, USUAL_VARIETY).min(meaning_of_color(want, USUAL_VARIETY))
 }
 
 /// How much the colors of a picture tell of the camera. The more they vary from place to
-/// place, as under stage lights, the less it is.
-fn meaning_of_color(colors: &[[f32; 3]]) -> f32 {
+/// place, as under stage lights, the less it is: half at the given variety.
+fn meaning_of_color(colors: &[[f32; 3]], half: f32) -> f32 {
     let of = |k: usize| spread(&colors.iter().map(|c| tint(c)[k]).collect::<Vec<_>>());
-    1.0 / (1.0 + (of(0).hypot(of(1)) / 0.06).powi(2))
+    1.0 / (1.0 + (of(0).hypot(of(1)) / half).powi(2))
 }
 
-/// The same for a whole picture.
-pub(crate) fn meaning_of(image: &Image) -> f32 {
-    meaning_of_color(&colors(&image.fit_within(SMALL, SMALL)))
+/// The same for a whole picture, in the log signal of the default timeline, where the
+/// limits were measured.
+pub(crate) fn meaning_of(image: &Image, space: ColorSpace, half: f32) -> f32 {
+    let mut colors = colors(&image.fit_within(SMALL, SMALL));
+    for v in colors.as_flattened_mut() {
+        *v = ColorSpace::DAVINCI
+            .transfer
+            .encode(space.transfer.decode(*v));
+    }
+    meaning_of_color(&colors, half)
 }
 
 /// How much to trust [`by_levels`]. Measured on shots with a known answer.
