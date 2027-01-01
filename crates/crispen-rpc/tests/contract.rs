@@ -101,6 +101,44 @@ fn decode(dir: &std::path::Path, v: &Value) -> crispen::core::Image {
     load(&path).unwrap().to_image()
 }
 
+/// The right half of the picture is almost exactly middle grey.
+#[test]
+fn false_color_tells_how_a_shot_is_exposed() {
+    let r = Running::start("bands");
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    let exposure = |view: &str| {
+        let ask = json!({"clip": clip, "view": view, "false_color": "exposure",
+            "region": [0.5, 0.0, 0.5, 1.0]});
+        let v = r.ok("view_frame", ask);
+        let bands = v["false_color"]["bands"].as_array().unwrap().clone();
+        let all: f64 = bands.iter().map(|b| b["share"].as_f64().unwrap()).sum();
+        assert!((all - 1.0).abs() < 1e-5);
+        let most = bands.iter().find(|b| b["share"].as_f64() > Some(0.99));
+        let most = most.expect("one color").clone();
+        let [red, green, blue, _] = decode(&r.dir, &v).at(50, 50);
+        let hex = [red, green, blue].map(|v| format!("{:02x}", (v * 255.0).round() as u8));
+        assert_eq!(most["color"], format!("#{}", hex.concat()));
+        [&most["from"], &most["to"]].map(|v| v.as_f64().unwrap())
+    };
+    assert_eq!(exposure("final"), [-0.5, 0.5]);
+    r.ok(
+        "adjust_node",
+        json!({"clip": clip, "params": {"hdr": {"global": {"exposure": 2.0}}}}),
+    );
+    assert_eq!(exposure("final"), [1.5, 2.5]);
+    assert_eq!(exposure("ungraded"), [-0.5, 0.5]);
+    let levels =
+        json!({"clip": clip, "view": "ungraded", "false_color": "levels", "compare": true});
+    let v = r.ok("view_frame", levels);
+    let share = v["false_color"]["bands"][4]["share"].as_f64();
+    assert!(share >= Some(0.49), "47 percent is left grey: {share:?}");
+    let e = r.err(
+        "view_frame",
+        json!({"clip": clip, "view": "matte", "false_color": "levels"}),
+    );
+    assert!(e.message.contains("false_color"), "{}", e.message);
+}
+
 #[test]
 fn an_agent_can_load_view_adjust_and_export() {
     let r = Running::start("flow");

@@ -6,7 +6,7 @@ use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont as _};
 use bytemuck::{Pod, Zeroable};
 use crispen::core::color::{ColorSpace, Gamut, Transfer};
 use crispen::core::math::to_f32;
-use crispen::core::scopes;
+use crispen::core::{bands, scopes};
 use crispen::gpu::{Context, wgpu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -561,6 +561,7 @@ impl Painter {
                 [
                     crispen::gpu::TRANSFER_WGSL,
                     &scopes::wgsl_constants(),
+                    &bands::wgsl(),
                     include_str!("../shaders/ui.wgsl"),
                 ]
                 .concat()

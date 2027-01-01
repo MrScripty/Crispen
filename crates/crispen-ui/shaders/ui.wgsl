@@ -100,21 +100,11 @@ fn fetch(t: texture_2d<f32>, uv: vec2<f32>, shown: f32) -> vec3<f32> {
         mix(textureLoad(t, clamp(c + vec2<i32>(0, 1), low, last), 0).rgb, textureLoad(t, clamp(c + 1, low, last), 0).rgb, f.x), f.y);
 }
 
-// Exposure bands of the displayed level, from clipped black to clipped white.
-fn false_color(y: f32) -> vec3<f32> {
-    if y <= 0.004 { return vec3<f32>(0.45, 0.1, 0.75); }
-    if y < 0.08 { return vec3<f32>(0.1, 0.25, 0.85); }
-    if y > 0.33 && y < 0.40 { return vec3<f32>(0.2, 0.7, 0.25); }
-    if y > 0.52 && y < 0.60 { return vec3<f32>(0.95, 0.55, 0.65); }
-    if y >= 0.996 { return vec3<f32>(0.95, 0.1, 0.1); }
-    if y > 0.93 { return vec3<f32>(0.95, 0.85, 0.2); }
-    return vec3<f32>(y);
-}
-
 fn show(c: vec3<f32>, mode: u32) -> vec3<f32> {
     let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     switch mode {
-        case 1u: { return false_color(y); }
+        case 1u: { return false_levels(c); }
+        case 7u: { return false_exposure(c); }
         case 2u: {
             if max(max(c.r, c.g), c.b) >= 0.9995 { return vec3<f32>(1.0, 0.1, 0.1); }
             if min(min(c.r, c.g), c.b) <= 0.0005 { return vec3<f32>(0.1, 0.3, 1.0); }

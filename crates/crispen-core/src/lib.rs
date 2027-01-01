@@ -7,6 +7,7 @@
 //! This crate knows nothing of GPUs, windows or media files.
 
 pub mod analyze;
+pub mod bands;
 pub mod cdl;
 pub mod chart;
 pub mod color;

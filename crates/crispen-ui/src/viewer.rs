@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crispen::core::bands::FalseColor;
 use crispen::core::engine::point::segment_distance;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
@@ -79,6 +80,7 @@ struct Request {
     reference: Option<Option<StillId>>,
     eyes: Eyes,
     hdr: bool,
+    scene_light: bool,
 }
 
 #[derive(Default)]
@@ -110,9 +112,10 @@ pub(crate) struct Viewer {
     pub unfinished: bool,
 }
 
-const MODES: [&str; 7] = [
+const MODES: [&str; 8] = [
     "Color",
     "False color",
+    "Exposure",
     "Clipping",
     "Red",
     "Green",
@@ -120,8 +123,11 @@ const MODES: [&str; 7] = [
     "Luma",
 ];
 
+/// What the shader calls them.
+const SHADER_MODES: [u32; 8] = [0, 1, 7, 2, 3, 4, 5, 6];
+
 /// Shader display mode for colors that are not in the project's output space.
-const PLAIN: u32 = 7;
+const PLAIN: u32 = 8;
 
 fn texture(r: &Option<Rendered>) -> Option<&wgpu::TextureView> {
     match r {
@@ -156,11 +162,19 @@ impl Viewer {
     pub fn matte_shown(&self) -> bool {
         self.look == Look::Matte
     }
+    /// The scale of false colors. Mattes and highlights have levels, but no exposure.
+    fn false_color(&self) -> Option<FalseColor> {
+        match self.mode {
+            1 => Some(FalseColor::Levels),
+            2 if !self.is_aid() => Some(FalseColor::Exposure),
+            _ => None,
+        }
+    }
     /// The shown picture, if it is the finished frame as it will be exported.
     pub fn finished(&self) -> Option<&Rendered> {
         self.image
             .as_ref()
-            .filter(|_| !self.unfinished)
+            .filter(|_| !self.unfinished && self.false_color() != Some(FalseColor::Exposure))
             .filter(|_| {
                 self.drawn
                     .as_ref()
@@ -250,6 +264,46 @@ pub(crate) fn outlined(points: &[[f32; 2]], smooth: bool, aspect: f32) -> Window
     }
 }
 
+/// What false colors mean, dark below.
+fn legend(ui: &mut Ui, r: Rect, scale: FalseColor) {
+    const ROW: f32 = 17.0;
+    let bands = scale.bands();
+    let height = ROW * (bands.len() + 1) as f32 + 12.0;
+    if r.h < height + 50.0 {
+        return;
+    }
+    let mut b = rect(r.x + 8.0, r.center()[1] - height * 0.5, 92.0, height);
+    ui.d.fill(b, 4.0, [0.0, 0.0, 0.0, 0.7]);
+    b = b.inset(6.0);
+    let title = match scale {
+        FalseColor::Levels => "Percent",
+        FalseColor::Exposure => "Stops",
+    };
+    ui.d.text(b.take_top(ROW), title, SMALL, BRIGHT, Align::Left);
+    for (i, band) in bands.iter().enumerate().rev() {
+        let mut row = b.take_top(ROW);
+        let swatch = row.take_left(16.0);
+        let [red, green, blue] = band.color.unwrap_or([0.0; 3]);
+        if band.color.is_some() {
+            ui.d.fill(swatch, 0.0, [red, green, blue, 1.0]);
+        }
+        row.take_left(8.0);
+        let start = i.checked_sub(1).map(|i| bands[i].end);
+        let text = match (scale, start) {
+            (FalseColor::Levels, None) => format!("below {}", band.end),
+            (FalseColor::Levels, Some(s)) if band.end == f32::INFINITY => format!("from {s}"),
+            (FalseColor::Levels, Some(s)) => format!("{s} – {}", band.end),
+            (FalseColor::Exposure, None) => "black".into(),
+            (FalseColor::Exposure, Some(s)) => match s + 0.5 {
+                0.0 => "0  grey".into(),
+                n if band.end == f32::INFINITY => format!("+{n} and up"),
+                n => format!("{n:+}"),
+            },
+        };
+        ui.d.text(row, &text, SMALL, TEXT, Align::Left);
+    }
+}
+
 impl App {
     pub(crate) fn viewer_panel(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         let p = s.snapshot();
@@ -336,7 +390,7 @@ impl App {
         };
         let mode = match self.viewer.mode {
             0 if self.viewer.is_aid() => PLAIN,
-            m => m as u32,
+            m => SHADER_MODES[m],
         };
         let clear = self.clip.and_then(|c| p.clip(c).ok()).is_some_and(|c| {
             let group = c.group.as_ref().and_then(|g| p.groups.get(g));
@@ -354,6 +408,9 @@ impl App {
         self.point_at_picture(ui, s, image);
         if self.viewer.picker == Picker::None && !ui.i.mods.alt {
             self.move_in_scene(ui, s, &p, r, image, &info);
+        }
+        if let Some(scale) = self.viewer.false_color() {
+            legend(ui, r, scale);
         }
         self.hint(ui, foot);
         if self.viewer.unfinished {
@@ -374,6 +431,7 @@ impl App {
         } else {
             self.stand_in(&p.color.output)
         };
+        let scene_light = self.viewer.false_color().and_then(FalseColor::output);
         let v = &mut self.viewer;
         let view = match v.look {
             _ if v.bypass => FrameView::Ungraded,
@@ -393,6 +451,7 @@ impl App {
             reference: v.compare,
             eyes: v.eyes,
             hdr: self.hdr.on,
+            scene_light: scene_light.is_some(),
         };
         let mut due = v.again.is_some_and(|t| t <= self.now);
         due &= !(v.unfinished && s.engine().working());
@@ -402,7 +461,7 @@ impl App {
         let had_trouble = v.again.take().is_some() && !v.unfinished;
         let mut o = FrameOptions::fit(size[0], size[1]);
         o.quick = true;
-        o.output = stand_in;
+        o.output = scene_light.or(stand_in);
         o.eyes = v.eyes;
         v.pixels = None;
         let mut failed = Vec::new();
@@ -987,6 +1046,8 @@ impl App {
             return;
         }
         let c = px.at(x, y);
+        let stops = (v.false_color() == Some(FalseColor::Exposure))
+            .then(|| FalseColor::Exposure.measure([c[0], c[1], c[2]]));
         let b = rect(
             image.x.max(ui.d.clip_rect().x) + 8.0,
             image.y.max(ui.d.clip_rect().y) + 8.0,
@@ -994,11 +1055,21 @@ impl App {
             22.0,
         );
         ui.d.fill(b, 4.0, [0.0, 0.0, 0.0, 0.6]);
+        let [red, green, blue] = match stops {
+            Some(_) => FalseColor::Exposure.show([c[0], c[1], c[2]]).0,
+            None => [c[0], c[1], c[2]].map(|v| v.clamp(0.0, 1.0)),
+        };
         ui.d.fill(
             rect(b.x + 5.0, b.y + 5.0, 12.0, 12.0),
             2.0,
-            [c[0], c[1], c[2], 1.0].map(|v| v.clamp(0.0, 1.0)),
+            [red, green, blue, 1.0],
         );
+        if let Some(stops) = stops {
+            let text = format!("{stops:+.1} stops");
+            let room = rect(b.x + 24.0, b.y, b.w - 28.0, b.h);
+            ui.d.text(room, &text, SMALL, BRIGHT, Align::Left);
+            return;
+        }
         for (i, color) in [RED, GREEN, BLUE].into_iter().enumerate() {
             let text = format!("{:.0}", c[i] * 1023.0);
             ui.d.text(

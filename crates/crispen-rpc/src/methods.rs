@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crispen::core::bands::{Band, FalseColor};
 use crispen::core::cdl::Cdl;
 use crispen::core::color::hdr::LightLevel;
 use crispen::core::color::{Gamut, PRESETS, Transfer};
@@ -533,7 +534,7 @@ methods! {
         ok()
     };
 
-    /// See a frame as an image. `view` is `final`, `ungraded`, or for one node: `node` (its output), `matte` (its key in grey) or `highlight` (what it affects). `compare` puts the ungraded frame on the left. `region` [x, y, width, height] in fractions zooms in. HDR and scene-referred outputs are shown rendered for sRGB.
+    /// See a frame as an image. `view` is `final`, `ungraded`, or for one node: `node` (its output), `matte` (its key in grey) or `highlight` (what it affects). `compare` puts the ungraded frame on the left. `region` [x, y, width, height] in fractions zooms in. HDR and scene-referred outputs are shown rendered for sRGB. `false_color` shows brightness as colors instead: `exposure` counts stops of light in the scene from middle grey, `levels` percent of the output; the answer's `false_color.bands` tell what each color means and the `share` of the picture that has it. With view `ungraded`, `exposure` tells how the shot was exposed.
     read view_frame(ViewFrame) = view_frame;
     /// Exposure and color statistics of the finished frame per channel (red, green, blue, luma): percentiles, clipping, the direction and strength of any color cast, and the share of pixels with colors `outside` of Rec.709 and P3.
     read measure_frame(FrameOnly) = |s, p| {
@@ -849,6 +850,14 @@ enum ViewKind {
     Highlight,
 }
 
+/// Scales of false color.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Bands {
+    Levels,
+    Exposure,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum PictureFormat {
@@ -1143,6 +1152,7 @@ params! {
         #[serde(default)] compare: bool,
         region: Option<[f32; 4]>,
         #[serde(default)] format: PictureFormat,
+        false_color: Option<Bands>,
     }
     FrameOnly { clip: u32, #[serde(default)] frame: u32, }
     ViewScope { clip: u32, #[serde(default)] frame: u32, scope_kind: Plot, }
@@ -1865,30 +1875,54 @@ fn view_frame(s: &mut Session, p: ViewFrame) -> Outcome {
     // Render enough detail that the cropped part fills the requested size.
     let max = p.max_size.unwrap_or(1024).clamp(16, 4096);
     let needed = (max as f32 / w.max(h)).min(16384.0) as u32;
+    let bands = p.false_color.map(|b| match b {
+        Bands::Levels => FalseColor::Levels,
+        Bands::Exposure => FalseColor::Exposure,
+    });
+    if bands.is_some() && matches!(p.view, ViewKind::Matte | ViewKind::Highlight) {
+        return Err(invalid(
+            "`false_color` needs view `final`, `ungraded` or `node`",
+        ));
+    }
     let mut shown = ColorSpace::SRGB;
     let eyes = eyes(p.eyes)?;
-    let mut render = |view| -> Result<(u32, u32, Vec<[u8; 4]>), RpcError> {
+    let mut render = |view| -> Result<(u32, u32, Vec<[u8; 4]>, Vec<u32>), RpcError> {
         let (mut o, space) = preview_options(s, view, p.max_size);
         o.fit = Some([needed; 2]);
         o.eyes = eyes;
         shown = space;
+        if let Some(b) = bands {
+            o.output = b.output().or(o.output);
+            shown = ColorSpace::SRGB;
+        }
         let f = s.render(p.clip, p.frame, &o)?;
         let [fw, fh] = f.size();
-        let all = s.read_rgba8(&f)?;
-        let all = all.as_chunks::<4>().0;
         let at = |v: f32, n: u32| ((v * n as f32) as u32).min(n - 1);
         let (x0, y0) = (at(x, fw), at(y, fh));
         let (cw, ch) = (
             ((w * fw as f32) as u32).clamp(1, fw - x0),
             ((h * fh as f32) as u32).clamp(1, fh - y0),
         );
-        let rows =
-            (y0..y0 + ch).flat_map(|r| &all[(r * fw + x0) as usize..(r * fw + x0 + cw) as usize]);
-        Ok((cw, ch, rows.copied().collect()))
+        let row = |r: u32| (r * fw + x0) as usize..(r * fw + x0 + cw) as usize;
+        let Some(b) = bands else {
+            let all = s.read_rgba8(&f)?;
+            let all = all.as_chunks::<4>().0;
+            let rows = (y0..y0 + ch).flat_map(|r| &all[row(r)]);
+            return Ok((cw, ch, rows.copied().collect(), Vec::new()));
+        };
+        let all = s.read(&f)?;
+        let mut counts = vec![0u32; b.bands().len()];
+        let rows = (y0..y0 + ch).flat_map(|r| &all.pixels[row(r)]);
+        let colors = rows.map(|p| {
+            let ([r, g, b], band) = b.show([p[0], p[1], p[2]]);
+            counts[band] += 1;
+            [r, g, b, 1.0].map(|v| (v * 255.0).round() as u8)
+        });
+        Ok((cw, ch, colors.collect(), counts))
     };
-    let (mut w, h, mut px) = render(view)?;
+    let (mut w, h, mut px, counts) = render(view)?;
     if p.compare {
-        let (_, _, before) = render(FrameView::Ungraded)?;
+        let (_, _, before, _) = render(FrameView::Ungraded)?;
         const GAP: usize = 4;
         let row = w as usize;
         px = (0..h as usize)
@@ -1909,7 +1943,33 @@ fn view_frame(s: &mut Session, p: ViewFrame) -> Outcome {
     if p.compare {
         facts["layout"] = "ungraded on the left, graded on the right".into();
     }
+    if let Some(b) = bands {
+        facts["false_color"] = legend(b, &counts);
+    }
     picture(still_format(p.format), w, h, px, shown, facts)
+}
+
+/// What the colors mean, and how much of the picture has each.
+fn legend(scale: FalseColor, counts: &[u32]) -> Value {
+    let all = counts.iter().sum::<u32>().max(1) as f32;
+    let bands = scale.bands();
+    let end = |i: usize| bands.get(i).map(|b| b.end).filter(|e| e.is_finite());
+    let color = |b: &Band| match b.color {
+        None => "grey, as bright as the picture".to_owned(),
+        Some(c) => {
+            let [r, g, b] = c.map(|v| (v * 255.0).round() as u8);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        }
+    };
+    let list = bands.iter().zip(counts).enumerate().map(|(i, (b, n))| {
+        let from = i.checked_sub(1).and_then(end);
+        json!({"from": from, "to": end(i), "color": color(b), "share": *n as f32 / all})
+    });
+    let unit = match scale {
+        FalseColor::Levels => "percent of the output",
+        FalseColor::Exposure => "stops from middle grey",
+    };
+    json!({"unit": unit, "bands": list.collect::<Vec<_>>()})
 }
 
 /// Name, description and parameter schema, as listed to MCP clients.

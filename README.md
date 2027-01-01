@@ -134,7 +134,8 @@ and everything runs on the CPU.
   plug-ins and color scripts (`.dctl`); per-node channels and 26 blend modes; nodes shared between clips; groups
   and a timeline grade; versions, stills, keyframes; grades saved for every project
 - **Analysis** waveform, parade, vectorscope, histogram, CIE, with 1024 levels and
-  the color matrix of the output (Rec.709 or Rec.2020); auto balance, auto
+  the color matrix of the output (Rec.709 or Rec.2020); false color of the output's level
+  or of the exposure in stops from middle grey, with a legend; auto balance, auto
   color, black, white and neutral pickers, shot match, 24-patch color chart match
 - **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
   old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
