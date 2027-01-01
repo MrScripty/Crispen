@@ -138,7 +138,9 @@ crispen-rpc call get_exports
 - `dehaze.amount` clears haze, or adds to it below 0. Where the haze is dim or keeps a
   tint, `pick_haze` at the haziest, farthest place gives it the right color.
 - `lens_blur` blurs like a lens; after `find_depth`, set `by_depth` and `focus` (0 far,
-  1 near) to blur only what is nearer or farther. `blades`, `curvature`, `oval`, `rim`
+  1 near) to blur only what is nearer or farther. Without a depth, `tilt` is
+  sharp along a line (`tilt_center`, `tilt_angle`) and blurs away from it, which makes
+  a view from above look like a small model. `blades`, `curvature`, `oval`, `rim`
   and `mirror` shape its discs.
 - A 3D scene (`import_media` with a `.glb`, `.gltf` or, with Blender installed,
   `.blend`, `.fbx`, `.obj` or USD file) is a clip whose nodes grade the whole picture.

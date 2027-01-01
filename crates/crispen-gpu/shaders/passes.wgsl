@@ -1031,6 +1031,12 @@ fn disc(depth: f32) -> f32 {
     return A.f0.x * away * select(-1.0, 1.0, d >= 0.0);
 }
 
+// How much more than others a light counts where it meets them. Where all are bright it
+// makes no difference.
+fn standing_out(light: vec3<f32>, highlights: f32) -> f32 {
+    return 1.0 + 8.0 * highlights * ramp(0.5, 1.0, max(max(light.r, light.g), light.b));
+}
+
 @compute @workgroup_size(8, 8)
 fn lens_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
@@ -1038,21 +1044,22 @@ fn lens_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     let factor = i32(A.u0.y);
     var sum = vec4<f32>(0.0);
     var total = 0.0;
+    var bright = 0.0;
     for (var j = 0; j < factor; j++) {
         for (var i = 0; i < factor; i++) {
             let p = vec2<i32>(id.xy) * factor + vec2<i32>(i, j);
             let lin = decode(t, load(t0, p).rgb);
-            let peak = max(max(lin.r, lin.g), lin.b);
-            let k = 1.0 + 8.0 * A.f0.w * ramp(0.5, 1.0, peak);
             var size = -A.f0.x;
             if A.u0.z != 0u { size = disc(load(t1, p).x); }
             // What is sharp stays out of the blur around it.
             let w = abs(size) + 0.01;
-            sum += vec4<f32>(lin * k, size) * w;
+            let k = w * standing_out(lin, A.f0.w);
+            sum += vec4<f32>(lin * k, size * w);
             total += w;
+            bright += k;
         }
     }
-    put(id, sum / total);
+    put(id, vec4<f32>(sum.rgb / bright, sum.a / total));
 }
 
 // Distance from the center of a disc, or of a polygon as its corners count it.
@@ -1079,6 +1086,7 @@ fn lens_blur(@builtin(global_invocation_id) id: vec3<u32>) {
     let limit = select(1e9, -center.a, !front && center.a < -1.0);
     var sum = vec3<f32>(0.0);
     var total = 0.0;
+    var bright = 0.0;
     for (var j = -reach; j <= reach; j++) {
         for (var i = -reach; i <= reach; i++) {
             let v = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j));
@@ -1091,18 +1099,20 @@ fn lens_blur(@builtin(global_invocation_id) id: vec3<u32>) {
             var light = 1.0 + A.f1.x * (2.0 * place * place - 1.0);
             if A.f1.y > 0.0 { light *= clamp(far - A.f1.y * size + 0.5, 0.0, 1.0); }
             let w = cover * light * ramp(0.25, 1.25, size) / (A.f0.x * size * size);
-            sum += v.rgb * w;
+            let k = w * standing_out(v.rgb, A.f1.z);
+            sum += v.rgb * k;
             total += w;
+            bright += k;
         }
     }
     if front {
         // Slightly more than 1 where all is in front, to be sure to cover it.
         let cover = min(total * 1.05, 1.0);
-        put(id, vec4<f32>(sum / max(total, 1e-6) * cover, cover));
+        put(id, vec4<f32>(sum / max(bright, 1e-6) * cover, cover));
     } else if total < 1e-6 {
         put(id, center);
     } else {
-        put(id, vec4<f32>(sum / total, 1.0));
+        put(id, vec4<f32>(sum / bright, 1.0));
     }
 }
 
@@ -1119,6 +1129,16 @@ fn lens_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let lin = decode(t, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
     let o = mix(lin, soft(t1, id).rgb, ramp(0.25, 1.25, -size));
     put(id, vec4<f32>(encode(t, o * (1.0 - front.a) + front.rgb), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn tilt(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let down = dot(site(id), A.f0.xy) - A.f0.z;
+    let fade = select(A.f1.y, A.f1.x, down < 0.0);
+    let away = min(max(abs(down) - A.f0.w, 0.0) / fade, 1.0);
+    let d = 0.5 * away * select(1.0, -1.0, down < 0.0);
+    put(id, vec4<f32>(d, d, d, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

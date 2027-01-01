@@ -2223,6 +2223,12 @@ impl App {
         if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
             c.dehaze.color = [0.0; 3];
         }
+        // Three headings, twelve rows and what lies between them.
+        let height = 3.0 * 22.0 + 12.0 * 24.0 + 2.0 * 3.0;
+        let offset = ui.scroll("effects", right, height);
+        ui.d.push_clip(right);
+        let shown = if height > right.h { 8.0 } else { 0.0 };
+        right = rect(right.x, right.y - offset, right.w - shown, height);
         if heading(ui, right.take_top(22.0), "Contrast pop", "contrast pop") {
             c.contrast_pop = ContrastPop::default();
         }
@@ -2346,6 +2352,40 @@ impl App {
             &mut l.sharp,
             &number(0.0, 1.0, 0.05),
         );
+        let row = right.take_top(24.0);
+        if ui.toggle(row.column(0, 3, 6.0), "Tilt", l.tilt && !l.by_depth) {
+            l.tilt = !l.tilt || l.by_depth;
+            l.by_depth = false;
+        }
+        let [x, y] = &mut l.tilt_center;
+        let [above, below] = &mut l.tilt_fade;
+        let place = || number(0.0, 1.0, 0.5);
+        let fade = || number(0.0, 1.5, 0.6);
+        let angle = number(-180.0, 180.0, 0.0).decimals(1).speed(0.2);
+        let rest = right.take_top(24.0);
+        for (cell, label, name, v, n) in [
+            (row.column(1, 3, 6.0), "X", "center.0", x, place()),
+            (row.column(2, 3, 6.0), "Y", "center.1", y, place()),
+            (
+                rest.column(0, 4, 6.0),
+                "Angle",
+                "angle",
+                &mut l.tilt_angle,
+                angle,
+            ),
+            (
+                rest.column(1, 4, 6.0),
+                "Band",
+                "sharp",
+                &mut l.tilt_sharp,
+                number(0.0, 1.0, 0.04),
+            ),
+            (rest.column(2, 4, 6.0), "Up", "fade.0", above, fade()),
+            (rest.column(3, 4, 6.0), "Down", "fade.1", below, fade()),
+        ] {
+            ui.field(cell, label, &format!("lens_blur.tilt_{name}"), v, &n);
+        }
+        ui.d.pop_clip();
     }
 
     #[cfg(not(feature = "objects"))]

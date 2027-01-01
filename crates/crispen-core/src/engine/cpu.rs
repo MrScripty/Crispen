@@ -455,6 +455,13 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 });
                 with_alpha(point::node_encode(q, b, o), 1.0)
             }
+            Op::Tilt => {
+                let down = site.x * p.f[0] + site.y * p.f[1] - p.f[2];
+                let fade = if down < 0.0 { p.f[4] } else { p.f[5] };
+                let away = ((down.abs() - p.f[3]).max(0.0) / fade).min(1.0);
+                let d = 0.5 * away * down.signum();
+                [d, d, d, 1.0]
+            }
             Op::Sharpen => {
                 let (g, s) = (rgb(at(0)), rgb(soft(1)));
                 // Spreading the edges made them fainter.
@@ -1729,13 +1736,11 @@ fn disc(p: &Pass, depth: f32) -> f32 {
 
 fn lens_prepare(q: Params, src: &Image, near: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     let factor = p.u[1];
-    let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+    let (mut sum, mut total, mut bright) = ([0.0f32; 4], 0.0, 0.0);
     for j in 0..factor {
         for i in 0..factor {
             let (x, y) = ((x * factor + i) as i32, (y * factor + j) as i32);
             let lin = point::node_decode(q, p.u[0] as usize, rgb(src.clamped(x, y)));
-            let peak = lin[0].max(lin[1]).max(lin[2]);
-            let k = 1.0 + 8.0 * p.f[3] * ramp(0.5, 1.0, peak);
             let size = if p.u[2] != 0 {
                 disc(p, near.clamped(x, y)[0])
             } else {
@@ -1743,14 +1748,23 @@ fn lens_prepare(q: Params, src: &Image, near: &Image, p: &Pass, x: u32, y: u32) 
             };
             // What is sharp stays out of the blur around it.
             let w = size.abs() + 0.01;
+            let k = w * standing_out(lin, p.f[3]);
             for c in 0..3 {
-                sum[c] += lin[c] * k * w;
+                sum[c] += lin[c] * k;
             }
+            bright += k;
             sum[3] += size * w;
             total += w;
         }
     }
-    sum.map(|v| v / total)
+    with_alpha(std::array::from_fn(|c| sum[c] / bright), sum[3] / total)
+}
+
+/// How much more than others a light counts where it meets them. Where all are bright it
+/// makes no difference.
+fn standing_out(light: [f32; 3], highlights: f32) -> f32 {
+    let peak = light[0].max(light[1]).max(light[2]);
+    1.0 + 8.0 * highlights * ramp(0.5, 1.0, peak)
 }
 
 fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
@@ -1762,7 +1776,7 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     } else {
         f32::MAX
     };
-    let (mut sum, mut total) = ([0.0f32; 3], 0.0);
+    let (mut sum, mut total, mut bright) = ([0.0f32; 3], 0.0, 0.0);
     for j in -reach..=reach {
         for i in -reach..=reach {
             let v = src.clamped(x as i32 + i, y as i32 + j);
@@ -1778,19 +1792,20 @@ fn lens_blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
             };
             let light = open * (1.0 + p.f[4] * (2.0 * place * place - 1.0));
             let w = cover * light * ramp(0.25, 1.25, size) / (p.f[0] * size * size);
-            sum = std::array::from_fn(|c| sum[c] + v[c] * w);
-            total += w;
+            let k = w * standing_out(rgb(v), p.f[6]);
+            sum = std::array::from_fn(|c| sum[c] + v[c] * k);
+            (total, bright) = (total + w, bright + k);
         }
     }
     if front {
         // Slightly more than 1 where all is in front, to be sure to cover it.
         let cover = (total * 1.05).min(1.0);
-        return with_alpha(sum.map(|v| v / total.max(1e-6) * cover), cover);
+        return with_alpha(sum.map(|v| v / bright.max(1e-6) * cover), cover);
     }
     if total < 1e-6 {
         return center;
     }
-    with_alpha(sum.map(|v| v / total), 1.0)
+    with_alpha(sum.map(|v| v / bright), 1.0)
 }
 
 /// Distance from the center of a disc, or of a polygon as its corners count it.
