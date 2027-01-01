@@ -10,7 +10,7 @@ use crate::engine::plan::plan;
 use crate::engine::point::LUMA;
 use crate::grade::tools::Primaries;
 use crate::image::Image;
-use crate::matching::meaning_of;
+use crate::matching::{USUAL_VARIETY, meaning_of};
 use crate::math::dot;
 use crate::{Lens, LutLibrary, NoMasks, NodeGraph, OutputTransform, RenderRequest, Sizing, View};
 
@@ -61,7 +61,7 @@ pub fn auto_balance(image: &Image, space: ColorSpace, p: &mut Primaries) {
         }
     }
     let mean = decode_rgb(&tf, sum.map(|s| (s / n.max(1.0)) as f32));
-    let (y, part) = (dot(LUMA, mean).max(1e-6), meaning_of(image));
+    let (y, part) = (dot(LUMA, mean).max(1e-6), meaning_of(image, USUAL_VARIETY));
     let mean = mean.map(|v| y * (v.max(1e-6) / y).powf(part));
     if let Some((t, tint)) = white::neutralize(space.gamut, mean.map(f64::from)) {
         p.temperature = t as f32;
@@ -182,14 +182,32 @@ pub fn level_from_sample(rgb: [f32; 3], space: ColorSpace, white: bool, p: &mut 
     found
 }
 
-/// Remove casts from the shadows and highlights and spread the picture between
-/// the levels that a normally exposed scene occupies in the timeline's space.
+/// Remove casts from the shadows and highlights, and bring levels toward those of a well
+/// exposed picture. Many levels are right, as in fog or at night, so what is plausible
+/// stays, and the rest goes part of the way. Where colors vary much from place to place,
+/// less of them is changed, as in [`auto_balance`].
 pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
+    // In linear light, and how far to go. Measured on shots of seven shoots whose exposure,
+    // contrast and balance had been changed.
+    const BLACK: [f32; 2] = [0.004, 0.03];
+    const WHITE: [f32; 2] = [0.9, 6.0];
+    const PART: f32 = 0.6;
+    const VARIETY: f32 = 0.04;
+    let ends = |f: &dyn Fn([f32; 3]) -> f32| {
+        let mut v = channel(image, f);
+        [0.005, 0.995].map(|at| percentile(&mut v, at))
+    };
+    let all = ends(&|c| dot(LUMA, c));
+    let part = meaning_of(image, VARIETY);
     let from = std::array::from_fn(|c| {
-        let mut v = channel(image, |p| p[c]);
-        [percentile(&mut v, 0.005), percentile(&mut v, 0.995)]
+        let one = ends(&|p| p[c]);
+        [0, 1].map(|i| all[i] + part * (one[i] - all[i]))
     });
-    set_levels(p, from, ends(space));
+    let goal = |v: f32, range: [f32; 2]| {
+        let [low, high] = range.map(|v| space.transfer.encode(v));
+        v + PART * (v.clamp(low, high) - v)
+    };
+    set_levels(p, from, [goal(all[0], BLACK), goal(all[1], WHITE)]);
 }
 
 /// How strong the neural noise reduction should be to remove the noise of a picture, from 0
@@ -385,6 +403,42 @@ pub const PATCH_SEARCH: u32 = 320;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_color_removes_casts_but_keeps_plausible_levels_and_stage_lights() {
+        let space = ColorSpace::DAVINCI;
+        let result = |f: &dyn Fn(f32, u32) -> [f32; 3]| {
+            let image = Image::from_fn(320, 180, |x, y| {
+                let [r, g, b] = f(x as f32 / 319.0, y);
+                [r, g, b, 1.0]
+            });
+            let mut p = Primaries::default();
+            auto_color(&image, space, &mut p);
+            move |c| graded(c, space, &p)
+        };
+        let [low, high] = [0.01, 2.0].map(|v| space.transfer.encode(v));
+        let grey = |t: f32| low + t * (high - low);
+        let far =
+            |a: [f32; 3], b: [f32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+
+        let good = result(&|t, _| [grey(t); 3]);
+        assert!(far(good([0.4; 3]), [0.4; 3]) < 0.003);
+        let cast = |v: f32| [v + 0.03, v, v - 0.02];
+        let neutral = result(&|t, _| cast(grey(t)))(cast(0.4));
+        assert!(far(neutral, [neutral[1]; 3]) < 0.003, "{neutral:?}");
+        // Flat and dark: brighter, with more contrast.
+        let flat = result(&|t, _| [0.2 + 0.1 * t; 3]);
+        assert!(flat([0.3; 3])[1] > 0.38 && flat([0.2; 3])[1] < 0.2);
+        // Red light on one side, blue light on the other.
+        let lit = |t: f32, y: u32| match y {
+            0..110 => [grey(t), grey(t) * 0.5, grey(t) * 0.5],
+            _ => [grey(t) * 0.5, grey(t) * 0.5, grey(t)],
+        };
+        let stage = result(&lit);
+        let [red, blue] = [0, 170].map(|y| stage(lit(0.7, y)));
+        let was = lit(0.7, 0)[0] - lit(0.7, 0)[2];
+        assert!(red[0] - red[2] > 0.95 * was && blue[2] - blue[0] > 0.95 * was);
+    }
 
     #[test]
     fn noise_is_measured_in_spite_of_movement_and_bars() {
