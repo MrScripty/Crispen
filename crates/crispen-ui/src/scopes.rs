@@ -6,7 +6,7 @@ use crispen::core::scopes::chroma;
 use crispen::gpu::ScopeData;
 use crispen::{FrameOptions, Session};
 
-use crate::app::{App, span};
+use crate::app::{App, SURFACE, span};
 use crate::gfx::{Align, Rect, rect};
 use crate::theme::*;
 use crate::ui::{Ui, id, number};
@@ -67,8 +67,11 @@ impl App {
                 }
             }
         }
-        if let Some(t) = ui.tabs(head, &["Scopes", "Keyframes"], self.info) {
+        if let Some(t) = ui.tabs(head, &["Scopes", "Keyframes", "Surface"], self.info) {
             self.info = t;
+        }
+        if self.info == SURFACE {
+            return self.surface_panel(ui, r.inset(8.0));
         }
         if self.clip.is_none() {
             return;

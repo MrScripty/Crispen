@@ -128,6 +128,17 @@ impl Open {
             Ok(k) => shell.app.keep_copies(k),
             Err(e) => tracing::warn!("no copies of unsaved work: {e}"),
         }
+        if let Some(file) = crate::surface::settings_file()
+            && let Err(e) = shell.app.surface.open(file)
+        {
+            shell.app.say(e);
+        }
+        let waiting = Arc::downgrade(&window);
+        shell.app.surface.listen(move || {
+            if let Some(w) = waiting.upgrade() {
+                w.request_redraw();
+            }
+        });
         if !options.files.is_empty() {
             shell.drop_files(options.files);
         }

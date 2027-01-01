@@ -952,6 +952,7 @@ dependencies = [
  "crispen-rpc",
  "image",
  "rfd",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",

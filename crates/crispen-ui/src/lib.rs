@@ -9,6 +9,7 @@ mod nodes;
 mod palettes;
 mod scene;
 mod scopes;
+pub mod surface;
 mod theme;
 mod thumbs;
 pub mod ui;

@@ -112,8 +112,8 @@ pub struct State {
     pub grabbed: usize,
     /// Parameters with keyframes, drawn in another color.
     pub animated: HashSet<String>,
-    /// The parameter that was right-clicked.
-    pub context: Option<String>,
+    /// What was right-clicked.
+    pub context: Option<Asked>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -128,6 +128,21 @@ pub struct Response {
     pub drag: [f32; 2],
 }
 
+/// What was right-clicked.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    pub path: String,
+    pub what: What,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum What {
+    Number(Number),
+    /// A color wheel, and how far it goes from its middle.
+    Wheel(f32),
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Number {
     pub min: f32,
     pub max: f32,
@@ -605,7 +620,10 @@ impl Ui<'_> {
             *v = (*v + res.drag[0] * n.speed * fine).clamp(n.min, n.max);
         }
         if res.right {
-            self.s.context = Some(path.to_owned());
+            self.s.context = Some(Asked {
+                path: path.to_owned(),
+                what: What::Number(*n),
+            });
         }
         self.d
             .fill(r, 4.0, if res.hover || res.held { HOVER } else { FIELD });
@@ -668,7 +686,10 @@ impl Ui<'_> {
             self.s.cursor = Cursor::Drag;
         }
         if res.right {
-            self.s.context = Some(path.to_owned());
+            self.s.context = Some(Asked {
+                path: path.to_owned(),
+                what: What::Number(*n),
+            });
         }
         if res.double {
             *v = n.neutral;

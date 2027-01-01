@@ -271,6 +271,25 @@ grade keep a copy of the script with all headers and tables that it uses.
   `RAND` gives other numbers, `_powf(0, 0)` is 1 as in C, and a result that is not a number
   becomes black.
 
+### Control surfaces
+
+Knobs, faders, wheels and buttons of MIDI controllers grade, on Linux. Right-click a
+number and choose *Turn with a knob* or *Reset with a button*, then move the knob or press
+the button. Right-click a color wheel to give it two knobs, as the ball of a grading panel
+has two directions. The *Surface* tab beside the scopes lists the assignments, and has
+buttons for undo, playing, the next node, clip or frame, adding nodes and more, and a
+knob that moves through the clip.
+
+Knobs act on the selected node, and window settings on the selected window. Values never
+jump: an endless knob moves them in steps, and a knob with two ends moves them by the same
+part of what is left on that side. Shift, or a button for it, makes steps finer.
+Animated parameters get keyframes. The assignments are kept in
+`~/.config/crispen/surface.json`.
+
+It was tested with simulated MIDI data only, not with a real controller yet. Motor faders
+and lights do not follow the values, and panels that do not speak MIDI, such as those of
+Blackmagic Design and Tangent, do not work.
+
 ### Blackmagic RAW
 
 Clips open when Blackmagic's library is installed, which comes with DaVinci
@@ -686,9 +705,9 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | 20 nodes | 1.6 ms | 7.0 ms | 25 ms |
 | 3 nodes with noise reduction, sharpening and glow | 2.8 ms | 15 ms | 59 ms |
 | Shadows and highlights | 0.8 ms | 3.4 ms | 14 ms |
-| Skin smoothing | 2.3 ms | 14 ms | 67 ms |
+| Skin smoothing | 3.5 ms | 14 ms | 58 ms |
 | Mist | 1.5 ms | 5.6 ms | 20 ms |
-| Object mask | 1.7 ms | 4.3 ms | 16 ms |
+| Object mask | 1.8 ms | 5.1 ms | 20 ms |
 | Object mask with Hair | 8.3 ms | 24 ms | 79 ms |
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |

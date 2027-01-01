@@ -28,7 +28,7 @@ use crate::app::{App, Ask, EYES, Metering, Tracking};
 use crate::curves::{Axis, IDENTITY, axis_warper, band, curve, hue_band, pins, warp_point, warper};
 use crate::gfx::{Align, Color, Rect, rect};
 use crate::theme::*;
-use crate::ui::{Cursor, Number, Ui, id, number};
+use crate::ui::{Asked, Cursor, Number, Ui, What, id, number};
 use crate::viewer::Picker;
 
 const PRIMARY: [&str; 10] = [
@@ -133,6 +133,12 @@ fn wheel(ui: &mut Ui, r: Rect, path: &str, rgb: [&mut f32; 3], reach: f32) {
         *red += x;
         *green += -0.5 * x + half_root_3 * y;
         *blue += -0.5 * x - half_root_3 * y;
+    }
+    if res.right {
+        ui.s.context = Some(Asked {
+            path: path.to_owned(),
+            what: What::Wheel(reach),
+        });
     }
     if res.double {
         let mean = (*red + *green + *blue) / 3.0;
@@ -3623,6 +3629,12 @@ fn zone(
     ui.d.wheel(disc, 4.0, 1.0);
     let res = ui.interact(id(("hdr", path)), disc);
     let (inner, most) = (e * 0.42, HdrZone::MOST_BALANCE);
+    if res.right {
+        ui.s.context = Some(Asked {
+            path: path.to_owned(),
+            what: What::Wheel(most),
+        });
+    }
     if res.double {
         (z.x, z.y) = (0.0, 0.0);
     } else if res.held {
