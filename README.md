@@ -487,8 +487,8 @@ Crispen differs from Resolve on purpose here:
   stops. In dark colors Crispen does up to twice as much or more, and it changes the blue of
   strong ones further. Resolve's five named looks have no counterpart.
 - **Find fringes** measures how far a lens spreads red and blue apart. Resolve's Chromatic
-  Aberration Removal is set by hand. Real UHD frames whose colors were spread by a further 5
-  to 9 pixels in the corners were measured to within a tenth of a pixel. It takes about a second
+  Aberration Removal is set by hand. Real UHD and 6K frames whose colors were spread by
+  another 3 to 9 pixels in the corners were measured to within a tenth of a pixel. It takes about a second
   per frame and looks at up to three. It does not remove purple halos around bright lights, which have
   another cause.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
