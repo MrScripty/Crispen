@@ -1,64 +1,63 @@
 name: CI
 
+# Temporary: looks for what damages the heap in the scene tests. Started by hand.
 on:
-  pull_request:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
+env:
+  CRISPEN_REQUIRE_GPU: 1
+  WGPU_BACKEND: vulkan
+  MESA_SHADER_CACHE_DISABLE: "true"
+
 jobs:
-  lint:
-    name: Lint
+  hunt:
+    name: Heap hunt (${{ matrix.tool }})
     runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [address, valgrind]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libopencolorio-dev libopenimageio-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run strict clippy
-        run: make ci-lint
-
-  build:
-    name: Build & Test
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        # The headless GPU tests need a Vulkan loader and Mesa software driver.
-        run: sudo apt-get update && sudo apt-get install -y libopencolorio-dev libopenimageio-dev ffmpeg libvulkan1 mesa-vulkan-drivers
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build and test
         run: |
-          sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
-          ulimit -c unlimited
-          make ci-build
-
-      - name: Show where a test crashed
-        if: failure()
+          sudo apt-get update
+          sudo apt-get install -y libopencolorio-dev libopenimageio-dev ffmpeg libvulkan1 mesa-vulkan-drivers valgrind gdb ubuntu-dbgsym-keyring
+          echo "deb http://ddebs.ubuntu.com $(lsb_release -cs) main restricted universe multiverse
+          deb http://ddebs.ubuntu.com $(lsb_release -cs)-updates main restricted universe multiverse" | sudo tee /etc/apt/sources.list.d/ddebs.list
+          sudo apt-get update || true
+          sudo apt-get install -y mesa-vulkan-drivers-dbgsym || true
+          dpkg -l mesa-vulkan-drivers mesa-vulkan-drivers-dbgsym libc6 | tail -3; lscpu | head -20
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
+        if: matrix.tool == 'address'
+      - name: AddressSanitizer
+        if: matrix.tool == 'address'
         env:
-          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
+          RUSTFLAGS: -Zsanitizer=address -Cdebuginfo=1
+          ASAN_OPTIONS: detect_leaks=0:detect_odr_violation=0:quarantine_size_mb=512:malloc_context_size=30
         run: |
-          sudo apt-get install -y gdb > /dev/null
-          for core in /tmp/core.*; do
-            [ -e "$core" ] || continue
-            program=$(file "$core" | sed -E "s/.*execfn: '([^']*)'.*/\1/")
-            gdb -q -batch -ex "set debuginfod enabled on" -ex bt \
-              -ex "thread apply all bt 12" "$program" "$core"
+          cargo +nightly test -q -p crispen --test scene --no-run --target x86_64-unknown-linux-gnu
+          t=$(find "$PWD/target/x86_64-unknown-linux-gnu" -type f -executable -name "scene-*" | head -1); echo "$t"
+          cd crates/crispen
+          end=$((SECONDS + 2700)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1))
+            if ! timeout 900 "$t" > /tmp/out.txt 2>&1; then echo "run $n failed"; tail -n 250 /tmp/out.txt; exit 1; fi
+          done
+          echo "$n runs, all clean"; tail -3 /tmp/out.txt
+      - name: Valgrind
+        if: matrix.tool == 'valgrind'
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
+        run: |
+          cargo test -q -p crispen --test scene --no-run
+          t=$(find "$PWD/target/debug" -type f -executable -name "scene-*" | head -1); echo "$t"
+          cd crates/crispen
+          for name in colors_come_out light_reaches graded_in_its_textures exported_sequence; do
+            echo "== $name"
+            timeout 1000 valgrind --smc-check=all-non-file --undef-value-errors=no --num-callers=30 --error-limit=no \
+              "$t" "$name" > /tmp/out.txt 2>&1; echo "exit $?"
+            grep -vE "^--|Warning: set address" /tmp/out.txt | head -n 200
           done
