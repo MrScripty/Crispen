@@ -199,6 +199,9 @@ crispen-rpc call get_exports
 - Every change can be undone with `undo`, and appears in an open window at once.
 - `start_export` with `followed_by` writes several clips, such as a whole edit,
   into one file.
+- Streaming services want HDR in Rec.2020 with only the colors of P3: set
+  `{"output": "rec2100-pq", "gamut_limit": "p3-d65"}` with `set_color_management`.
+  `outside` in `measure_frame` tells how much of a frame has colors beyond P3 or Rec.709.
 - For HDR10, set a PQ output with `set_color_management` and its `peak_nits`, and
   pass `measure_light` to `start_export` with `h265` or `prores-422-hq`.
 - Exports run in the background, one after another in the order of their start,

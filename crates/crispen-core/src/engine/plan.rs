@@ -3371,7 +3371,7 @@ impl<'a> Builder<'a> {
         // Media that is not being rendered may legitimately sit on the gamut
         // boundary, so only colors that arrive from a larger gamut are eased in.
         let tone = out.resolve_tone_map(self.rq.source_space);
-        let wider = tone != ToneMap::None || self.rq.source_space.gamut != out.space.gamut;
+        let wider = tone != ToneMap::None || self.rq.source_space.gamut != out.used_gamut();
         let clamp = !out.space.transfer.is_scene_referred();
         self.pack_display(at, tl, tone, out, wider, clamp);
         Ok(at)
@@ -3388,6 +3388,12 @@ impl<'a> Builder<'a> {
         wider: bool,
         clamp: bool,
     ) {
+        // What is allowed, which another matrix then brings into the display's space.
+        let used = out.used_gamut();
+        if used != out.space.gamut {
+            self.params[at + output::LIMIT] = 1.0;
+            self.put_matrix(at + output::FROM_LIMIT, &used.convert_to(out.space.gamut));
+        }
         let gamut = render::rendering_gamut(tone, out.space.gamut);
         let peak = out.effective_peak();
         self.put_transfer(at + output::TL_TF, from);
@@ -3398,7 +3404,7 @@ impl<'a> Builder<'a> {
         if out.gamut_compress && wider && !out.space.transfer.is_scene_referred() {
             self.params[at + output::COMPRESS] = render::compress_scale();
         }
-        let mut to_display = gamut.convert_to(out.space.gamut);
+        let mut to_display = gamut.convert_to(used);
         match tone {
             ToneMap::Neutral => {
                 let ts = ToneScale::new(peak as f64);
@@ -3411,7 +3417,7 @@ impl<'a> Builder<'a> {
                     at + output::AP0_TO_AP1,
                     &Gamut::AcesAp0.convert_to(Gamut::AcesAp1),
                 );
-                to_display = Gamut::AcesAp1.convert_to(out.space.gamut);
+                to_display = Gamut::AcesAp1.convert_to(used);
                 if peak == render::Aces1Peak::SdrVideo {
                     self.params[at + output::SURROUND] = render::ACES_DIM_SURROUND;
                     self.params[at + output::ODT_SAT] = render::ACES_ODT_SATURATION;
@@ -3424,8 +3430,8 @@ impl<'a> Builder<'a> {
                 self.params.extend(render::aces_tone_table(peak));
             }
             ToneMap::Aces2 { limit } => {
-                let limit = limit.gamut(out.space.gamut);
-                to_display = limit.convert_to(out.space.gamut);
+                let limit = limit.gamut(used);
+                to_display = limit.convert_to(used);
                 self.params[at + output::TONE] = 3.0;
                 self.params[at + output::COMPRESS] = 0.0;
                 self.params[at + output::TABLE] = self.params.len() as f32;
@@ -3444,14 +3450,16 @@ impl<'a> Builder<'a> {
             tone_map: t.tone_map,
             peak_nits: t.peak_nits,
             gamut_compress: t.gamut_compress,
+            gamut_limit: t.gamut_limit,
         };
         let tone = out.resolve_tone_map(from);
-        if from == out.space && tone == ToneMap::None {
+        let limited = out.used_gamut() != out.space.gamut;
+        if from == out.space && tone == ToneMap::None && !limited {
             return 0;
         }
         let at = self.block(output::LEN);
         self.put(at + output::LUT, &[-1.0]);
-        let wider = tone != ToneMap::None || from.gamut != out.space.gamut;
+        let wider = tone != ToneMap::None || from.gamut != out.used_gamut();
         // Without tone mapping, what is brighter than white stays for later nodes.
         self.pack_display(at, from, tone, &out, wider, tone != ToneMap::None);
         at

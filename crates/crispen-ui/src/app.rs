@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use crispen::core::color::{
-    Aces1Peak, Aces2Limit, ColorSpace, OutputTransform, PRESETS, ToneMap, Transfer,
+    Aces1Peak, Aces2Limit, ColorSpace, Gamut, OutputTransform, PRESETS, ToneMap, Transfer,
 };
 use crispen::core::grade::animate::{at_frame, get_param};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SCRIPT};
@@ -1276,6 +1276,31 @@ impl App {
     }
 
     /// The same with a first entry for no choice.
+    /// Whether a space is that of a display with more colors than Rec.709.
+    pub(crate) fn holds_more(s: ColorSpace) -> bool {
+        !s.transfer.is_scene_referred() && s.gamut != Gamut::Rec709
+    }
+
+    /// Choose the gamut that colors have to stay in.
+    pub(crate) fn limit_menu(ui: &mut Ui, r: Rect, now: &mut Option<Gamut>) {
+        const ALL: [(&str, Option<Gamut>); 3] = [
+            ("All the output holds", None),
+            ("P3-D65", Some(Gamut::P3D65)),
+            ("Rec.709", Some(Gamut::Rec709)),
+        ];
+        ui.note(rect(r.x, r.y, r.w, 18.0), "Colors used", Align::Left);
+        let current = ALL.iter().position(|(_, g)| g == now);
+        let shown = match (current, *now) {
+            (Some(i), _) => ALL[i].0,
+            (None, other) => other.map_or("", Gamut::label),
+        };
+        let options = || ALL.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let field = rect(r.x, r.y + 18.0, r.w, 24.0);
+        if let Some(i) = ui.dropdown(field, "gamut limit", shown, options, current) {
+            *now = ALL[i].1;
+        }
+    }
+
     pub(crate) fn space_choice(
         ui: &mut Ui,
         r: Rect,
@@ -1364,6 +1389,9 @@ impl App {
             "Compress out-of-gamut colors",
             &mut color.output.gamut_compress,
         );
+        if Self::holds_more(color.output.space) {
+            Self::limit_menu(ui, r.take_top(44.0), &mut color.output.gamut_limit);
+        }
         ui.note(
             r.take_top(18.0),
             "Output LUT (replaces the transform)",
