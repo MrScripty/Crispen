@@ -30,6 +30,7 @@ jobs:
   build:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,6 +46,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build and test
+        env:
+          # Without a device the tests would skip themselves and look fine.
+          CRISPEN_REQUIRE_GPU: 1
+          # The scene tests have crashed twice with a damaged heap, for a reason that is not
+          # known. A heap that checks itself stops nearer to the cause.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env LD_PRELOAD=libc_malloc_debug.so.0 MALLOC_CHECK_=3
         run: |
           sudo sysctl -q kernel.core_pattern=/tmp/core.%e.%p
           ulimit -c unlimited
