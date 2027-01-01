@@ -93,9 +93,9 @@ and everything runs on the CPU.
   that follow what is under them, also in perspective, and change their outline over
   time; objects selected with a click and
   followed through the shot, also after they were hidden, with a network for the edge of
-  hair; the skin, eyes or lips of a
-  face, or all three retouched in one step; mattes from other files, OpenEXR layers and Cryptomattes; keys and
-  matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
+  hair; the skin, eyes, lips, forehead, cheeks, chin, eyelids or teeth of a face, or what
+  is under its eyes, one at a time or several retouched in one step; mattes from other
+  files, OpenEXR layers and Cryptomattes; keys and matte finesse with pre- and post-filter; an edge fit that brings back sharp edges
   in keys, objects and depth; a key as the transparency of the finished picture; a
   range of depth
 - **Light** a sun or a lamp that follows the shapes in the picture; rays of light out of
@@ -300,7 +300,8 @@ Linux; `CRISPEN_BRAW` names another one.
   wrong, click again there and continue.
 - Face parts are ovals placed by the eyes, nose and mouth, fitted to the edges in
   the picture. They hold while both eyes can be seen. Retouching smooths skin,
-  brightens eyes and colors lips; it does not reshape a face or remove single marks,
+  brightens eyes, colors lips, cheeks and eyelids, takes off shine and whitens teeth; it
+  does not reshape a face or remove single marks,
   and something in front of the face, such as a microphone, can be smoothed too.
 - Depth is an estimate from single pictures. It has no unit, can be wrong, and
   misses thin things such as hair. Relighting casts no shadows, and a bright
