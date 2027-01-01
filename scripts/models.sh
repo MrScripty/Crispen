@@ -9,7 +9,7 @@ Usage: crispen-models [basic] [better] [noise]
 
   basic    Select and follow objects, judge depth, find faces (470 MB); the default
   better   Select objects with a larger network (900 MB)
-  noise    AI noise reduction (140 MB)
+  noise    AI noise reduction for stills (130 MB)
 
 They go to $CRISPEN_MODELS, or else ~/.local/share/crispen/models.
 TEXT
@@ -64,11 +64,8 @@ better() {
         $hugging/facebook/sam2.1-hiera-large/resolve/665f8e2ad61cf5f53d65644ff27c8ee525124610/model.safetensors
 }
 
-# One for video, and one for stills.
+# For stills. The one for video is a part of Crispen.
 noise() {
-    fetch 9d9d8413c33e3d9d961d07c530237befa1197610b9d60602ff42fd77975d2a17 \
-        fastdvdnet.pth \
-        https://raw.githubusercontent.com/m-tassano/fastdvdnet/fb9449bd328a57423650fba7d86364e0cda648e2/model.pth
     fetch 2ae3ab5eb15daac2ee79be984d584b908ce7f0f60b27be87d005f728c2aa0087 \
         drunet_color.onnx \
         $hugging/synthscript/drunet-color-onnx/resolve/a2b9fccfa27b197f44a3876c567f5e48970c44a7/drunet_color.onnx

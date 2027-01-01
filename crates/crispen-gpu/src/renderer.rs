@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
@@ -15,7 +15,6 @@ use crispen_core::yuv::YuvFormat;
 use rayon::prelude::*;
 
 use crate::context::{Context, GpuError};
-use crate::denoise::Seen;
 use crate::edges::EdgeNetwork;
 use crate::prores::ProRes;
 use crate::script::Scripts;
@@ -289,18 +288,11 @@ pub enum Pixels<'a> {
 /// A picture on the GPU, as decoded from its file.
 #[derive(Clone)]
 pub struct Source {
-    /// Tells apart what sources hold.
-    mark: u64,
     view: wgpu::TextureView,
     /// Keeps memory that is reused from being so too early.
     _target: Option<Arc<dyn Any + Send + Sync>>,
     pub width: u32,
     pub height: u32,
-}
-
-fn new_mark() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Source {
@@ -312,7 +304,6 @@ impl Source {
         keep: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Self {
         Self {
-            mark: new_mark(),
             view,
             _target: keep,
             width,
@@ -332,7 +323,7 @@ pub trait GpuEffects: EffectHost {
     fn run_here(
         &mut self,
         _call: &EffectCall,
-        _pictures: &[Seen],
+        _pictures: &[&wgpu::TextureView],
         _size: [u32; 2],
         _to: &wgpu::TextureView,
     ) -> Option<Result<(), EffectError>> {
@@ -363,7 +354,6 @@ impl Frame {
     /// Use the picture as input of another plan.
     pub fn source(&self) -> Source {
         Source {
-            mark: new_mark(),
             view: self.target.view.clone(),
             _target: Some(self.target.clone()),
             width: self.width,
@@ -555,7 +545,6 @@ impl Renderer {
         });
         self.staging.write_texture(bytes, &texture);
         Ok(Source {
-            mark: new_mark(),
             view: texture.create_view(&Default::default()),
             _target: None,
             width,
@@ -610,7 +599,6 @@ impl Renderer {
         let ctx = &self.ctx;
         let target = self.target([width, height]);
         let source = Source {
-            mark: new_mark(),
             view: target.view.clone(),
             _target: Some(target),
             width,
@@ -792,15 +780,9 @@ impl Renderer {
                 let before = std::mem::replace(&mut encoder, next);
                 ctx.queue.submit([before.finish()]);
                 let input = p.inputs[0].expect("an effect has an input");
-                let marks: Vec<u64> = sources.iter().map(|s| s.mark).collect();
                 let all = std::iter::once(input).chain(call.others.iter().map(|o| o.1));
                 let targets: Vec<_> = all.map(frame).collect();
-                let marks = plan.marks(call, &marks);
-                let seen = targets.iter().zip(marks).map(|(f, mark)| Seen {
-                    view: f.view(),
-                    mark,
-                });
-                let seen: Vec<_> = seen.collect();
+                let seen: Vec<_> = targets.iter().map(Frame::view).collect();
                 if let Some(done) = effects.run_here(call, &seen, [w, h], &output.view) {
                     done?;
                 } else {

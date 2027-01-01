@@ -1,11 +1,14 @@
 // What one layer works on: a convolution, optional additions, and a cut at zero. Channels
 // come in groups of four.
 
+// Groups of channels that go in and come out. Distances in memory depend on them, and matrix
+// units read nearly twice as fast at distances that the shader knows when it is translated.
+override GROUPS_IN: u32 = 1u;
+override GROUPS_OUT: u32 = 1u;
+
 struct Layer {
     // Size of the result.
     size: vec2<u32>,
-    groups_in: u32,
-    groups_out: u32,
     first_weight: u32,
     src: u32,
     dst: u32,

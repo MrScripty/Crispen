@@ -23,23 +23,18 @@ struct Ends {
     lift: f32,
     // Pictures that the network sees.
     frames: u32,
-    // Their noise is less by what the first network found.
-    second: u32,
 }
 
 @group(0) @binding(0) var<uniform> E: Ends;
-// The picture to clean is the middle one.
-@group(0) @binding(1) var before: texture_2d<f32>;
-@group(0) @binding(2) var middle: texture_2d<f32>;
-@group(0) @binding(3) var after: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read_write> V: array<vec4<F>>;
+// The picture to clean, and those around it in their order.
+@group(0) @binding(1) var middle: texture_2d<f32>;
+@group(0) @binding(2) var earliest: texture_2d<f32>;
+@group(0) @binding(3) var before: texture_2d<f32>;
+@group(0) @binding(4) var after: texture_2d<f32>;
+@group(0) @binding(5) var latest: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read_write> V: array<vec4<F>>;
 // How strong the noise is at each brightness, relative to the average.
-@group(0) @binding(5) var<storage, read> strength: array<f32, BINS>;
-// Noise that the first network found in each picture.
-@group(0) @binding(6) var<storage, read> found_before: array<vec4<F>>;
-@group(0) @binding(7) var<storage, read> found: array<vec4<F>>;
-@group(0) @binding(8) var<storage, read> found_after: array<vec4<F>>;
-@group(0) @binding(9) var<storage, read_write> find: array<vec4<F>>;
+@group(0) @binding(7) var<storage, read> strength: array<f32, BINS>;
 @group(0) @binding(10) var clean: texture_storage_2d<rgba32float, write>;
 
 // Beyond the picture is its mirror image.
@@ -172,29 +167,25 @@ fn noise_at(at: vec2<i32>) -> f32 {
     return mix(strength[low], strength[low + 1u], b - f32(low));
 }
 
-fn put(at: vec2<u32>, group: u32, color: vec4<f32>, noise: f32) {
-    let v = vec4<f32>(color.rgb + E.lift, noise);
-    V[E.input + place(E.tile, E.frames, at, group)] = vec4<F>(v);
-}
-
 @compute @workgroup_size(8, 8)
 fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= E.tile) { return; }
     let at = inside(vec2<i32>(E.corner + id.xy));
     let noise = E.level * noise_at(at);
-    let color = textureLoad(middle, at, 0);
+    let c = textureLoad(middle, at, 0).rgb + E.lift;
     if E.frames == 1u {
-        put(id.xy, 0u, max(color, vec4<f32>(-E.lift)), noise);
+        V[E.input + place(E.tile, 1u, id.xy, 0u)] = vec4<F>(vec4<f32>(max(c, vec3<f32>(0.0)), noise));
         return;
     }
-    var less = array<vec4<f32>, 3>();
-    if E.second != 0u {
-        let i = u32(at.y) * E.size.x + u32(at.x);
-        less = array<vec4<f32>, 3>(vec4<f32>(found_before[i]), vec4<f32>(found[i]), vec4<f32>(found_after[i]));
-    }
-    put(id.xy, 0u, textureLoad(before, at, 0) - less[0], noise);
-    put(id.xy, 1u, color - less[1], noise);
-    put(id.xy, 2u, textureLoad(after, at, 0) - less[2], noise);
+    // Fifteen numbers and the noise.
+    let a = textureLoad(earliest, at, 0).rgb + E.lift;
+    let b = textureLoad(before, at, 0).rgb + E.lift;
+    let d = textureLoad(after, at, 0).rgb + E.lift;
+    let e = textureLoad(latest, at, 0).rgb + E.lift;
+    V[E.input + place(E.tile, 4u, id.xy, 0u)] = vec4<F>(vec4<f32>(a, b.r));
+    V[E.input + place(E.tile, 4u, id.xy, 1u)] = vec4<F>(vec4<f32>(b.gb, c.rg));
+    V[E.input + place(E.tile, 4u, id.xy, 2u)] = vec4<F>(vec4<f32>(c.b, d));
+    V[E.input + place(E.tile, 4u, id.xy, 3u)] = vec4<F>(vec4<f32>(e, noise));
 }
 
 // The network's result for a pixel of the tile.
@@ -217,20 +208,11 @@ fn finish_picture(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(clean, at, vec4<f32>(v, was.a));
 }
 
-// The result is the noise, for the second network.
+// The result is the noise.
 @compute @workgroup_size(8, 8)
-fn finish_first(@builtin(global_invocation_id) id: vec3<u32>) {
-    let at = E.corner + id.xy;
-    if any(id.xy >= E.tile) || !wanted(at) { return; }
-    find[at.y * E.size.x + at.x] = vec4<F>(vec4<f32>(result(id.xy), 0.0));
-}
-
-// The result is the rest of the noise.
-@compute @workgroup_size(8, 8)
-fn finish_second(@builtin(global_invocation_id) id: vec3<u32>) {
+fn finish_noise(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = E.corner + id.xy;
     if any(id.xy >= E.tile) || !wanted(at) { return; }
     let was = textureLoad(middle, at, 0);
-    let first = vec3<f32>(found[at.y * E.size.x + at.x].xyz);
-    textureStore(clean, at, vec4<f32>(was.rgb - first - result(id.xy), was.a));
+    textureStore(clean, at, vec4<f32>(was.rgb - result(id.xy), was.a));
 }

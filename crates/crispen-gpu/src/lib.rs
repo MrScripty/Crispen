@@ -17,7 +17,7 @@ mod trouble;
 mod unet;
 
 pub use context::{Context, GpuError};
-pub use denoise::{DenoiseError, Denoiser, Seen};
+pub use denoise::{DenoiseError, Denoiser};
 pub use depth::{DEPTH_PICTURE_SIDE, DepthNetwork};
 pub use encoder::{ObjectEncoder, PICTURE_SIDE, Studied};
 pub use memory::{MOST_PICTURES, MOST_POINTERS, ObjectMemory, Remembered};

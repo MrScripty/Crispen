@@ -12,3 +12,6 @@ The first version with packages to install, for Linux on x86_64.
   Resolve.
 - Object masks have a **Hair** switch, a small network that finds single strands and
   other fine edges.
+- **AI** noise reduction for video is built in, with a network of Crispen's own that is
+  more than four times as fast as the one before. `crispen-models noise` is only needed for
+  stills.

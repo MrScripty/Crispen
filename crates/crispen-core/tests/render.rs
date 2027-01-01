@@ -813,15 +813,10 @@ fn flicker_goes_and_steady_changes_stay() {
 }
 
 #[test]
-fn neural_noise_reduction_knows_the_frames_that_it_has_seen() {
-    let made = |frame, frames, saturation: Option<f32>| {
+fn neural_noise_reduction_sees_the_frames_around() {
+    let frames_seen = |frame, frames| {
         let mut g = NodeGraph::default();
-        let mut node = 1;
-        if let Some(v) = saturation {
-            g.corrector_mut(1).unwrap().primaries.saturation = v;
-            node = g.insert_after(1, Corrector::default()).unwrap();
-        }
-        g.corrector_mut(node).unwrap().noise_reduction.ai = 0.4;
+        g.corrector_mut(1).unwrap().noise_reduction.ai = 0.4;
         let rq = RenderRequest {
             reach: &[],
             graphs: &[&g],
@@ -845,33 +840,16 @@ fn neural_noise_reduction_knows_the_frames_that_it_has_seen() {
             keep_timeline: true,
         };
         let p = plan(&rq).unwrap();
-        // A picture is as good as its frame's number here.
-        let marks: Vec<u64> = p.sources.iter().map(|s| s.frame as u64).collect();
-        let call = &p.effects[0];
-        let frames = std::iter::once(frame).chain(call.others.iter().map(|o| o.0));
-        let marked = frames.zip(p.marks(call, &marks));
-        marked.map(|(f, m)| (f, m.unwrap_or(0))).collect::<Vec<_>>()
+        let others = p.effects[0].others.iter().map(|o| o.0);
+        std::iter::once(frame).chain(others).collect::<Vec<_>>()
     };
-    let frames = |v: &[(u32, u64)]| v.iter().map(|v| v.0).collect::<Vec<_>>();
     // Its own frame comes first. Time runs backwards beyond the ends.
-    assert_eq!(frames(&made(5, 11, None)), [5, 3, 4, 6, 7]);
-    assert_eq!(frames(&made(0, 11, None)), [0, 2, 1, 1, 2]);
-    assert_eq!(frames(&made(10, 11, None)), [10, 8, 9, 9, 8]);
-    assert_eq!(frames(&made(1, 3, None)), [1, 1, 0, 2, 1]);
+    assert_eq!(frames_seen(5, 11), [5, 3, 4, 6, 7]);
+    assert_eq!(frames_seen(0, 11), [0, 2, 1, 1, 2]);
+    assert_eq!(frames_seen(10, 11), [10, 8, 9, 9, 8]);
+    assert_eq!(frames_seen(1, 3), [1, 1, 0, 2, 1]);
     // A still has no other frames.
-    assert_eq!(frames(&made(0, 1, None)), [0]);
-
-    let same = |a: &[(u32, u64)], b: &[(u32, u64)]| {
-        let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
-        pairs.filter(|(a, b)| a.0 == b.0).all(|(a, b)| a.1 == b.1)
-    };
-    let (one, next) = (made(5, 11, None), made(6, 11, None));
-    assert!(same(&one, &next));
-    let marks: std::collections::HashSet<_> = one.iter().map(|m| m.1).collect();
-    assert_eq!(marks.len(), 5, "different frames look the same");
-    assert!(same(&made(5, 11, Some(1.2)), &made(6, 11, Some(1.2))));
-    // The nodes before are animated.
-    assert!(!same(&made(5, 11, Some(1.2)), &made(6, 11, Some(1.3))));
+    assert_eq!(frames_seen(0, 1), [0]);
 }
 
 #[test]
