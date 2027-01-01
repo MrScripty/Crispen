@@ -26,6 +26,21 @@ pub const RED: Color = [0.93, 0.33, 0.30, 1.0];
 pub const GREEN: Color = [0.35, 0.80, 0.42, 1.0];
 pub const BLUE: Color = [0.36, 0.55, 0.96, 1.0];
 
+/// How flags and markers look.
+pub fn mark(c: crispen::MarkColor) -> Color {
+    use crispen::MarkColor as M;
+    match c {
+        M::Blue => BLUE,
+        M::Cyan => [0.30, 0.80, 0.90, 1.0],
+        M::Green => GREEN,
+        M::Yellow => [0.95, 0.85, 0.30, 1.0],
+        M::Orange => WARN,
+        M::Red => RED,
+        M::Pink => [0.97, 0.55, 0.75, 1.0],
+        M::Purple => [0.66, 0.45, 0.92, 1.0],
+    }
+}
+
 pub const SMALL: f32 = 11.5;
 pub const NORMAL: f32 = 13.0;
 pub const ROW: f32 = 24.0;

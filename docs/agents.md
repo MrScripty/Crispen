@@ -199,6 +199,9 @@ crispen-rpc call get_exports
   use the keys of several nodes, repeat `connect_nodes` with `key` and `add` true.
 - For a cut-out, `cut_out` in `key_screen` or `connect_nodes` with `to` 0 and `key` true makes a node's key the
   picture's alpha. Export to PNG, TIFF, OpenEXR or ProRes 4444.
+- `update_clip` sets `flags` and `markers`. Use them to tell people what to look at, such as
+  a frame where a mask slips. `get_project` shows theirs, which tell where somebody wanted
+  to look again.
 - `import_edit` turns an EDL, AAF or Final Cut XML into trimmed clips; read `missing`
   and `notes` in its answer. `placement` in `update_clip` holds a clip's speed,
   gap and dissolve, which count in a joined export. `color_trace` brings the grades of the same shots from another

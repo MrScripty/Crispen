@@ -14,9 +14,9 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SC
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipId, DeadPixelSearch, ExportFormat, ExportRequest, Eyes, Grade,
-    GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost, NodePlacement, Project, Scope,
-    Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
+    CUT_THRESHOLD, Clip, ClipFilter, ClipId, DeadPixelSearch, ExportFormat, ExportRequest, Eyes,
+    GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost, MarkColor, Marker, NodePlacement,
+    Project, Scope, Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -31,7 +31,10 @@ use crate::viewer::{Picker, Viewer};
 const SCENE_TAB: usize = 4;
 
 /// The tab of control surfaces beside the scopes.
-pub(crate) const SURFACE: usize = 2;
+pub(crate) const SURFACE: usize = 3;
+
+/// The one of markers.
+pub(crate) const MARKERS: usize = 2;
 
 /// When the next frame is needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,7 +198,10 @@ pub struct App {
     cutting: Option<ClipId>,
     /// Whether all clips are shown in place of the strip, gallery and nodes.
     pub lightbox: bool,
-    lightbox_kind: usize,
+    /// Which clips the strip and the lightbox show.
+    pub filter: ClipFilter,
+    /// The color that the next flag or marker gets.
+    color: MarkColor,
     lightbox_columns: usize,
     pub(crate) thumbs: Thumbs,
     actions: Vec<Action>,
@@ -334,7 +340,8 @@ impl App {
             searching: None,
             cutting: None,
             lightbox: false,
-            lightbox_kind: 0,
+            filter: ClipFilter::All,
+            color: MarkColor::default(),
             lightbox_columns: 5,
             thumbs: Thumbs::default(),
             actions: Vec::new(),
@@ -855,6 +862,20 @@ impl App {
         row.take_right(6.0);
         if ui.toggle(row.take_right(84.0), "Lightbox", self.lightbox) {
             self.lightbox ^= true;
+        }
+        row.take_right(6.0);
+        let kinds = ClipFilter::choices(s.project());
+        // A group may be gone, or the last flag of a color.
+        let current = kinds.iter().position(|k| *k == self.filter);
+        if current.is_none() {
+            self.filter = ClipFilter::All;
+        }
+        let names = || kinds.iter().map(ClipFilter::name).collect();
+        let shown = self.filter.name();
+        let place = row.take_right(130.0);
+        if let Some(i) = ui.dropdown(place, "clip filter", &shown, names, current) {
+            self.filter = kinds[i].clone();
+            self.in_strip = None;
         }
         let name = s
             .path()
@@ -1725,20 +1746,22 @@ impl App {
         let (w, step) = (r.h - 16.0, 8.0);
         let w = w * 16.0 / 9.0;
         // The wheel scrolls sideways here.
-        let content = p.clips.len() as f32 * (w + step);
+        let clips: Vec<_> = self.filtered(p);
+        let content = clips.len() as f32 * (w + step);
         let as_wide = rect(r.x, r.y, r.w, r.w);
         ui.d.push_clip(r);
         // Follows the selection, but can be scrolled away from it.
         if self.in_strip != self.clip {
             self.in_strip = self.clip;
-            if let Some(i) = p.clips.iter().position(|c| Some(c.id) == self.clip) {
+            if let Some(i) = clips.iter().position(|(_, c)| Some(c.id) == self.clip) {
                 let start = i as f32 * (w + step);
                 ui.scroll_to("strip", as_wide, [start, start + w]);
             }
         }
         let offset = ui.scroll("strip", as_wide, content);
-        for (i, c) in p.clips.iter().enumerate() {
-            let t = rect(r.x + i as f32 * (w + step) - offset, r.y, w, r.h - 16.0);
+        let none = clips.is_empty();
+        for (at, (i, c)) in clips.into_iter().enumerate() {
+            let t = rect(r.x + at as f32 * (w + step) - offset, r.y, w, r.h - 16.0);
             if t.right() < r.x || t.x > r.right() {
                 continue;
             }
@@ -1747,6 +1770,68 @@ impl App {
         ui.d.pop_clip();
         if p.clips.is_empty() {
             ui.note(r, "Clips appear here.", Align::Center);
+        } else if none {
+            let text = format!("No clips to show for “{}”.", self.filter.name());
+            ui.note(r, &text, Align::Center);
+        }
+    }
+
+    /// The clips that the filter lets through, with their places in the project.
+    fn filtered<'a>(&self, p: &'a Project) -> Vec<(usize, &'a Arc<Clip>)> {
+        let all = p.clips.iter().enumerate();
+        all.filter(|(_, c)| self.filter.shows(c)).collect()
+    }
+
+    /// Change the clip itself, or the selected one.
+    pub(crate) fn change_clip(
+        &mut self,
+        clip: Option<ClipId>,
+        f: impl FnOnce(&mut Clip) + 'static,
+    ) {
+        if let Some(clip) = clip.or(self.clip) {
+            self.act(move |_, s| {
+                s.edit(None, |p| {
+                    f(p.clip_mut(clip)?);
+                    Ok(())
+                })
+            });
+        }
+    }
+
+    /// Mark this frame, or show the notes if it is marked already.
+    pub(crate) fn mark(&mut self) {
+        let (frame, color) = (self.frame, self.color);
+        self.act(move |a, s| {
+            let Some(clip) = a.clip else { return Ok(()) };
+            a.info = MARKERS;
+            if s.project().clip(clip)?.marker(frame).is_some() {
+                return Ok(());
+            }
+            s.edit(None, |p| {
+                p.clip_mut(clip)?.mark(Marker {
+                    frame,
+                    color,
+                    note: String::new(),
+                });
+                Ok(())
+            })
+        });
+    }
+
+    /// Go to the marker after or before this frame.
+    fn next_mark(&mut self, s: &Session, [first, last]: [u32; 2], forward: bool) {
+        let Some(c) = self.clip.and_then(|c| s.project().clip(c).ok()) else {
+            return;
+        };
+        let frames = c.markers.iter().map(|m| m.frame);
+        let mut frames = frames.filter(|f| (first..=last).contains(f));
+        let to = if forward {
+            frames.find(|f| *f > self.frame)
+        } else {
+            frames.rfind(|f| *f < self.frame)
+        };
+        if let Some(f) = to {
+            self.go(f);
         }
     }
 
@@ -1783,6 +1868,11 @@ impl App {
         if c.group.is_some() {
             ui.d.disc([t.right() - 8.0, t.y + 8.0], 3.0, WARN);
         }
+        for (i, color) in c.flags.iter().enumerate() {
+            let (x, y) = (t.x + 5.0 + i as f32 * 10.0, t.y + 4.0);
+            ui.d.fill(rect(x - 1.0, y - 1.0, 9.0, 12.0), 2.0, [0.0, 0.0, 0.0, 0.5]);
+            ui.d.fill(rect(x, y, 7.0, 10.0), 1.5, mark(*color));
+        }
         if res.clicked {
             self.select_clip(c.id);
         }
@@ -1797,8 +1887,27 @@ impl App {
                     "Remove from project",
                     "Split at current frame",
                     "Split at every cut",
+                    "Flags…",
                 ],
             );
+        }
+        let flags = id(("clip flags", c.id));
+        if ui.chosen(menu) == Some(6) {
+            let names = MarkColor::ALL.map(|m| match c.flags.contains(&m) {
+                true => format!("Remove {}", m.name().to_lowercase()),
+                false => m.name().to_owned(),
+            });
+            let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+            names.push("Remove all");
+            ui.open_menu(flags, &names);
+        }
+        if let Some(i) = ui.chosen(flags) {
+            let color = MarkColor::ALL.get(i).copied();
+            self.color = color.unwrap_or(self.color);
+            self.change_clip(Some(c.id), move |c| match color {
+                Some(color) => c.toggle_flag(color),
+                None => c.flags.clear(),
+            });
         }
         let (from, middle) = (c.id, res.hover && ui.i.pressed[2]);
         match ui.chosen(menu) {
@@ -1864,10 +1973,9 @@ impl App {
         ui.d.fill(r, 0.0, BASE);
         let mut r = r.inset(8.0);
         let mut head = r.take_top(26.0);
-        let kinds = ["All", "Graded", "Not graded"];
-        if let Some(t) = ui.tabs(head.take_left(300.0), &kinds, self.lightbox_kind) {
-            self.lightbox_kind = t;
-        }
+        let shown = self.filtered(p);
+        let count = format!("{} of {} clips", shown.len(), p.clips.len());
+        ui.note(head.take_left(300.0), &count, Align::Left);
         let across = number(2.0, 10.0, 5.0).decimals(0);
         let mut n = self.lightbox_columns as f32;
         ui.slider(
@@ -1879,16 +1987,6 @@ impl App {
         );
         self.lightbox_columns = n.round() as usize;
         r.take_top(8.0);
-        let plain = Grade::default();
-        let shown: Vec<_> = p
-            .clips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| match self.lightbox_kind {
-                0 => true,
-                k => (*c.grade() != plain) == (k == 1),
-            })
-            .collect();
         if shown.is_empty() {
             ui.note(r, "No clips to show.", Align::Center);
             return;
@@ -1959,18 +2057,27 @@ impl App {
             (Key::Right, ..) => self.go((self.frame + if m.shift { 10 } else { 1 }).min(used[1])),
             (Key::Home, ..) => self.go(used[0]),
             (Key::End, ..) => self.go(used[1]),
+            (Key::Up | Key::Down, _, true, _) => self.next_mark(s, used, k == Key::Down),
+            (Key::Char('m'), false, false, false) => self.mark(),
+            (Key::Char('g'), false, false, false) => {
+                let color = self.color;
+                self.change_clip(None, move |c| c.toggle_flag(color));
+            }
             (Key::Up | Key::Down, ..) => {
+                // Among those that are shown, also from one that is not.
                 let clips = &s.project().clips;
-                let at = clips
-                    .iter()
-                    .position(|c| Some(c.id) == self.clip)
-                    .unwrap_or(0);
-                let to = if k == Key::Up {
-                    at.saturating_sub(1)
-                } else {
-                    (at + 1).min(clips.len().saturating_sub(1))
+                let at = clips.iter().position(|c| Some(c.id) == self.clip);
+                let at = at.unwrap_or(0);
+                let mut shown = clips.iter().enumerate();
+                let fits = |(i, c): &(usize, &Arc<Clip>)| match k {
+                    Key::Up => *i < at && self.filter.shows(c),
+                    _ => *i > at && self.filter.shows(c),
                 };
-                if let Some(c) = clips.get(to) {
+                let to = match k {
+                    Key::Up => shown.rfind(fits),
+                    _ => shown.find(fits),
+                };
+                if let Some((_, c)) = to {
                     self.select_clip(c.id);
                 }
             }
@@ -2203,6 +2310,10 @@ impl App {
             Command::AddParallel => (Key::Char('p'), alt),
             Command::AddLayer => (Key::Char('l'), alt),
             Command::AddOutside => (Key::Char('o'), alt),
+            Command::Flag => (Key::Char('g'), none),
+            Command::Mark => (Key::Char('m'), none),
+            Command::PreviousMark => (Key::Up, shift),
+            Command::NextMark => (Key::Down, shift),
             Command::Bypass => (Key::Char('d'), shift),
             Command::Highlight => (Key::Char('h'), shift),
             Command::Fit => (Key::Char('f'), shift),

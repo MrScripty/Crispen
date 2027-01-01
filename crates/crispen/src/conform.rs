@@ -9,6 +9,7 @@ use crispen_core::edl;
 use crispen_core::grade::{Corrector, NodeKind, SCRIPT};
 use crispen_io::{MediaInfo, find_media, is_media};
 
+use crate::marks::{MarkColor, Marker};
 use crate::project::{Clip, ClipId, Grade, Version};
 use crate::session::{Session, new_clip, read_project};
 use crate::timeline::Placement;
@@ -254,6 +255,18 @@ impl Session {
                     let graph = &mut clip.grade_mut().graph;
                     let node = graph.output;
                     cdl.apply_to(&mut graph.corrector_mut(node)?.primaries);
+                }
+                let [first, last] = range;
+                for (at, color, note) in &shot.markers {
+                    let along = (*at - shot.record[0]) as f64 * placement.speed;
+                    let backward = placement.speed < 0.0;
+                    let start = if backward { last } else { first } as f64;
+                    let frame = (start + along).round().clamp(first as f64, last as f64) as u32;
+                    clip.mark(Marker {
+                        frame,
+                        color: MarkColor::named(color).unwrap_or_default(),
+                        note: note.clone(),
+                    });
                 }
                 ids.push(clip.id);
                 p.clips.push(clip.into());

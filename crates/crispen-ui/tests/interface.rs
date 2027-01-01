@@ -12,7 +12,7 @@ use crispen::core::grade::{
 };
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
-use crispen::{Engine, FrameOptions, Keeper, Session, Target};
+use crispen::{Clip, ClipFilter, Engine, FrameOptions, Keeper, MarkColor, Session, Target};
 use crispen_rpc::{Shared, lock};
 use crispen_ui::Shell;
 use crispen_ui::app::Ask;
@@ -1480,6 +1480,72 @@ fn sequences_play_track_and_animate() {
 }
 
 #[test]
+fn clips_are_flagged_and_frames_marked() {
+    let Some(mut d) = Desk::new("marks") else {
+        return;
+    };
+    let mut files: Vec<_> = (1..=12)
+        .map(|i| exr(&d.dir, &format!("shot.{i:04}.exr"), 0.0))
+        .collect();
+    files.extend(["b.exr", "c.exr"].map(|n| exr(&d.dir, n, 0.1)));
+    d.import(&files);
+    let clip = |d: &Desk, i: usize| Clip::clone(&lock(&d.session).project().clips[i]);
+    let ids = [0, 1, 2].map(|i| clip(&d, i).id);
+    let shot = (0..3).find(|i| clip(&d, *i).name.contains('#')).unwrap();
+    d.shell.app.select_clip(ids[shot]);
+    let none = Mods::default();
+    let shift = Mods {
+        shift: true,
+        ..none
+    };
+
+    // Two markers, one with a note.
+    d.key(Key::Right, shift);
+    d.key(Key::Char('m'), none);
+    assert_eq!(d.shell.app.info, 2);
+    d.click(1500.0, 711.0);
+    d.input.text = "sky too bright".into();
+    d.frame();
+    d.key(Key::Enter, none);
+    d.key(Key::Home, none);
+    d.key(Key::Right, none);
+    d.key(Key::Char('m'), none);
+    // The color of the first changes with a click.
+    d.click(1247.0, 711.0);
+    let marks = clip(&d, shot).markers;
+    let frames: Vec<_> = marks.iter().map(|m| m.frame).collect();
+    assert_eq!(frames, [1, 10]);
+    assert_eq!(marks[1].note, "sky too bright");
+    let colors = [marks[0].color, marks[1].color];
+    assert_eq!(colors, [MarkColor::Cyan, MarkColor::Blue]);
+    d.key(Key::Down, shift);
+    assert_eq!(d.shell.app.frame, 10);
+    d.key(Key::Up, shift);
+    assert_eq!(d.shell.app.frame, 1);
+
+    // Flags, and only the clips that have them.
+    d.key(Key::Char('g'), none);
+    assert!(clip(&d, shot).flags.contains(&MarkColor::Blue));
+    d.shot("25-marks");
+    d.shell.app.select_clip(ids[(shot + 1) % 3]);
+    d.shell.app.filter = ClipFilter::Flagged;
+    d.key(Key::Up, none);
+    d.key(Key::Down, none);
+    d.shot("25-flagged");
+    let mut filter = ClipFilter::Unflagged;
+    assert_eq!(filter.clips(lock(&d.session).project()).len(), 2);
+    filter = ClipFilter::Marked;
+    assert_eq!(filter.clips(lock(&d.session).project()), [ids[shot]]);
+    d.shell.app.select_clip(ids[shot]);
+    d.key(Key::Char('g'), none);
+    assert!(clip(&d, shot).flags.is_empty());
+    d.shell.app.filter = ClipFilter::Flag(MarkColor::Blue);
+    d.frame();
+    let all = ClipFilter::All;
+    assert_eq!(d.shell.app.filter, all, "nothing has this color any more");
+}
+
+#[test]
 fn knobs_and_buttons_of_a_surface_grade() {
     let Some(mut d) = Desk::new("surface") else {
         return;
@@ -1495,7 +1561,7 @@ fn knobs_and_buttons_of_a_surface_grade() {
 
     // An endless knob for the saturation, from the menu of its number.
     d.choose([398.0, 957.0], 5, 3);
-    assert_eq!(d.shell.app.info, 2);
+    assert_eq!(d.shell.app.info, 3);
     d.shot("23-surface-learning");
     d.shell.app.surface.feed("desk", &[0xb0, 16, 1, 16, 1]);
     d.frame();
@@ -1545,7 +1611,7 @@ fn knobs_and_buttons_of_a_surface_grade() {
     assert_eq!(d.grade(), Corrector::default(), "both are one step");
 
     // A wheel moves through the clip, a button plays.
-    d.shell.app.info = 2;
+    d.shell.app.info = 3;
     d.frame();
     d.click(1560.0, 694.0);
     d.shell.app.surface.feed("desk", &[0xb0, 60, 1, 60, 1]);

@@ -1068,6 +1068,12 @@ fn a_finished_film_is_split_into_its_shots() {
         c.range = Some([5, 35]);
         c.placement.gap = 7;
         c.placement.fade_out = 3;
+        // Also given in the wrong order, and beyond the part that is used.
+        let mark = |frame| Marker {
+            frame,
+            ..Marker::default()
+        };
+        c.markers = [30, 2, 12, 11].map(mark).to_vec();
         Ok::<_, Error>(())
     })
     .unwrap();
@@ -1098,6 +1104,9 @@ fn a_finished_film_is_split_into_its_shots() {
         parts.iter().map(|c| c.range.unwrap()).collect::<Vec<_>>(),
         [[5, 11], [12, 29], [30, 35]]
     );
+    let marks = |c: &Clip| c.markers.iter().map(|m| m.frame).collect::<Vec<_>>();
+    let marks: Vec<_> = parts.iter().map(marks).collect();
+    assert_eq!(marks, [vec![11], vec![12], vec![30]]);
     let edges = |c: &Clip| (c.placement.gap, c.placement.fade_out);
     assert_eq!(
         parts.iter().map(edges).collect::<Vec<_>>(),
@@ -1583,6 +1592,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         001  AX  V  C  00:03:28:20 00:03:29:08 01:00:00:00 01:00:00:12\n\
         * FROM CLIP NAME: shot.[5000-5047].png\n\
         * ASC_SOP (1.2 1 1)(0 0 0)(1 1 1)\n* ASC_SAT 0.5\n\
+        * LOC: 01:00:00:05 RED     sky too bright\n* LOC: 01:00:09:00 RED     not here\n\
         002  AX  V  C  00:00:41:16 00:00:41:20 01:00:00:12 01:00:00:16\n\
         * FROM CLIP NAME: shot.[1000-1047].png\n\
         003  AX  V  C  00:00:10:00 00:00:11:00 01:00:00:16 01:00:01:16\n\
@@ -1601,6 +1611,12 @@ fn an_edit_list_becomes_trimmed_clips() {
     assert_eq!(clip.range, Some([12, 23]));
     let c = clip.grade().graph.corrector(clip.grade().graph.output);
     assert_eq!(c.unwrap().primaries.saturation, 0.5);
+    let note = Marker {
+        frame: 17,
+        color: MarkColor::Red,
+        note: "sky too bright".into(),
+    };
+    assert_eq!(clip.markers, [note]);
     let second = s.project().clip(done.clips[1]).unwrap();
     assert_eq!(second.range, Some([0, 3]));
 

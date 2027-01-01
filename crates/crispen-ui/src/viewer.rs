@@ -16,8 +16,8 @@ use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
 use crispen::io::MediaInfo;
 use crispen::{
-    ClipId, Eyes, FrameOptions, FrameView, Level, NodePlacement, Project, Rendered, Scope, Session,
-    StillId,
+    ClipId, Eyes, FrameOptions, FrameView, Level, Marker, NodePlacement, Project, Rendered, Scope,
+    Session, StillId,
 };
 
 use crate::app::{App, End, span, substitute_display};
@@ -331,7 +331,9 @@ impl App {
             }
         };
         self.viewer_header(ui, s, &p, head, [info.width, info.height]);
-        self.transport(ui, foot, span(s, clip), &info);
+        let p = s.snapshot();
+        let markers = p.clip(clip).map_or(&[][..], |c| &c.markers);
+        self.transport(ui, foot, span(s, clip), &info, markers);
 
         // Placement on the panel.
         let source = [info.width as f32, info.height as f32];
@@ -605,7 +607,14 @@ impl App {
         ui.note(r, &format!("{} × {}", size[0], size[1]), Align::Left);
     }
 
-    fn transport(&mut self, ui: &mut Ui, r: Rect, used: [u32; 2], info: &MediaInfo) {
+    fn transport(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        used: [u32; 2],
+        info: &MediaInfo,
+        markers: &[Marker],
+    ) {
         let mut r = rect(r.x + 6.0, r.y + 4.0, r.w - 12.0, r.h - 8.0);
         let [first, last] = used;
         if info.frames > 1 {
@@ -650,6 +659,10 @@ impl App {
             let x = r.x + (self.frame - first) as f32 / length * r.w;
             ui.d.fill(rect(r.x, y - 1.5, r.w, 3.0), 1.5, FIELD);
             ui.d.fill(rect(r.x, y - 1.5, x - r.x, 3.0), 1.5, DIM);
+            for m in markers.iter().filter(|m| (first..=last).contains(&m.frame)) {
+                let x = r.x + (m.frame - first) as f32 / length * r.w;
+                ui.d.fill(rect(x - 1.5, y - 9.0, 3.0, 6.0), 1.0, mark(m.color));
+            }
             ui.d.disc(
                 [x, y],
                 if res.hover || res.held { 6.5 } else { 5.0 },

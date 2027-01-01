@@ -1028,6 +1028,12 @@ params! {
         /// many pixels around it are wrong as well (0 to 8). Replaces all; an empty list
         /// covers none.
         dead_pixels: Option<Vec<[u32; 3]>>,
+        /// Colors that mark the clip: `blue`, `cyan`, `green`, `yellow`, `orange`, `red`, `pink`
+        /// and `purple`. Replaces all; an empty list takes them away.
+        flags: Option<Vec<String>>,
+        /// Notes on frames, each as `{"frame": 12, "color": "red", "note": "sky too bright"}`.
+        /// Color and note may be left out. Replaces all; an empty list takes them away.
+        markers: Option<Vec<Map<String, Value>>>,
         /// First and last frame used, inclusive. An empty list uses the whole
         /// file. Frame numbers always count from the start of the file.
         range: Option<Vec<u32>>,
@@ -1423,6 +1429,8 @@ fn clip_info(s: &mut Session, id: u32) -> Result<Value, RpcError> {
             json!(c.dead_pixels),
             !c.dead_pixels.is_empty(),
         ),
+        ("flags", json!(c.flags), !c.flags.is_empty()),
+        ("markers", json!(c.markers), !c.markers.is_empty()),
         ("raw", json!(c.raw), c.raw != Default::default()),
         ("stereo", json!(c.stereo), c.stereo.is_some()),
         ("stabilizer", stabilizer, c.stabilizer != Default::default()),
@@ -1477,6 +1485,29 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
             )));
         }
     }
+    let flags = p.flags.map(|f| {
+        let colors = f.into_iter().map(|c| parse(c.into()));
+        colors.collect::<Result<_, RpcError>>()
+    });
+    let flags = flags.transpose()?;
+    let markers = match p.markers {
+        None => None,
+        Some(list) => {
+            let frames = s.media_info(p.clip)?.frames;
+            let list = list.into_iter().map(|m| {
+                let m: crispen::Marker = serde_json::from_value(m.into())
+                    .map_err(|e| invalid(format!("markers: {e}")))?;
+                if m.frame >= frames {
+                    return Err(invalid(format!(
+                        "markers: frames go from 0 to {}",
+                        frames - 1
+                    )));
+                }
+                Ok(m)
+            });
+            Some(list.collect::<Result<_, RpcError>>()?)
+        }
+    };
     let range = match p.range.as_deref() {
         None => None,
         Some([]) => Some(None),
@@ -1512,6 +1543,12 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
                 .map_err(|e| crispen::Error::Invalid(format!("sizing: {e}")))?;
         }
         c.range = range.unwrap_or(c.range);
+        if let Some(f) = flags {
+            c.flags = f;
+        }
+        if let Some(m) = markers {
+            c.markers = m;
+        }
         if let Some(dead) = p.dead_pixels {
             c.dead_pixels = dead.into_iter().map(DeadPixel::from).collect();
         }

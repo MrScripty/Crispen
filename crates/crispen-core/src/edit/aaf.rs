@@ -443,7 +443,7 @@ pub fn parse(bytes: &[u8]) -> Result<Edit, String> {
             let record = [frame(at), frame(at + length)];
             at = at.saturating_add(length);
             if let Some(shot) = file.shot(&part, rate, record, &mut edit.notes) {
-                items.push(Item::Shot(shot));
+                items.push(Item::Shot(Box::new(shot)));
             }
         }
         tracks.push(track(items, &mut edit.notes));

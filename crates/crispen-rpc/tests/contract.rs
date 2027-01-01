@@ -348,6 +348,28 @@ fn an_agent_can_load_view_adjust_and_export() {
     let info = r.ok("update_clip", json!({"clip": clip, "dead_pixels": []}));
     assert_eq!(info["dead_pixels"], json!(null));
     r.err("find_dead_pixels", json!({"clip": clip}));
+
+    // Flags and notes are for finding things again.
+    let marks = json!({"clip": clip, "flags": ["red", "blue", "red"],
+        "markers": [{"frame": 0, "color": "green", "note": "start"}]});
+    let info = r.ok("update_clip", marks);
+    assert_eq!(info["flags"], json!(["blue", "red"]));
+    assert_eq!(info["markers"][0]["note"], "start");
+    for wrong in [
+        json!({"clip": clip, "flags": ["mauve"]}),
+        json!({"clip": clip, "markers": [{"frame": 1}]}),
+        json!({"clip": clip, "markers": [{"note": "where?"}]}),
+    ] {
+        r.err("update_clip", wrong);
+    }
+    let info = r.ok(
+        "update_clip",
+        json!({"clip": clip, "flags": [], "markers": []}),
+    );
+    assert_eq!(
+        (&info["flags"], &info["markers"]),
+        (&json!(null), &json!(null))
+    );
     r.err("mark_dead_pixel", json!({"clip": clip, "x": 2, "y": 0}));
 
     // A second eye, here the same file.
