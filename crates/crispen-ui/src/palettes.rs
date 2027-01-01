@@ -11,8 +11,8 @@ use crispen::core::grade::{
     HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
     MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
     NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays, Reflections,
-    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst, SteadyLight, Texture,
-    WarpPin, Wheel, Window, WindowMode, WindowShape,
+    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize,
+    StylizeKind, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2255,8 +2255,8 @@ impl App {
         if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
             c.dehaze.color = [0.0; 3];
         }
-        // Three headings, twelve rows and what lies between them.
-        let height = 3.0 * 22.0 + 12.0 * 24.0 + 2.0 * 3.0;
+        // Three headings, twelve rows and what lies between them, and the last tool.
+        let height = 3.0 * 22.0 + 12.0 * 24.0 + 3.0 * 3.0 + STYLIZE_HEIGHT;
         let offset = ui.scroll("effects", right, height);
         ui.d.push_clip(right);
         let shown = if height > right.h { 8.0 } else { 0.0 };
@@ -2417,6 +2417,8 @@ impl App {
         ] {
             ui.field(cell, label, &format!("lens_blur.tilt_{name}"), v, &n);
         }
+        right.take_top(3.0);
+        stylize(ui, right, &mut c.stylize);
         ui.d.pop_clip();
     }
 
@@ -4089,6 +4091,76 @@ fn camera_blur(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         if ui.toggle(row.column(i, 2, 6.0), name, m.cells == cells) {
             m.cells = cells;
         }
+    }
+}
+
+const STYLES: [(&str, StylizeKind); 6] = [
+    ("No style", StylizeKind::None),
+    ("Paint", StylizeKind::Paint),
+    ("Outlines", StylizeKind::Outlines),
+    ("Relief", StylizeKind::Emboss),
+    ("Pencil sketch", StylizeKind::Sketch),
+    ("Scanlines", StylizeKind::Scanlines),
+];
+/// A heading and five rows.
+const STYLIZE_HEIGHT: f32 = 22.0 + 5.0 * 24.0;
+
+fn stylize(ui: &mut Ui, mut r: Rect, t: &mut Stylize) {
+    use StylizeKind as K;
+    if heading(ui, r.take_top(22.0), "Stylize", "stylize") {
+        *t = Stylize::default();
+    }
+    let now = STYLES.iter().position(|k| k.1 == t.kind).unwrap_or(0);
+    let names = || STYLES.map(|k| k.0.to_owned()).to_vec();
+    let row = r.take_top(24.0);
+    if let Some(i) = ui.dropdown(row, "style", STYLES[now].0, names, Some(now)) {
+        // Each style starts with what suits it.
+        t.kind = STYLES[i].1;
+        t.size = if t.kind == K::Paint { 0.008 } else { 0.004 };
+        t.angle = match t.kind {
+            K::Emboss => 135.0,
+            K::Sketch => 40.0,
+            _ => 0.0,
+        };
+    }
+    if t.kind == K::None {
+        return;
+    }
+    let size = number(0.0005, 0.03, 0.004).decimals(4).speed(0.0001);
+    for (label, path, v, n) in [
+        (
+            "Amount",
+            "stylize.amount",
+            &mut t.amount,
+            number(0.0, 1.0, 1.0),
+        ),
+        ("Size", "stylize.size", &mut t.size, size),
+        (
+            "Strength",
+            "stylize.strength",
+            &mut t.strength,
+            number(0.0, 1.0, 0.5),
+        ),
+    ] {
+        ui.slider(r.take_top(24.0), label, path, v, &n);
+    }
+    let row = r.take_top(24.0);
+    let (left, right) = (row.column(0, 2, 8.0), row.column(1, 2, 8.0));
+    if t.kind == K::Paint {
+        let n = number(0.0, 1.0, 0.0);
+        ui.field(left, "Outline", "stylize.outline", &mut t.outline, &n);
+        let mut steps = t.steps as f32;
+        let n = number(0.0, 24.0, 0.0).decimals(0).speed(0.1);
+        ui.field(right, "Steps", "stylize.steps", &mut steps, &n);
+        t.steps = steps.round() as u32;
+        return;
+    }
+    if t.kind != K::Outlines {
+        let n = number(-180.0, 180.0, 0.0).decimals(0).speed(0.5);
+        ui.field(left, "Angle", "stylize.angle", &mut t.angle, &n);
+    }
+    if t.kind != K::Scanlines {
+        ui.check(right, "In color", &mut t.colored);
     }
 }
 

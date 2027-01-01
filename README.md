@@ -119,6 +119,8 @@ and everything runs on the CPU.
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
+- **Styles** paint in pools of color with outlines, edges alone, a relief, a pencil sketch
+  and the lines of an old screen
 - **Film look** subtractive richness, rosier or more golden skin, bleach bypass, fade, split tone, vignette, light
   flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
@@ -472,6 +474,9 @@ Crispen differs from Resolve on purpose here:
   no others. For colors of middle brightness and saturation the two agree within about 0.1
   stops. In dark colors Crispen does up to twice as much or more, and it changes the blue of
   strong ones further. Resolve's five named looks have no counterpart.
+- Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
+  and Scanlines with fewer settings. The results were not compared. Prism blur, watercolor,
+  drop shadows and replacing skies have no counterpart.
 - Pins pull the picture as in point mode of Resolve's Warper, which can also be pulled along
   drawn curves. Ripples have one round shape and no shine, where Resolve has seven shapes.
   The results were not compared.
@@ -683,6 +688,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Reflections, the classic look | 3.0 ms | 6.7 ms | 21 ms |
 | Reflections, the streaks | 17 ms | 22 ms | 35 ms |
 | Band removal | 1.8 ms | 8.4 ms | 44 ms |
+| Stylize, paint | 2.6 ms | 12 ms | 83 ms |
 | Distort, 8 pins | 0.7 ms | 3.6 ms | 15 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |

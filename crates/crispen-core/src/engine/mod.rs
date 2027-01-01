@@ -7,6 +7,7 @@ pub mod edges;
 pub mod plan;
 pub mod point;
 mod shape;
+mod stylize;
 pub mod texture;
 pub mod tiles;
 mod tone_curves;

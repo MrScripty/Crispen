@@ -3322,6 +3322,51 @@ fn a_mirror_shows_one_side_twice_and_what_shrinks_does_not_flicker() {
 }
 
 #[test]
+fn a_picture_looks_painted_drawn_or_shown_on_a_screen() {
+    // A light and a dark area with grain.
+    let src = Image::from_fn(300, 300, |x, y| {
+        let grain = ((x * 7 + y * 13) % 5) as f32 * 0.01 - 0.02;
+        let v = if x < 150 { 0.7 } else { 0.2 } + grain;
+        [v, v * 0.9, v * 0.7, 1.0]
+    });
+    let render = |f: &dyn Fn(&mut Stylize)| srgb(&edited(|c| f(&mut c.stylize)), &src);
+    let uneven = |i: &Image, x: u32| {
+        let v: Vec<f32> = (0..50).map(|k| i.at(x + k % 7, 100 + k)[0]).collect();
+        let mean = v.iter().sum::<f32>() / 50.0;
+        (v.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 50.0).sqrt()
+    };
+    // Paint makes areas even and keeps the border between them where it is.
+    let out = render(&|s| (s.kind, s.size) = (StylizeKind::Paint, 0.02));
+    assert!(
+        uneven(&out, 60) < 0.25 * uneven(&src, 60),
+        "{}",
+        uneven(&out, 60)
+    );
+    assert!(out.at(147, 150)[0] > 0.6 && out.at(152, 150)[0] < 0.3);
+    // Outlines show the border and nothing else.
+    let out = render(&|s| s.kind = StylizeKind::Outlines);
+    assert!(out.at(150, 150)[0] > 0.8 && out.at(60, 150)[0] < 0.02 && out.at(240, 150)[0] < 0.02);
+    // A relief is grey where nothing changes, and the light comes from one side.
+    let relief = |angle| render(&|s| (s.kind, s.angle) = (StylizeKind::Emboss, angle));
+    let (a, b) = (relief(0.0), relief(180.0));
+    assert!((a.at(60, 150)[1] - b.at(240, 150)[1]).abs() < 0.1);
+    assert!((a.at(150, 150)[1] - b.at(150, 150)[1]).abs() > 0.4);
+    // Paper stays white where it is light, and the dark side is hatched.
+    let out = render(&|s| s.kind = StylizeKind::Sketch);
+    assert!(out.at(60, 150)[0] > 0.9 && uneven(&out, 60) < 0.02 && uneven(&out, 220) > 0.05);
+    // The lines of a screen are as far apart as they should be.
+    let out = render(&|s| (s.kind, s.size) = (StylizeKind::Scanlines, 0.02));
+    let dark = (1..299u32).filter(|&y| {
+        let v = |y| out.at(60, y)[0];
+        v(y) < 0.05 && v(y - 1) >= 0.05
+    });
+    assert!((23..=26).contains(&dark.count()));
+    // None of it shows at an amount of 0.
+    let off = render(&|s| (s.kind, s.amount) = (StylizeKind::Sketch, 0.0));
+    assert_eq!(off.pixels, render(&|_| ()).pixels);
+}
+
+#[test]
 fn bands_become_gradients_and_grain_stays() {
     // A sky from one brightness to another, smooth on the left, with faint grain on the
     // right, above an edge; all rounded to 8 bits.

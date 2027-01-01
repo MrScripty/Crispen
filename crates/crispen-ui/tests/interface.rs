@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use crispen::core::bands::FalseColor;
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
 use crispen::core::grade::{
-    Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, WindowShape,
+    Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, StylizeKind,
+    WindowShape,
 };
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
@@ -824,11 +825,21 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     d.input.mouse = [1080.0, 800.0];
     d.input.wheel = -10.0;
     d.settle();
-    d.click(985.0, 934.0);
+    d.click(985.0, 789.0);
     d.settle();
     d.shot("37-tilted-lens");
     let lens = d.grade().lens_blur;
     assert!(lens.tilt && !lens.by_depth, "{lens:?}");
+    // Below it a style is chosen, which shows its own settings.
+    d.click(1077.0, 862.0);
+    d.click(985.0, 808.0);
+    d.settle();
+    d.shot("37b-styles");
+    let style = d.grade().stylize;
+    assert!(
+        style.kind == StylizeKind::Sketch && style.angle == 40.0,
+        "{style:?}"
+    );
 }
 
 #[test]

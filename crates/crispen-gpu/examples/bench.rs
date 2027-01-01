@@ -123,6 +123,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("bands", |c| c.repair.bands = 0.004),
+        ("stylize, paint", |c| c.stylize.kind = StylizeKind::Paint),
+        ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
         ("distort, ripples", |c| {
             c.distort.kind = DistortKind::Ripples
         }),
