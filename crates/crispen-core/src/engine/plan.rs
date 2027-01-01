@@ -403,9 +403,6 @@ pub struct EffectCall {
     /// What the node receives at other frames, which it asked for with an
     /// [`EffectReach`].
     pub others: Vec<(u32, TexId)>,
-    /// Tells what was done to the source of each of these pictures, if it was the same for
-    /// all.
-    pub made_with: Option<u64>,
 }
 
 /// Other frames that an effect wants to see for the one that is being rendered.
@@ -514,23 +511,6 @@ impl Plan {
             others.chain(c.key)
         });
         p.inputs.iter().flatten().copied().chain(more)
-    }
-}
-
-impl Plan {
-    /// Tells apart the pictures that an effect sees, its input first and then the
-    /// others, also between plans for different frames. `sources` tell apart those of the
-    /// plan. `None` for what may never come again.
-    pub fn marks(&self, call: &EffectCall, sources: &[u64]) -> Vec<Option<u64>> {
-        let mark = |frame: u32| {
-            let mut all = DefaultHasher::new();
-            let source = |s: &SourceFrame| s.matte.is_none() && s.frame == frame;
-            let source = sources.get(self.sources.iter().position(source)?)?;
-            (call.made_with?, frame, source).hash(&mut all);
-            Some(all.finish())
-        };
-        let frames = std::iter::once(call.frame).chain(call.others.iter().map(|o| o.0));
-        frames.map(mark).collect()
     }
 }
 
@@ -808,7 +788,7 @@ struct Builder<'a> {
     done: Vec<(&'a NodeGraph, NodeId)>,
 }
 
-/// The strongest noise that the network was trained with, as a standard
+/// The strongest noise that the network for stills was trained with, as a standard
 /// deviation of code values.
 const AI_NOISE: f32 = 50.0 / 255.0;
 
@@ -2845,60 +2825,7 @@ impl<'a> Builder<'a> {
             others.push((frame, picture));
         }
         let kind = EffectKind::Denoise(self.noise_level(nr));
-        let made_with = self.made_with(g, node);
-        Ok(self.effect(kind, source, None, others, made_with))
-    }
-
-    /// Tells what is done to a source on its way to a node, if that is the same for the
-    /// frame that is rendered and for its neighbours.
-    fn made_with(&self, g: &NodeGraph, node: &Node) -> Option<u64> {
-        let Repair { dirt, flicker, .. } = node.corrector()?.repair;
-        if dirt > 0.0 || flicker > 0.0 {
-            return None;
-        }
-        let rq = self.rq;
-        let mut all = DefaultHasher::new();
-        let framing = (rq.lens, rq.sizing, rq.source_space, rq.timeline);
-        format!("{framing:?}").hash(&mut all);
-        // It holds for the whole clip and is not changed while frames are rendered.
-        let stabilizer = rq.stabilizer.map(|s| std::ptr::from_ref(s).addr());
-        (self.size(), stabilizer).hash(&mut all);
-        let before = node.inputs.first().map(|i| (g, *i));
-        for (g, target) in self.done.iter().copied().chain(before) {
-            let mut wanted = vec![target];
-            let mut seen = Vec::new();
-            while let Some(id) = wanted.pop() {
-                if id == INPUT || seen.contains(&id) {
-                    continue;
-                }
-                seen.push(id);
-                let n = g.node(id).ok()?;
-                if g.is_on(n) && self.looks_around(n) {
-                    return None;
-                }
-                (g.is_on(n), format!("{n:?}")).hash(&mut all);
-                // Scripts can change behind their names.
-                let script = n.effect().map(|e| self.script(e));
-                let script = script.transpose().ok()?.flatten();
-                script.map(|s| s.key).hash(&mut all);
-                wanted.extend(n.inputs.iter().chain(&n.key_input));
-            }
-        }
-        Some(all.finish())
-    }
-
-    /// Whether a node looks at other frames when its own is the one that is rendered.
-    fn looks_around(&self, n: &Node) -> bool {
-        match &n.kind {
-            NodeKind::Corrector { corrector: c } => {
-                let nr = &c.noise_reduction;
-                let blurs = c.motion_blur.shutter > 0.0;
-                let repairs = c.repair.dirt > 0.0 || c.repair.flicker > 0.0;
-                blurs || repairs || uses_time(nr) || ai_uses_time(nr, self.rq.frames)
-            }
-            NodeKind::Effect { effect } => self.rq.reach.iter().any(|r| r.effect == *effect),
-            _ => false,
-        }
+        Ok(self.effect(kind, source, None, others))
     }
 
     /// A smaller picture averages some noise away.
@@ -3046,13 +2973,7 @@ impl<'a> Builder<'a> {
                 let key = n.key_input.filter(|_| script.uses_key);
                 let key = key.map(|k| values[&k].source);
                 let kind = EffectKind::Script(script, effect.params.clone());
-                Ok(Lazy::texture(self.effect(
-                    kind,
-                    source,
-                    key,
-                    Vec::new(),
-                    None,
-                )))
+                Ok(Lazy::texture(self.effect(kind, source, key, Vec::new())))
             }
             NodeKind::Effect { effect } => {
                 let source = self.realize(first);
@@ -3069,7 +2990,7 @@ impl<'a> Builder<'a> {
                 }
                 let key = n.key_input.map(|k| values[&k].source);
                 let kind = EffectKind::Plugin(effect.clone());
-                Ok(Lazy::texture(self.effect(kind, source, key, others, None)))
+                Ok(Lazy::texture(self.effect(kind, source, key, others)))
             }
             NodeKind::Parallel => {
                 let ids: Vec<TexId> = n.inputs.iter().map(|i| self.realize(&values[i])).collect();
@@ -3136,7 +3057,6 @@ impl<'a> Builder<'a> {
         input: TexId,
         key: Option<TexId>,
         others: Vec<(u32, TexId)>,
-        made_with: Option<u64>,
     ) -> TexId {
         self.effects.push(EffectCall {
             kind,
@@ -3144,7 +3064,6 @@ impl<'a> Builder<'a> {
             scale: self.scale(),
             key,
             others,
-            made_with,
         });
         let u = [self.effects.len() as u32 - 1];
         self.pass(Op::Effect, &[input], self.size(), &u, &[])
@@ -3168,7 +3087,7 @@ impl<'a> Builder<'a> {
         }
         if nr.ai > 0.0 && nr.blend > 0.0 && !ai_uses_time(nr, self.rq.frames) {
             let level = self.noise_level(nr);
-            clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new(), None);
+            clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new());
         }
         if nr.luma > 0.0 || nr.chroma > 0.0 {
             for i in 0..nr.radius.clamp(1, 5) {

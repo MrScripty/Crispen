@@ -107,9 +107,8 @@ Networks for noise reduction have layers of their own (`unet.rs`), since they wo
 the picture's full size, tile by tile. `denoise.rs` lays out the two networks, and
 `denoise_ends.wgsl` holds what happens around them: a histogram of how much pixels differ
 from their neighbours at each brightness tells how strong the noise is there, and the
-network gets that as an input. FastDVDnet cleans three times three frames and then the
-three results. Two of these are the same for the next frame, so they are kept with a mark
-that tells the source and what was done to it (`Plan::marks`).
+network gets that as an input. The network for video is Crispen's own, see
+`noise-network.md`.
 
 Without the file for that, or without a graphics card, `memory.rs` in `crispen-segment`
 does the work with less. It keeps what the first half found at some places on it, and at the places elsewhere that resemble it most. If the

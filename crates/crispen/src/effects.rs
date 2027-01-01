@@ -403,7 +403,7 @@ impl crispen_gpu::GpuEffects for Host<'_> {
     fn run_here(
         &mut self,
         call: &EffectCall,
-        pictures: &[crispen_gpu::Seen],
+        pictures: &[&crispen_gpu::wgpu::TextureView],
         size: [u32; 2],
         to: &crispen_gpu::wgpu::TextureView,
     ) -> Option<Result<(), EffectError>> {

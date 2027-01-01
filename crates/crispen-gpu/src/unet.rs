@@ -1,10 +1,12 @@
 //! Runs networks on pictures that are nothing but convolutions at several sizes, so
 //! they need no library.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::{Mutex, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
+use rayon::prelude::*;
 
 use crate::context::{Context, GpuError};
 use crate::network::{Numbers, for_units};
@@ -22,8 +24,6 @@ const NOTHING: u32 = u32::MAX;
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Layer {
     size: [u32; 2],
-    groups_in: u32,
-    groups_out: u32,
     first_weight: u32,
     src: u32,
     dst: u32,
@@ -33,7 +33,7 @@ struct Layer {
 }
 
 /// What a layer does, in the order of the shaders' entry points.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     /// 3×3 weights.
     Same,
@@ -44,18 +44,14 @@ pub(crate) enum Kind {
     Shrink,
     /// 2×2 weights, to twice the size.
     Enlarge,
-    /// 3×3 weights for the first group that goes in, the next for the second, and so on.
-    Apart,
-    /// 3×3 weights, to half the size.
-    ShrinkWide,
-    /// No weights: four times the channels become four pixels.
-    Spread,
+    /// The same for the finished picture, stored like [`Kind::Last`].
+    LastEnlarge,
     /// No weights.
     Join,
     /// By matrix units.
     SameInTiles,
     ShrinkInTiles,
-    ShrinkWideInTiles,
+    EnlargeInTiles,
     /// The same for few channels.
     SameInFlatTiles,
 }
@@ -65,7 +61,9 @@ impl Kind {
     fn pixels(self) -> [usize; 2] {
         match self {
             Self::SameInBlocks => [8 * BLOCK[0], 8 * BLOCK[1]],
-            Self::SameInTiles | Self::ShrinkInTiles | Self::ShrinkWideInTiles => [16, 4],
+            Self::SameInTiles | Self::ShrinkInTiles => [16, 8],
+            Self::EnlargeInTiles => [32, 16],
+            Self::LastEnlarge => [16, 16],
             Self::SameInFlatTiles => [16, 8],
             _ => [8, 8],
         }
@@ -73,27 +71,26 @@ impl Kind {
 
     fn taps(self) -> usize {
         match self {
-            Self::Shrink | Self::ShrinkInTiles | Self::Enlarge => 4,
-            _ => 9,
+            Self::Same | Self::SameInBlocks | Self::Last => 9,
+            Self::SameInTiles | Self::SameInFlatTiles => 9,
+            _ => 4,
         }
     }
 }
 
-const ENTRIES: [&str; 9] = [
+const ENTRIES: [&str; 7] = [
     "same",
     "same_in_blocks",
     "last",
     "shrink",
     "enlarge",
-    "apart",
-    "shrink_wide",
-    "spread",
+    "last_enlarge",
     "join",
 ];
 const ENTRIES_IN_TILES: [&str; 4] = [
     "same_in_tiles",
     "shrink_in_tiles",
-    "shrink_wide_in_tiles",
+    "enlarge_in_tiles",
     "same_in_flat_tiles",
 ];
 
@@ -111,7 +108,7 @@ fn blocks() -> String {
 fn same_in_blocks(@builtin(global_invocation_id) id: vec3<u32>) {{
     let corner = id.xy * vec2<u32>({width}u, {height}u);
     if any(corner >= L.size) {{ return; }}
-    let next = L.groups_in * 9u;
+    let next = GROUPS_IN * 9u;
     var w = L.first_weight + id.z * {groups}u * next;
 "
     );
@@ -125,7 +122,7 @@ fn same_in_blocks(@builtin(global_invocation_id) id: vec3<u32>) {{
             line(format_args!("var sum{o}_{x}{y} = vec4<F>(0.0);"));
         }
     }
-    line(format_args!("for (var g = 0u; g < L.groups_in; g++) {{"));
+    line(format_args!("for (var g = 0u; g < GROUPS_IN; g++) {{"));
     for y in 0..height + 2 {
         for x in 0..width + 2 {
             line(format_args!(
@@ -185,6 +182,13 @@ pub(crate) struct Step {
     pub cut: bool,
 }
 
+impl Step {
+    /// Layers with the same can share a pipeline.
+    fn pipeline(&self) -> (Kind, usize, usize) {
+        (self.kind, self.groups_in, self.groups_out)
+    }
+}
+
 /// Lays networks out as steps and their weights in the order of their use.
 pub(crate) struct Plan {
     for_units: bool,
@@ -218,17 +222,18 @@ impl Plan {
         weight: impl Fn(usize, usize, usize) -> f32,
     ) -> &mut Step {
         let first_weight = (self.weights.len() / 16) as u32;
-        let (mut groups_in, groups_out) = (from.div_ceil(4), to.div_ceil(4));
+        let (groups_in, groups_out) = (from.div_ceil(4), to.div_ceil(4));
         // Matrix units work out 64 channels at a time, or 32.
         let flat = self.for_units && from.is_multiple_of(16) && to.is_multiple_of(32);
         let units = flat && to.is_multiple_of(64);
         let (kind, layers) = match kind {
             Kind::Same if units => (Kind::SameInTiles, groups_out / 16),
             Kind::Shrink if units => (Kind::ShrinkInTiles, groups_out / 16),
-            Kind::ShrinkWide if units => (Kind::ShrinkWideInTiles, groups_out / 16),
+            // Each dispatch makes one of four pixels.
+            Kind::Enlarge if units => (Kind::EnlargeInTiles, groups_out / 4),
             Kind::Same if flat => (Kind::SameInFlatTiles, groups_out / 8),
             // One invocation makes all channels.
-            Kind::Apart | Kind::Enlarge if self.for_units => (kind, 1),
+            Kind::Enlarge if self.for_units => (kind, 1),
             Kind::Same if groups_out % BLOCK[2] == 0 => (Kind::SameInBlocks, groups_out / BLOCK[2]),
             _ => (kind, groups_out),
         };
@@ -236,7 +241,7 @@ impl Plan {
         let in_tiles = [
             Kind::SameInTiles,
             Kind::ShrinkInTiles,
-            Kind::ShrinkWideInTiles,
+            Kind::EnlargeInTiles,
             Kind::SameInFlatTiles,
         ];
         if in_tiles.contains(&kind) {
@@ -254,9 +259,6 @@ impl Plan {
                     self.weights.push(weight.unwrap_or(0.0));
                 }
             }
-        }
-        if kind == Kind::Apart {
-            groups_in = self.rooms[src.0].groups;
         }
         self.steps.push(Step {
             kind,
@@ -285,11 +287,11 @@ impl Plan {
         step
     }
 
-    /// Without weights: add up two slots, or with [`Kind::Spread`] fold out the first.
-    pub fn add(&mut self, kind: Kind, src: Slot, plus: Slot, dst: Slot) {
+    /// Without weights: add up two slots.
+    pub fn add(&mut self, src: Slot, plus: Slot, dst: Slot) {
         let to = &self.rooms[dst.0];
         self.steps.push(Step {
-            kind,
+            kind: Kind::Join,
             level: to.level,
             groups_in: self.rooms[src.0].groups,
             groups_out: to.groups,
@@ -314,7 +316,8 @@ pub(crate) struct Unet {
     ctx: Context,
     numbers: Numbers,
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    /// By kind, groups that go in and groups that come out.
+    pipelines: HashMap<(Kind, usize, usize), wgpu::ComputePipeline>,
     weights: wgpu::Buffer,
     rooms: Vec<Room>,
     steps: Vec<Step>,
@@ -390,23 +393,33 @@ impl Unet {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let entries = ENTRIES.map(|name| (&layers, name)).into_iter();
-        let entries = entries.chain(
-            tiles
-                .iter()
-                .flat_map(|m| ENTRIES_IN_TILES.map(move |n| (m, n))),
-        );
-        let pipeline = |(module, name)| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let needed: HashSet<_> = plan.steps.iter().map(Step::pipeline).collect();
+        let pipeline = |needed: (Kind, usize, usize)| {
+            let (kind, from, to) = needed;
+            let (module, name) = match ENTRIES.get(kind as usize) {
+                Some(name) => (&layers, *name),
+                None => (
+                    tiles.as_ref().expect("only planned for matrix units"),
+                    ENTRIES_IN_TILES[kind as usize - ENTRIES.len()],
+                ),
+            };
+            let groups = [("GROUPS_IN", from as f64), ("GROUPS_OUT", to as f64)];
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
                 module,
                 entry_point: Some(name),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &groups,
+                    ..Default::default()
+                },
                 cache: None,
-            })
+            });
+            (needed, pipeline)
         };
-        let pipelines = entries.map(pipeline).collect();
+        // The driver translates each shader, on a processor of its own.
+        let needed: Vec<_> = needed.into_iter().collect();
+        let pipelines = needed.into_par_iter().map(pipeline).collect();
         ctx.check(watch)?;
         Ok(Self {
             ctx: ctx.clone(),
@@ -443,7 +456,7 @@ impl Unet {
     /// Bytes for all slots.
     pub fn size(&self, tile: [usize; 2]) -> u64 {
         // Matrix units read some pixels and rows that hang over the edge of the last layer.
-        let behind = |r: &Room| 6 * ((tile[0] >> r.level) + 18) * r.groups;
+        let behind = |r: &Room| 16 * ((tile[0] >> r.level) + 18) * r.groups;
         let behind = self.rooms.iter().map(behind).max().unwrap_or(0) * self.border;
         (self.groups(&self.rooms, tile) + behind) as u64 * self.numbers.group()
     }
@@ -497,8 +510,6 @@ impl Unet {
             let start = |slot: Slot| self.start(slot, tile) as u32;
             let layer = Layer {
                 size: tile.map(|n| (n >> s.level) as u32),
-                groups_in: s.groups_in as u32,
-                groups_out: s.groups_out as u32,
                 first_weight: s.first_weight,
                 src: start(s.src),
                 dst: start(s.dst),
@@ -544,7 +555,7 @@ impl Unet {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
             for (i, s) in steps.iter().enumerate() {
-                pass.set_pipeline(&self.pipelines[s.kind as usize]);
+                pass.set_pipeline(&self.pipelines[&s.pipeline()]);
                 pass.set_bind_group(0, &group, &[((n * at_once + i) * stride) as u32]);
                 let [w, h] = s.kind.pixels();
                 let [w, h] = [(tile[0], w), (tile[1], h)]

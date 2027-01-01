@@ -6,9 +6,9 @@ Runs the plans of `crispen-core` as wgpu compute shaders.
 
 - Uploading pictures, running passes, reusing textures
 - Measuring scopes and reading results back
-- Running three neural networks: `Denoiser` (DRUNet), `ObjectEncoder` (the first
-  half of SAM 2.1) and `DepthNetwork` (Depth Anything V2). All read their weights from ONNX files and use half precision
-  where the graphics card has it
+- Running neural networks: `Denoiser` (Crispen's own for video, and DRUNet),
+  `ObjectEncoder` (the first half of SAM 2.1), `DepthNetwork` (Depth Anything V2) and
+  Crispen's own for hair. All use half precision where the graphics card has it
 
 ## Invariants
 
