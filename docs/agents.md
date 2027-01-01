@@ -55,7 +55,7 @@ crispen-rpc call get_exports
   windows, and reduce noise in a node before.
 - A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
   the picture; for an object or depth range that is `post_filter`. A noisy key: raise
-  `pre_filter` first.
+  `pre_filter` first. For the hair of a person or animal turn on `object.hair`.
 - `select_face` limits a node to a face's `skin`, `eyes` or `lips` on the whole
   shot. `retouch_face` adds a node for each of the three with a light retouch;
   change its strength with `skin.amount` in the first. Keep it subtle.

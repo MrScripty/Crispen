@@ -672,6 +672,14 @@ fn every_tool_matches_the_reference() {
             cases.push(large);
         }
     }
+    for size in [[451, 271], [1001, 613]] {
+        let mut hair = Case::new(format!("hair of an object at {size:?}"), object);
+        hair.graph.corrector_mut(1).unwrap().object.hair = true;
+        hair.size = Some(size);
+        // The network calculates in half precision on graphics cards.
+        hair.tolerance = 1e-2;
+        cases.push(hair);
+    }
     for invert in [false, true] {
         let mut curved = Case::new("curve window", |c| {
             c.primaries.gain.master = 1.4;

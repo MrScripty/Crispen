@@ -14,6 +14,7 @@ use super::block::{
     self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, film,
     flag, input, light, node, output, stroke, window,
 };
+use super::edges::{self, Tile};
 use super::texture;
 use super::tone_curves::{contrast, log_wheels};
 use crate::color::aces2;
@@ -245,6 +246,10 @@ pub enum Op {
     /// The key as it follows from the picture. Inputs: framed source, solution. `f`
     /// like in [`Op::Object`].
     ObjectFit,
+    /// Hair and other fine edges, found by the network in [`super::edges`]. Inputs:
+    /// framed source, [`Op::Object`] averaged, the matte so far. `u = [number in
+    /// [`Plan::edges`]]`.
+    Edges,
     /// An outline as the key of the first image. `u = [invert, multiply with
     /// the image's own key]`.
     ObjectKey,
@@ -421,6 +426,8 @@ pub struct Plan {
     /// itself, as texture 0.
     pub sources: Vec<SourceFrame>,
     pub effects: Vec<EffectCall>,
+    /// For each [`Op::Edges`] the parts of the picture that it works on.
+    pub edges: Vec<Vec<Tile>>,
     pub passes: Vec<Pass>,
     /// Size of every texture.
     pub textures: Vec<[u32; 2]>,
@@ -691,6 +698,7 @@ struct Builder<'a> {
     /// Pictures already straightened, by the texture they came from.
     straight: HashMap<TexId, TexId>,
     effects: Vec<EffectCall>,
+    edges: Vec<Vec<Tile>>,
     /// Frame being processed: the request's, or a neighbour of it.
     frame: u32,
     /// Graphs already applied, and the node each one ended at.
@@ -772,6 +780,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         }),
         straight: HashMap::new(),
         effects: Vec::new(),
+        edges: Vec::new(),
         frame: rq.frame,
         done: Vec::new(),
     };
@@ -811,6 +820,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
     Ok(Plan {
         sources: b.sources,
         effects: b.effects,
+        edges: b.edges,
         passes: b.passes,
         textures: b.textures,
         params: b.params,
@@ -857,6 +867,7 @@ pub fn join_eyes(eyes: Eyes, size: [u32; 2]) -> Option<Plan> {
     Some(Plan {
         sources: vec![source(0), source(1)],
         effects: Vec::new(),
+        edges: Vec::new(),
         passes: vec![Pass {
             op: Op::Eyes,
             inputs: [Some(0), Some(1), None, None],
@@ -1092,7 +1103,8 @@ impl<'a> Builder<'a> {
     /// those surely off it, for each place anew. As its result is a linear function of
     /// the picture, a small one is enough to find it. A guided filter then takes out
     /// the grain, and joins what is left of strands.
-    fn object_matte(&mut self, mask: u32) -> TexId {
+    /// Or, with `hair`, a network goes over the result.
+    fn object_matte(&mut self, mask: u32, hair: bool) -> TexId {
         let picture = self.framed();
         let size = self.size();
         let f = self.on_map(MASK_SIZE);
@@ -1123,7 +1135,18 @@ impl<'a> Builder<'a> {
         let (small, sigma, means) = self.guide_means(picture, k, sigma);
         let fit = self.pass(Op::FilterSolve, &means, small, &[3], &[OBJECT_NOISE]);
         let fit = self.average(fit, sigma);
-        self.pass(Op::ObjectFit, &[picture, fit], size, &[], &f)
+        let k = self.pass(Op::ObjectFit, &[picture, fit], size, &[], &f);
+        if !hair {
+            return k;
+        }
+        let outline = &self.params[mask as usize..][..MASK_SIZE * MASK_SIZE];
+        let tiles = edges::near(outline, size.map(|n| n as usize), cell, |x, y| {
+            let row = |i: usize| f[i] * x + f[i + 1] * y + f[i + 2];
+            [row(0), row(3)]
+        });
+        self.edges.push(tiles);
+        let u = [self.edges.len() as u32 - 1];
+        self.pass(Op::Edges, &[picture, within, k], size, &u, &[])
     }
 
     /// The key of an object: its outline, times a linked key if there is one.
@@ -1134,7 +1157,7 @@ impl<'a> Builder<'a> {
         };
         let at = self.params.len();
         self.params.extend(mask.values());
-        let k = self.object_matte(at as u32);
+        let k = self.object_matte(at as u32, o.hair);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
         let k = self.fit_to_source(k, o.post_filter);
         self.key_of(k, o.invert, linked)

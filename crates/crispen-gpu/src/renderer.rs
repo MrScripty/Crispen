@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::context::{Context, GpuError};
 use crate::denoise::Seen;
+use crate::edges::EdgeNetwork;
 use crate::prores::ProRes;
 use crate::script::Scripts;
 use crate::staging::Staging;
@@ -127,6 +128,7 @@ pub(crate) struct Pipelines {
     from_yuv: wgpu::ComputePipeline,
     to_yuv: wgpu::ComputePipeline,
     prores: OnceLock<ProRes>,
+    edges: Mutex<Option<Arc<EdgeNetwork>>>,
 }
 
 impl Pipelines {
@@ -224,11 +226,21 @@ impl Pipelines {
             from_yuv: pipeline("from_yuv", &yuv_layout),
             to_yuv: pipeline("to_yuv", &pack_layout),
             prores: OnceLock::new(),
+            edges: Mutex::default(),
             image_layout,
             scope_layout,
             pack_layout,
             yuv_layout,
         }
+    }
+
+    /// The network for fine edges, made when it is first needed.
+    fn edges(&self, ctx: &Context) -> Result<Arc<EdgeNetwork>, GpuError> {
+        let mut edges = self.edges.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(e) = &*edges {
+            return Ok(e.clone());
+        }
+        Ok(edges.insert(Arc::new(EdgeNetwork::new(ctx)?)).clone())
     }
 
     fn op(&self, op: Op) -> &wgpu::ComputePipeline {
@@ -703,19 +715,22 @@ impl Renderer {
         for (i, p) in plan.passes.iter().enumerate() {
             let [w, h] = plan.textures[p.output];
             let output = self.target([w, h]);
+            let view = |id: usize| match &live[id] {
+                Some(t) => &t.view,
+                None => {
+                    let i = plan.sources.iter().position(|s| s.texture == id);
+                    &sources[i.expect("passes are ordered")].view
+                }
+            };
+            let input = |slot: usize| {
+                let id = p.inputs[slot].or(p.inputs[0]);
+                view(id.expect("every pass has an input"))
+            };
             let call = (p.op == Op::Effect).then(|| &plan.effects[p.u[0] as usize]);
             if let Some(call) = call
                 && let EffectKind::Script(script, params) = &call.kind
             {
-                let view = |id: usize| match &live[id] {
-                    Some(t) => &t.view,
-                    None => {
-                        let i = plan.sources.iter().position(|s| s.texture == id);
-                        &sources[i.expect("passes are ordered")].view
-                    }
-                };
-                let input = view(p.inputs[0].expect("an effect has an input"));
-                let views = [input, call.key.map_or(input, view), &output.view];
+                let views = [input(0), call.key.map_or(input(0), view), &output.view];
                 let uniform = script.uniform([w, h], call.frame, call.key.is_some(), params);
                 self.scripts
                     .run(&ctx, &mut encoder, script, &uniform, views, [w, h]);
@@ -757,19 +772,15 @@ impl Renderer {
                     let bytes = bytemuck::cast_slice(&image.pixels);
                     self.staging.write_texture(bytes, &output.texture);
                 }
+            } else if p.op == Op::Edges {
+                let next = ctx.device.create_command_encoder(&Default::default());
+                let before = std::mem::replace(&mut encoder, next);
+                ctx.queue.submit([before.finish()]);
+                let views = [input(0), input(1), input(2)];
+                let network = ctx.pipelines.edges(&ctx)?;
+                let tiles = &plan.edges[p.u[0] as usize];
+                network.run(&ctx, tiles, views, &output.view, [w, h])?;
             } else {
-                let input = |slot: usize| {
-                    let id = p.inputs[slot]
-                        .or(p.inputs[0])
-                        .expect("every pass has an input");
-                    match &live[id] {
-                        Some(t) => &t.view,
-                        None => {
-                            let i = plan.sources.iter().position(|s| s.texture == id);
-                            &sources[i.expect("passes are ordered")].view
-                        }
-                    }
-                };
                 let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &ctx.pipelines.image_layout,
