@@ -39,13 +39,14 @@ impl Change {
     }
 }
 
-/// Match a reference picture, both in the signal the node works on.
-pub fn match_reference(image: &Image, reference: &Image, p: &mut Primaries) {
+/// Match a reference picture, both in the signal the node works on, which is that of `space`.
+pub fn match_reference(image: &Image, reference: &Image, space: ColorSpace, p: &mut Primaries) {
     let small = [image, reference].map(|i| colors(&i.fit_within(SMALL, SMALL)));
     let [have, want] = &small;
     let levels = by_levels(image, reference);
     let unlike = unlikeness(have, want, &levels);
-    let meaning = meaning(have, want);
+    let [a, b] = [have, want].map(|c| meaning_of_color(c, space, USUAL_VARIETY));
+    let meaning = a.min(b);
     let change = by_evidence(have, want, meaning).toward(&levels, trust(unlike, meaning));
 
     let d = Primaries::default();
@@ -121,28 +122,23 @@ fn unlikeness(have: &[[f32; 3]], want: &[[f32; 3]], change: &Change) -> f32 {
 /// For [`meaning_of`]. Shots in daylight vary by 0.02, under stage lights by 0.05.
 pub(crate) const USUAL_VARIETY: f32 = 0.06;
 
-/// How much differences between the pictures mean, 0 to 1.
-fn meaning(have: &[[f32; 3]], want: &[[f32; 3]]) -> f32 {
-    meaning_of_color(have, USUAL_VARIETY).min(meaning_of_color(want, USUAL_VARIETY))
-}
-
-/// How much the colors of a picture tell of the camera. The more they vary from place to
-/// place, as under stage lights, the less it is: half at the given variety.
-fn meaning_of_color(colors: &[[f32; 3]], half: f32) -> f32 {
-    let of = |k: usize| spread(&colors.iter().map(|c| tint(c)[k]).collect::<Vec<_>>());
+/// How much the colors of a picture tell of the camera, 0 to 1. The more they vary from place
+/// to place, as under stage lights, the less it is: half at the given variety. That is
+/// measured in the log signal of the default timeline, whatever space the colors are in.
+fn meaning_of_color(colors: &[[f32; 3]], space: ColorSpace, half: f32) -> f32 {
+    let log = |v: f32| {
+        ColorSpace::DAVINCI
+            .transfer
+            .encode(space.transfer.decode(v))
+    };
+    let tints: Vec<_> = colors.iter().map(|c| tint(&c.map(log))).collect();
+    let of = |k: usize| spread(&tints.iter().map(|t| t[k]).collect::<Vec<_>>());
     1.0 / (1.0 + (of(0).hypot(of(1)) / half).powi(2))
 }
 
-/// The same for a whole picture, in the log signal of the default timeline, where the
-/// limits were measured.
+/// The same for a whole picture.
 pub(crate) fn meaning_of(image: &Image, space: ColorSpace, half: f32) -> f32 {
-    let mut colors = colors(&image.fit_within(SMALL, SMALL));
-    for v in colors.as_flattened_mut() {
-        *v = ColorSpace::DAVINCI
-            .transfer
-            .encode(space.transfer.decode(*v));
-    }
-    meaning_of_color(&colors, half)
+    meaning_of_color(&colors(&image.fit_within(SMALL, SMALL)), space, half)
 }
 
 /// How much to trust [`by_levels`]. Measured on shots with a known answer.
@@ -323,10 +319,22 @@ mod tests {
     }
 
     #[test]
+    fn colors_tell_as_much_in_every_space() {
+        let (log, display) = (ColorSpace::DAVINCI, ColorSpace::SRGB);
+        let in_log = scene(1, |c| c);
+        let on_display = scene(1, |c| {
+            c.map(|v| display.transfer.encode(log.transfer.decode(v)))
+        });
+        let [a, b] = [(in_log, log), (on_display, display)]
+            .map(|(i, space)| meaning_of(&i, space, USUAL_VARIETY));
+        assert!((a - b).abs() < 0.02 && (0.1..0.9).contains(&a), "{a} {b}");
+    }
+
+    #[test]
     fn a_shot_matches_itself_unchanged() {
         let img = scene(1, |c| c);
         let mut p = Primaries::default();
-        match_reference(&img, &img, &mut p);
+        match_reference(&img, &img, ColorSpace::DAVINCI, &mut p);
         assert!((p.gain.r - 1.0).abs() < 1e-3 && p.offset.g.abs() < 1e-3);
         assert!((p.saturation - 1.0).abs() < 1e-3);
     }
@@ -345,7 +353,7 @@ mod tests {
             })
         };
         let mut p = Primaries::default();
-        match_reference(&lit(0), &lit(40), &mut p);
+        match_reference(&lit(0), &lit(40), ColorSpace::DAVINCI, &mut p);
         for v in [p.offset.r, p.offset.g, p.offset.b, p.gain.r - 1.0] {
             assert!(v.abs() < 0.03, "{p:?}");
         }
@@ -371,7 +379,7 @@ mod tests {
         let (wrong, right) = (scene(1, off), scene(1, |c| c));
         let untouched = mean(&wrong, &right, &Primaries::default());
         let mut p = Primaries::default();
-        match_reference(&wrong, &right, &mut p);
+        match_reference(&wrong, &right, ColorSpace::DAVINCI, &mut p);
         assert!(mean(&wrong, &right, &p) < untouched * 0.05);
 
         // Another shot, with a red wall over half of it that this one does not have.
@@ -381,7 +389,7 @@ mod tests {
                 *c = [0.5, 0.28, 0.25, 1.0];
             }
         }
-        match_reference(&wrong, &other, &mut p);
+        match_reference(&wrong, &other, ColorSpace::DAVINCI, &mut p);
         assert!(
             p.saturation < 1.5 && p.gain.r < 1.5 && p.gain.r > 0.67,
             "{p:?}"
