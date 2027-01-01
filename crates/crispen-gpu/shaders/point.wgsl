@@ -896,6 +896,16 @@ fn grain(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     return x + P[b + N_GRAIN] * (0.25 + 3.0 * y * (1.0 - y)) * mix(vec3<f32>(grey), n, P[b + N_GRAIN_SAT]);
 }
 
+fn film_skin(x: vec3<f32>, amount: f32) -> vec3<f32> {
+    let range = x.r - x.b;
+    if amount == 0.0 || range <= 0.0 || x.g >= x.r || x.g <= x.b { return x; }
+    let hue = (x.g - x.b) / range;
+    let near = smoothstep(0.0, 0.6, hue) * (1.0 - smoothstep(0.6, 0.9, hue));
+    let share = amount * near * min(range / 0.09, 1.0);
+    let way = select(vec3<f32>(0.016, 0.013, 0.019), vec3<f32>(0.024, 0.025, 0.029), amount > 0.0);
+    return x + share * way;
+}
+
 fn film_look(b: u32, m: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3<f32> {
     var o = x;
     let stops = P[m + M_VIGNETTE];
@@ -911,6 +921,7 @@ fn film_look(b: u32, m: u32, x: vec3<f32>, site: vec2<f32>, height: f32) -> vec3
         let space = tf(b + N_TF);
         o = encode(space, decode(space, o) * light);
     }
+    o = film_skin(o, P[m + M_SKIN]);
     // More dye takes light from the weaker channels; strong colors have most of it.
     let gap = max(o.x, max(o.y, o.z)) - o;
     o -= gap * P[m + M_RICHNESS] * exp(-3.0 * gap);

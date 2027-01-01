@@ -595,7 +595,7 @@ fn every_tool_matches_the_reference() {
         Case::new("film look", |c| {
             let f = &mut c.film;
             (f.richness, f.bleach_bypass, f.fade) = (0.7, 0.4, 0.5);
-            (f.split_tone, f.vignette, f.flicker) = (0.8, 1.5, 1.0);
+            (f.split_tone, f.vignette, f.flicker, f.skin) = (0.8, 1.5, 1.0, 0.8);
         }),
         Case::new("camera shake", |c| {
             let s = &mut c.camera_shake;
@@ -607,7 +607,7 @@ fn every_tool_matches_the_reference() {
             (d.dirt, d.size, d.scratches, d.bright) = (1.0, 0.012, 1.0, 0.5);
         }),
         Case::new("gate weave", |c| {
-            (c.film.weave, c.film.richness) = (1.0, -0.6)
+            (c.film.weave, c.film.richness, c.film.skin) = (1.0, -0.6, -1.0)
         }),
         Case::new("grain", |c| (c.grain.amount, c.grain.size) = (0.1, 0.01)),
         Case::new("cube", |c| {

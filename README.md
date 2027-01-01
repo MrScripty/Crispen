@@ -118,7 +118,7 @@ and everything runs on the CPU.
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
-- **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
+- **Film look** subtractive richness, rosier or more golden skin, bleach bypass, fade, split tone, vignette, light
   flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
   where it is lit unevenly, keeps hair, glass, smoke and motion blur transparent and
@@ -462,6 +462,10 @@ Crispen differs from Resolve on purpose here:
   91 % of a small colored dot in both. At a quarter of the amount and for differences
   up to 0.03 it removes more, 64 to 89 % where Resolve removes 47 to 81 %, and it
   strengthens the faintest ones less. The sizes of color were compared for one size only.
+- Skin in the film look moves the same hues as Skin Bias in Resolve's Film Look Creator, and
+  no others. For colors of middle brightness and saturation the two agree within about 0.1
+  stops. In dark colors Crispen does up to twice as much or more, and it changes the blue of
+  strong ones further. Resolve's five named looks have no counterpart.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp

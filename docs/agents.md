@@ -75,7 +75,8 @@ crispen-rpc call get_exports
   `view_grade` show what there is, and `load_grade` gives it to a clip. Check the
   exposure and balance of the new shot first: a saved look expects a similar picture.
 - `film` gives a picture the look of film: `richness`, `bleach_bypass`, `fade`,
-  `split_tone`, `vignette`, and for video `flicker` and `weave`. Start low, about 0.3,
+  `split_tone`, `vignette`, and for video `flicker` and `weave`. `skin` makes skin
+  rosier and brighter, or below 0 more golden and darker, and leaves other hues. Start low, about 0.3,
   in a node of its own after the balance, with `grain.amount` 0.05 and as halation
   `glow` `{"amount": 0.15, "threshold": 1.5, "radius": 0.012, "tint": [1, 0.28, 0.06]}`.
 - A film print LUT wants Cineon. In one node set `transform` to `{"to": "cineon"}` and

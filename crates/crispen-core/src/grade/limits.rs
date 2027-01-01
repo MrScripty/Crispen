@@ -247,6 +247,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("mist.amount", 0.0, 1.0),
     ("mist.radius", 0.0, 0.25),
     ("film.richness", -1.0, 1.0),
+    ("film.skin", -1.0, 1.0),
     ("film.vignette", -4.0, 4.0),
     ("film.*", 0.0, 1.0),
     ("grain.size", 0.0001, 0.05),

@@ -2545,6 +2545,9 @@ params! {
     FilmLook {
         /// 0..1, colors gain strength by getting darker, as dyes do. Below 0 they fade.
         richness: f32 = 0.0,
+        /// -1..1, how the film shows skin: above 0 brighter, rosier and paler, below 0
+        /// darker, more golden and stronger. Other hues and greys stay.
+        skin: f32 = 0.0,
         /// 0..1, leaves silver in the print: more contrast and less color.
         bleach_bypass: f32 = 0.0,
         /// 0..1, lifts the blacks like an old print.
@@ -2571,13 +2574,14 @@ impl FilmLook {
     pub fn changes_color(&self) -> bool {
         let used = [
             self.richness,
+            self.skin,
             self.bleach_bypass,
             self.fade,
             self.split_tone,
             self.vignette,
             self.flicker,
         ];
-        used != [0.0; 6]
+        used != [0.0; 7]
     }
 }
 
