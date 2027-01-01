@@ -1171,6 +1171,40 @@ fn ai_noise_reduction_needs_a_gpu_and_keeps_its_result() {
     assert!(spread(&render(&mut s, clip, 0)) > 0.02);
 }
 
+#[test]
+fn noise_is_measured_from_the_frames_around() {
+    let d = Dir::new("measure-noise");
+    // Evenly spread noise has a deviation of 1/√12 of its range.
+    let noisy = |range: f32| {
+        move |n: u32, x: u32, y: u32| {
+            let seed = (x + 320 * y + 57_600 * n).wrapping_mul(2_654_435_761);
+            let seed = (seed ^ (seed >> 15)).wrapping_mul(2_246_822_519);
+            let h = ((seed ^ (seed >> 13)) >> 8) as f32 / (1 << 24) as f32;
+            [0.4 + (h - 0.5) * range; 3]
+        }
+    };
+    let mut s = Session::with_engine(Engine::on_cpu());
+    let clip = s.import(&d.sequence(3, noisy(0.05)), None).unwrap();
+    let t = Target::clip(clip);
+    let measured = |s: &mut Session, node, frame| {
+        s.measure_noise(t, node, frame).unwrap();
+        let c = s.project().grade(t).unwrap().graph.corrector(node).unwrap();
+        c.noise_reduction.ai
+    };
+    // The timeline's space stores these values with about half the contrast.
+    let strengths = [0, 1, 2].map(|f| measured(&mut s, 1, f));
+    assert!(
+        strengths.iter().all(|v| (0.12..0.14).contains(v)),
+        "{strengths:?}"
+    );
+    // What the node before does to the noise counts.
+    let less = json!({"noise_reduction": {"ai": 0.0}, "primaries": {"contrast": 0.5}});
+    s.set_params(t, 1, &less, None).unwrap();
+    let node = s.add_node(t, Some(1), NodePlacement::After).unwrap();
+    let half = measured(&mut s, node, 1) / strengths[1];
+    assert!((half - 0.5).abs() < 0.05, "{half}");
+}
+
 /// An export uses again what it found out about the frame before. It must not when that
 /// has changed.
 #[test]

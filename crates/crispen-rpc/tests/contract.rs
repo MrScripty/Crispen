@@ -202,6 +202,8 @@ fn an_agent_can_load_view_adjust_and_export() {
     assert!(node["params"]["primaries"]["gain"]["r"].as_f64().unwrap() > 1.0);
     r.err("pick_black_point", json!({"clip": clip, "x": 7, "y": 0.5}));
     r.ok("undo", json!({}));
+    // A drawn picture has none.
+    r.err("measure_noise", json!({"clip": clip}));
     let node = r.ok("pick_haze", from.clone());
     assert!(node["params"]["dehaze"]["color"][1].as_f64().unwrap() > 0.01);
     assert!((node["params"]["dehaze"]["amount"].as_f64().unwrap() - 0.8).abs() < 1e-6);
