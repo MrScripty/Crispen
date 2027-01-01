@@ -90,6 +90,16 @@ pub enum Op {
     /// Structure of areas in a range of brightness. Inputs: picture, averages of
     /// [`Op::ToneSolve`]. `f = [gain, low, high, fade]`.
     ContrastPop,
+    /// How many of the pixels around one have its color, 0..1. `f = [step]`, the
+    /// difference between two bands.
+    BandShare,
+    /// Average of pixels at a spacing that are at most a band away. Inputs: picture,
+    /// the picture at first, from which no pixel moves further than half a step.
+    /// `u = [spacing]`, `f = [step]`.
+    BandSmooth,
+    /// Smoothed where there are bands. Inputs: picture, smoothed, averages of
+    /// [`Op::BandShare`].
+    BandMix,
     /// The next coarser level of a pyramid.
     Halve,
     /// One size of texture, on top of the sizes above it. Inputs: this level, one
@@ -1780,6 +1790,35 @@ impl<'a> Builder<'a> {
         self.pass(Op::ContrastPop, &[picture, areas], self.size(), &[], &f)
     }
 
+    /// Turn bands back into gradients. The true value of a pixel is at most half a
+    /// step from the one it was rounded to, so smoothing may not go further. Where
+    /// grain or texture is, few neighbours are equal, and there are no bands either.
+    fn remove_bands(&mut self, picture: TexId, step: f32) -> TexId {
+        let size = self.size();
+        let share = self.pass(Op::BandShare, &[picture], size, &[], &[step]);
+        let share = self.box_average(share, 4);
+        // Bands are as wide in every size of a picture. Going from far to near leaves
+        // no pattern. A small picture is enough for the far part, as the limit holds
+        // for what comes of it.
+        let halvings = (size[1] as f32 / 270.0).log2().round().clamp(0.0, 4.0) as u32;
+        let small = match 1 << halvings {
+            1 => picture,
+            n => self.pass(Op::Down, &[picture], size.map(|s| s.div_ceil(n)), &[n], &[]),
+        };
+        let mut smooth = small;
+        for (first, steps) in [(small, 4), (picture, halvings)] {
+            smooth = match self.textures[first] == self.textures[smooth] {
+                true => smooth,
+                false => self.upsample(smooth),
+            };
+            for i in (0..steps).rev() {
+                let size = self.textures[first];
+                smooth = self.pass(Op::BandSmooth, &[smooth, first], size, &[1 << i], &[step]);
+            }
+        }
+        self.pass(Op::BandMix, &[picture, smooth, share], size, &[], &[])
+    }
+
     /// Make sizes of texture stronger or weaker.
     fn texture_sizes(&mut self, t: &Texture, picture: TexId) -> TexId {
         // The smallest size is one pixel in HD. In a larger picture it covers what is
@@ -2577,6 +2616,11 @@ impl<'a> Builder<'a> {
         let size = self.size();
         let b = block as u32;
         let nr = &c.noise_reduction;
+        let mut noisy = source;
+        if c.repair.bands > 0.0 {
+            clean = self.remove_bands(clean, c.repair.bands);
+            noisy = clean;
+        }
         if nr.ai > 0.0 && nr.blend > 0.0 && !ai_uses_time(nr, self.rq.frames) {
             let level = self.noise_level(nr);
             clean = self.effect(EffectKind::Denoise(level), clean, None, Vec::new(), None);
@@ -2591,8 +2635,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if nr.blend < 1.0 && clean != source {
-            clean = self.pass(Op::Lerp, &[source, clean], size, &[], &[nr.blend]);
+        if nr.blend < 1.0 && clean != noisy {
+            clean = self.pass(Op::Lerp, &[noisy, clean], size, &[], &[nr.blend]);
         }
 
         if c.dehaze.amount != 0.0 {
@@ -3519,6 +3563,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || pops(c)
         || c.texture.is_active()
         || !c.sizing.is_neutral()
+        || c.repair.bands > 0.0
         || c.repair.dirt > 0.0
         || c.repair.flicker > 0.0
         || c.blur.detail().is_some()

@@ -105,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("lens flare", |c| c.flare.amount = 1.0),
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
+        ("bands", |c| c.repair.bands = 0.004),
         ("texture, one size", |c| c.texture.small = -0.5),
         ("texture, all sizes", |c| {
             let t = &mut c.texture;

@@ -106,7 +106,7 @@ and everything runs on the CPU.
   blanking
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
-  dirt and flicker removal; taking back a camera's automatic exposure and white balance;
+  dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
@@ -306,6 +306,11 @@ Linux; `CRISPEN_BRAW` names another one.
   change within a shot for a cut 3 times.
 - HDR10 metadata goes into H.265 and ProRes 422 HQ files. There is no Dolby Vision
   or HDR10+.
+- Band removal, on a picture rounded to 8 bits whose true values are known: the error in
+  the sky falls from 0.29 to 0.03 steps, and grain and texture stay. Resolve's Deband
+  reaches 0.12 by default and 0.06 at the best of eight settings, where 5 % of the
+  grain is left. The height of the steps has to be set by hand. Blocks from strong
+  compression get weaker, but do not go away.
 - Dirt removal compares three frames. It leaves the first and last frame of a
   file, and dirt that stays in place for longer, as they are.
 - Flicker removal reads ten more frames, so a UHD export ran at about 16 frames a
@@ -601,6 +606,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Light rays | 3.3 ms | 7.0 ms | 17 ms |
 | Lens flare | 0.9 ms | 3.1 ms | |
+| Band removal | 1.8 ms | 8.4 ms | 44 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |

@@ -180,6 +180,49 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let own = spread / (spread + p.f[0]);
                 [own, y * (1.0 - own), 0.0, 1.0]
             }
+            Op::BandShare => {
+                let c = at(0);
+                let mut equal = -1.0;
+                for (i, j) in around() {
+                    let v = src[0].clamped(x as i32 + i, y as i32 + j);
+                    let d = (0..3).fold(0.0f32, |m, k| m.max((v[k] - c[k]).abs()));
+                    equal += (1.5 - d / (0.3 * p.f[0])).clamp(0.0, 1.0);
+                }
+                [equal / 24.0, 0.0, 0.0, 1.0]
+            }
+            Op::BandSmooth => {
+                let first = at(1);
+                let half = 0.5 * p.f[0];
+                let limited = |v: f32, k: usize| v.clamp(first[k] - half, first[k] + half);
+                let c: [f32; 3] = std::array::from_fn(|k| limited(at(0)[k], k));
+                let (mut sum, mut total) = ([0.0f32; 3], [0.0f32; 3]);
+                for (i, j) in around() {
+                    let [i2, j2] = [i, j].map(|v| v * p.u[0] as i32);
+                    let mut v = src[0].clamped(x as i32 + i2, y as i32 + j2);
+                    if (i, j) == (0, 0) {
+                        // Always near, whatever a small picture made of it.
+                        v[..3].copy_from_slice(&c);
+                    }
+                    let near = [0.375, 0.25, 0.0625];
+                    let k = near[i.unsigned_abs() as usize] * near[j.unsigned_abs() as usize];
+                    for n in 0..3 {
+                        let d = (v[n] - c[n]) / (2.0 * p.f[0]);
+                        let w = k * (1.0 - d * d).max(0.0).powi(2);
+                        sum[n] += w * v[n];
+                        total[n] += w;
+                    }
+                }
+                with_alpha(
+                    std::array::from_fn(|k| limited(sum[k] / total[k], k)),
+                    first[3],
+                )
+            }
+            Op::BandMix => {
+                let (c, smooth) = (at(0), at(1));
+                let t = (at(2)[0] * 4.0 - 1.0).clamp(0.0, 1.0);
+                let t = t * t * (3.0 - 2.0 * t);
+                with_alpha(mix3(rgb(c), rgb(smooth), t), c[3])
+            }
             Op::Halve => texture::halve(src[0], x, y),
             Op::TextureBand => {
                 let [steps, weights, above, last, ..] = p.u;
@@ -1439,6 +1482,11 @@ fn corners(x: i32, y: i32, p: &Pass) -> f32 {
 }
 
 /// B3-spline taps weighted by how alike the pixels are, in luma and chroma.
+/// The 5 × 5 places around and at a pixel.
+fn around() -> impl Iterator<Item = (i32, i32)> {
+    (-2..=2).flat_map(|j| (-2..=2).map(move |i| (i, j)))
+}
+
 fn atrous(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
     const TAPS: [f32; 3] = [0.375, 0.25, 0.0625];
     let split = |v: [f32; 4]| {

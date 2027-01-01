@@ -476,6 +476,10 @@ fn every_tool_matches_the_reference() {
             (c.contrast_pop.size, c.contrast_pop.softness) = (0.1, 0.0);
             c.primaries.shadows = 0.4;
         }),
+        Case::new("bands", |c| {
+            (c.repair.bands, c.noise_reduction.luma) = (0.01, 0.2);
+            c.noise_reduction.blend = 0.7;
+        }),
         Case::new("texture", |c| {
             (c.texture.tiny, c.texture.fine) = (0.6, -0.5);
             (c.texture.medium, c.texture.coarse) = (0.8, -1.0);
