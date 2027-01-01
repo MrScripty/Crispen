@@ -113,7 +113,8 @@ and everything runs on the CPU.
   patches that cover what a window, object or key selects and
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
-  anamorphic and mirror lenses, also by depth
+  anamorphic and mirror lenses, also by depth; the blur of a camera that moves, zooms or
+  rolls; a mosaic of squares or hexagons that hides faces and number plates
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
   flicker and gate weave, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
@@ -619,6 +620,8 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Object mask with Hair | 8.3 ms | 24 ms | 79 ms |
 | Dehaze | 2.1 ms | 5.6 ms | 19 ms |
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
+| Camera blur, a tenth of the height | 1.8 ms | 8.9 ms | 38 ms |
+| Mosaic | 0.9 ms | 3.9 ms | 18 ms |
 | Light rays | 3.3 ms | 7.0 ms | 17 ms |
 | Lens flare | 0.9 ms | 3.1 ms | |
 | Starburst | 7 ms | 10 ms | 23 ms |

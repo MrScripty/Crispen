@@ -2787,6 +2787,115 @@ fn reflections_are_scaled_around_the_lens() {
 }
 
 #[test]
+fn a_moving_camera_spreads_light_along_its_way() {
+    // A dot 80 pixels to the right of the middle.
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (318..322).contains(&x) && (133..137).contains(&y);
+        let v = if lit { 50.0 } else { 0.0 };
+        [v, v, v, 1.0]
+    });
+    let render = |change: &dyn Fn(&mut CameraBlur)| {
+        let i = linear_light(&src, |c| change(&mut c.camera_blur));
+        let (mut sum, mut at) = (0.0f64, [0.0f64; 2]);
+        for (p, v) in i.pixels.iter().enumerate() {
+            let place = [p as u32 % 480, p as u32 / 480].map(|v| f64::from(v) + 0.5);
+            sum += f64::from(v[0]);
+            at = [0, 1].map(|k| at[k] + f64::from(v[0]) * place[k]);
+        }
+        (i, sum / 800.0, at.map(|a| a / sum))
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| {
+        assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.3, "{a:?} {b:?}");
+    };
+
+    // 54 pixels up: even on the way, and nothing beyond it.
+    let (up, sum, at) = render(&|m| (m.length, m.angle) = (0.2, 90.0));
+    near(at, [320.0, 135.0]);
+    assert!((sum - 1.0).abs() < 0.01, "{sum}");
+    let light = |y| up.at(320, y)[0];
+    for y in [112, 125, 135, 158] {
+        assert!(
+            (light(y) / (50.0 * 4.0 / 54.0) - 1.0).abs() < 0.03,
+            "{y}: {}",
+            light(y)
+        );
+    }
+    assert!(light(104) < 1e-3 && light(166) < 1e-3);
+    // From here on, it only goes up.
+    let here = |m: &mut CameraBlur| (m.length, m.angle, m.from_here) = (0.2, 90.0, true);
+    near(render(&here).2, [320.0, 135.0 - 27.0]);
+    // With soft ends there is most light in the middle.
+    let soft = |m: &mut CameraBlur| (m.length, m.angle, m.soft) = (0.2, 90.0, true);
+    let (slow, sum, _) = render(&soft);
+    let [end, middle] = [113, 135].map(|y| slow.at(320, y)[0]);
+    assert!(
+        (sum - 1.0).abs() < 0.01 && middle > 3.0 * end,
+        "{sum} {end} {middle}"
+    );
+
+    // Half as large again: from 80 to 120 pixels away.
+    let (zoomed, ..) = render(&|m| (m.zoom, m.from_here) = (0.5, true));
+    let lit: Vec<_> = (240..480).filter(|&x| zoomed.at(x, 135)[0] > 0.5).collect();
+    let ends = [lit[0], lit[lit.len() - 1]];
+    assert!(
+        ends[0].abs_diff(318) <= 2 && ends[1].abs_diff(362) <= 3,
+        "{ends:?}"
+    );
+    // Zooming in shows nothing from beyond the edges: a ramp stays one, and its middle
+    // stays where it is.
+    let ramp = Image::from_fn(480, 270, |x, _| {
+        let v = (x as f32 + 0.5) / 480.0;
+        [v, v, v, 1.0]
+    });
+    let closer = linear_light(&ramp, |c| c.camera_blur.zoom = 0.6);
+    for x in [60, 150, 240, 330, 420] {
+        // The mean of 1 / size over the movement, from 1 / √1.6 to √1.6.
+        let (half, rate) = (1.6f32.sqrt(), 1.6f32.ln());
+        let scale = (half - 1.0 / half) / rate;
+        let v = 0.5 + ((x as f32 + 0.5) / 480.0 - 0.5) * scale;
+        assert!(
+            (closer.at(x, 135)[0] - v).abs() < 0.004,
+            "{x}: {} {v}",
+            closer.at(x, 135)[0]
+        );
+    }
+    // A quarter turn clockwise ends below the middle.
+    let (turned, sum, at) = render(&|m| (m.roll, m.from_here) = (90.0, true));
+    assert!(turned.at(240, 214)[0] > 0.1 && turned.at(240, 56)[0] < 1e-3);
+    let mean = 80.0 * std::f64::consts::FRAC_2_PI;
+    near(at, [240.0 + mean, 135.0 + mean]);
+    assert!((sum - 1.0).abs() < 0.01, "{sum}");
+}
+
+#[test]
+fn a_mosaic_shows_the_mean_light_of_its_cells() {
+    let src = Image::from_fn(300, 200, |x, y| {
+        let v = ((x * 7 + y * 13) % 11) as f32 / 10.0 + x as f32 / 300.0;
+        [v, 1.0 - v / 3.0, 0.2, 1.0]
+    });
+    let render = |cells| linear_light(&src, |c| (c.mosaic.size, c.mosaic.cells) = (0.1, cells));
+    // Cells of 20 pixels, one of them in the middle.
+    let squares = render(MosaicCells::Squares);
+    for (x, y) in [(140, 90), (40, 130), (280, 30)] {
+        let mut mean = [0.0f32; 3];
+        for (i, j) in (0..400).map(|i| (x + i % 20, y + i / 20)) {
+            mean = std::array::from_fn(|c| mean[c] + src.at(i, j)[c] / 400.0);
+        }
+        for (i, j) in [(1, 1), (10, 10), (18, 3)] {
+            let v = squares.at(x + i, y + j);
+            let far = (0..3).map(|c| (v[c] - mean[c]).abs()).fold(0.0, f32::max);
+            assert!(far < 2e-3, "{x} {y}: {v:?} {mean:?}");
+        }
+    }
+    // Hexagons are even inside too, differ from their neighbours and keep the light.
+    let hexagons = render(MosaicCells::Hexagons);
+    assert_eq!(hexagons.at(150, 100), hexagons.at(154, 106));
+    assert!((hexagons.at(150, 100)[0] - hexagons.at(170, 100)[0]).abs() > 0.01);
+    let light = |i: &Image| i.pixels.iter().map(|p| p[0]).sum::<f32>();
+    assert!((light(&hexagons) / light(&src) - 1.0).abs() < 0.01);
+}
+
+#[test]
 fn a_lens_flare_follows_its_light() {
     let src = Image::from_fn(480, 270, |x, y| {
         let lit = (110..130).contains(&x) && (90..110).contains(&y);

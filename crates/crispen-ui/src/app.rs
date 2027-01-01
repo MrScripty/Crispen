@@ -150,8 +150,8 @@ pub struct App {
     pub framing: usize,
     /// Which tool of the light palette is shown, and the reflection that is edited.
     pub light_tool: usize,
-    /// Texture instead of blur in the Detail tab.
-    pub texture: bool,
+    /// Which tools the right half of the detail palette shows.
+    pub detail_tool: usize,
     pub ghost: usize,
     pub info: usize,
     pub(crate) channel: usize,
@@ -297,7 +297,7 @@ impl App {
             secondary: 0,
             framing: 0,
             light_tool: 0,
-            texture: false,
+            detail_tool: 0,
             ghost: 0,
             info: 0,
             channel: 0,

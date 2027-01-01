@@ -1186,6 +1186,84 @@ fn rays_add(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let size = vec2<f32>(A.size.xy);
+    let away = site(id) - A.f0.xy;
+    let shift = A.f0.zw;
+    let grow = A.f1.x;
+    let turn = A.f1.y;
+    let rate = grow * grow + turn * turn;
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < A.u0.x; i++) {
+        let t = -(A.f1.z + f32(i) * A.f1.w);
+        let now = exp(grow * t) * turned(turn * t);
+        var way = vec2<f32>(t, 0.0);
+        if rate > 1e-8 {
+            let d = now - vec2<f32>(1.0, 0.0);
+            way = vec2<f32>(d.x * grow + d.y * turn, d.y * grow - d.x * turn) / rate;
+        }
+        let at = abs(A.f0.xy + times(away, now) + times(shift, way)) % (2.0 * size);
+        sum += bilinear(t0, size - abs(size - at));
+    }
+    put(id, sum / f32(A.u0.x));
+}
+
+fn cell_at(grid: vec2<u32>, place: vec2<f32>) -> vec2<i32> {
+    let middle = vec2<i32>(grid / 2u);
+    let at = (place - A.f0.zw / 2.0) / A.f0.xy;
+    if A.u0.x == 0u { return vec2<i32>(floor(at + 0.5)) + middle; }
+    var best = vec2<i32>(0);
+    var least = 3e38;
+    for (var j = i32(floor(at.y)); j <= i32(floor(at.y)) + 1; j++) {
+        let aside = 0.5 * f32(j & 1);
+        let i = floor(at.x - aside + 0.5);
+        let d = vec2<f32>(at.x - aside - i, at.y - f32(j)) * A.f0.xy;
+        if dot(d, d) < least {
+            least = dot(d, d);
+            best = vec2<i32>(i32(i), j) + middle;
+        }
+    }
+    return best;
+}
+
+@compute @workgroup_size(8, 8)
+fn mosaic_cells(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let grid = A.size.xy;
+    let whole = A.f0.zw;
+    let cell = vec2<i32>(id.xy) - vec2<i32>(grid / 2u);
+    let hexagons = A.u0.x != 0u;
+    let aside = select(0.0, 0.5 * f32(cell.y & 1), hexagons);
+    let center = whole / 2.0 + (vec2<f32>(cell) + vec2<f32>(aside, 0.0)) * A.f0.xy;
+    let reach = vec2<f32>(A.f0.x, select(A.f0.y, A.f0.y * 4.0 / 3.0, hexagons));
+    let there = vec2<f32>(textureDimensions(t0));
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < 400u; i++) {
+        let part = (vec2<f32>(f32(i % 20u), f32(i / 20u)) + 0.5) / 20.0 - 0.5;
+        let at = center + part * reach;
+        let inside = all(at >= vec2<f32>(0.0)) && all(at < whole);
+        if inside && all(cell_at(grid, at) == vec2<i32>(id.xy)) {
+            sum += load(t0, vec2<i32>(at / whole * there)).rgb;
+            total += 1.0;
+        }
+    }
+    put(id, vec4<f32>(sum / max(total, 1.0), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn mosaic(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let d = vec2<f32>(f32(i % 2u), f32(i / 2u)) * 0.5 - 0.25;
+        sum += load(t0, cell_at(textureDimensions(t0), site(id) + d)) / 4.0;
+    }
+    put(id, sum);
+}
+
+@compute @workgroup_size(8, 8)
 fn reflect_light(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let there = vec2<f32>(textureDimensions(t0));

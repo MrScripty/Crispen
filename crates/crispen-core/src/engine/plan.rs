@@ -241,6 +241,16 @@ pub enum Op {
     /// it is turned by half a circle, so that the sum of the pattern counts as 1.
     /// Inputs: picture, pattern.
     StarTimes,
+    /// Average of a picture at `n` moments of a movement. `u = [n]`, `f = [x and y of the
+    /// center, movement, logarithm of the growth, turn, first moment, time between
+    /// moments]`, all for one unit of time.
+    Sweep,
+    /// The light of each cell of a mosaic. Input: picture in any size. `u = [squares (0)
+    /// or hexagons (1)]`, `f = [width of a cell, distance of rows, width and height of the
+    /// whole picture]`.
+    MosaicCells,
+    /// Show the cells. `u` and `f` like [`Op::MosaicCells`].
+    Mosaic,
     /// A picture once more, scaled around a place, with the radius of its blur below 0
     /// in alpha. `f = [x and y of the place, size relative to the picture, width by
     /// height, how far its colors lie apart, radius]`.
@@ -1807,6 +1817,79 @@ impl<'a> Builder<'a> {
         self.pass(Op::LensApply, &all, size, &u, &f)
     }
 
+    /// The movement is split into as many steps as it has pixels. Averages of a few far
+    /// steps, and then of a few nearer ones, need far fewer samples than all at once.
+    fn camera_blur(&mut self, c: &Corrector, block: u32, picture: TexId) -> TexId {
+        const MOST: f32 = 12.0;
+        let m = &c.camera_blur;
+        let size = self.size();
+        let [width, height] = size.map(|s| s as f32);
+        let [cx, cy] = self.light_place(c, m.follow_window, m.center);
+        let (x, y) = (cx * width, cy * height);
+        // In one moment, the picture moves by this, grows by this factor and turns.
+        let (sin, cos) = m.angle.to_radians().sin_cos();
+        let shift = [cos, -sin].map(|v| v * m.length * height);
+        let (grow, turn) = ((1.0 + m.zoom.max(-0.95)).ln(), m.roll.to_radians());
+
+        let corner = [0.0, width].map(|a| [0.0, height].map(|b| (a - x).hypot(b - y)));
+        let far = corner.as_flattened().iter().copied().fold(0.0, f32::max);
+        let path = m.length * height + grow.hypot(turn) * far * grow.abs().exp();
+        let passes = (1..3)
+            .find(|&p| path.powf(1.0 / p as f32) <= MOST)
+            .unwrap_or(3);
+        let n = path.powf(1.0 / passes as f32).ceil().clamp(2.0, 16.0) as u32;
+        let step = 1.0 / (n.pow(passes) as f32);
+
+        // Without a blur this only turns the picture into light.
+        let u = [block, 1, 0];
+        let mut t = self.pass(Op::LensPrepare, &[picture, picture], size, &u, &[0.0; 4]);
+        // Two movements by half of it, one after the other, are slow at both ends.
+        let times = if m.soft { 2 } else { 1 };
+        for _ in 0..times {
+            let part = 1.0 / times as f32;
+            let first = if m.from_here { 0.0 } else { -0.5 } + step / 2.0;
+            // Long steps first: the mirror image beyond the edges is right only for a
+            // picture that is still sharp.
+            for pass in (0..passes).rev() {
+                let each = step * n.pow(pass) as f32 * part;
+                let start = if pass + 1 == passes {
+                    first * part
+                } else {
+                    0.0
+                };
+                let f = [x, y, shift[0], shift[1], grow, turn, start, each];
+                t = self.pass(Op::Sweep, &[t], size, &[n], &f);
+            }
+        }
+        self.pass(Op::GlowAdd, &[picture, t], size, &[block], &[1.0; 4])
+    }
+
+    fn mosaic(&mut self, m: &Mosaic, block: u32, picture: TexId) -> TexId {
+        // Samples of a cell in a row.
+        const SAMPLES: f32 = 16.0;
+        let size = self.size();
+        let cell = (m.size * size[1] as f32).max(1.0);
+        let (kind, row) = match m.cells {
+            MosaicCells::Squares => (0, cell),
+            MosaicCells::Hexagons => (1, cell * 0.75f32.sqrt()),
+        };
+        let u = [block, 1, 0];
+        let light = self.pass(Op::LensPrepare, &[picture, picture], size, &u, &[0.0; 4]);
+        let factor = (cell / SAMPLES).floor().max(1.0) as u32;
+        let mut small = light;
+        if factor > 1 {
+            let to = size.map(|s| s.div_ceil(factor));
+            small = self.pass(Op::Down, &[light], to, &[factor], &[]);
+        }
+        // One cell lies in the middle of the picture.
+        let around = [size[0] as f32 / cell, size[1] as f32 / row];
+        let grid = around.map(|n| (n / 2.0).ceil() as u32 * 2 + 3);
+        let f = [cell, row, size[0] as f32, size[1] as f32];
+        let cells = self.pass(Op::MosaicCells, &[small], grid, &[kind], &f);
+        let shown = self.pass(Op::Mosaic, &[cells], size, &[kind], &f);
+        self.pass(Op::GlowAdd, &[picture, shown], size, &[block], &[1.0; 4])
+    }
+
     /// How near everything in the framed picture is, if that is known.
     fn depth(&mut self) -> Option<TexId> {
         let depth = self.rq.masks.depth(self.frame)?;
@@ -3042,6 +3125,12 @@ impl<'a> Builder<'a> {
         if c.lens_blur.radius > 0.0 {
             g = self.lens_blur(c, b as usize, g);
         }
+        if c.camera_blur.is_active() {
+            g = self.camera_blur(c, b, g);
+        }
+        if c.mosaic.size > 0.0 {
+            g = self.mosaic(&c.mosaic, b, g);
+        }
         if c.glow.amount > 0.0 {
             let threshold = 0.18 * c.glow.threshold.exp2();
             let hot = self.pass(Op::GlowExtract, &[g], size, &[b], &[threshold]);
@@ -3937,6 +4026,8 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.dehaze.amount != 0.0
         || c.patch.enabled
         || c.lens_blur.radius > 0.0
+        || c.camera_blur.is_active()
+        || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0
         || c.starburst.amount > 0.0

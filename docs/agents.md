@@ -88,6 +88,12 @@ crispen-rpc call get_exports
   also outside of the picture) or, with `parallel`, by `angle`. Lower the `threshold` if
   nothing is bright enough, and use `from_key` with a window or object so that only
   that shines. `{"amount": 1.5, "threshold": 1, "position": [0.7, 0.2], "shimmer": 0.6}`.
+- `camera_blur` is the blur of a camera that moves (`length`, `angle`), zooms (`zoom`) or
+  turns (`roll`) during the exposure, in any mix. For things that move by themselves, use
+  `motion_blur`.
+- `mosaic` hides a face or a number plate: draw a window around it, track it, and set
+  `{"mosaic": {"size": 0.04}}` on that node. Look at several frames to be sure that the
+  window covers it all the time.
 - `starburst` makes stars around bright lights, as a small iris does. A star is spread over
   a wide area, so `amount` is large: 20 to 100 for lights of a few pixels. Six `blades` make
   six arms, seven make fourteen. Use `from_key` with a window to choose the lights.

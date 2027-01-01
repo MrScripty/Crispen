@@ -5,13 +5,13 @@ use crispen::core::color::render::{ToneScale, neutral_render};
 use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
-    Adaptation, BlendMode, BlurSharpen, ColorSlice, ColorWarper, ContrastPop, Corrector, Curve,
-    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare, GhostShape, Glow,
-    Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
-    MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill,
-    Primaries, Qualifier, QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing,
-    SoftClip, SpaceTransform, Starburst, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode,
-    WindowShape,
+    Adaptation, BlendMode, BlurSharpen, CameraBlur, ColorSlice, ColorWarper, ContrastPop,
+    Corrector, Curve, Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare,
+    GhostShape, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur,
+    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur,
+    NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays,
+    Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst,
+    SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -1065,7 +1065,7 @@ impl App {
             WINDOWS => self.windows(ui, area, &mut c),
             OBJECT => self.object(ui, s, area, &mut c),
             6 => {
-                if let Some(rest) = detail(ui, area, &mut c, &mut self.texture) {
+                if let Some(rest) = detail(ui, area, &mut c, &mut self.detail_tool) {
                     self.steady_light(ui, s, rest, &mut c.steady);
                 }
             }
@@ -3644,7 +3644,7 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
 }
 
 /// Returns the room that is left.
-fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<Rect> {
+fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<Rect> {
     let mut area = r;
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
@@ -3780,18 +3780,27 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<R
     ui.d.pop_clip();
     let row = right.take_top(22.0);
     let names = rect(row.x, row.y, row.w - 26.0, row.h);
-    for (i, name) in ["Blur and sharpen", "Texture"].into_iter().enumerate() {
-        if ui.toggle(names.column(i, 2, 6.0), name, *sizes == (i == 1)) {
-            *sizes = i == 1;
+    for (i, name) in ["Blur", "Texture", "Camera"].into_iter().enumerate() {
+        if ui.toggle(names.column(i, 3, 6.0), name, *tool == i) {
+            *tool = i;
         }
     }
     let reset = ui.reset([row.right() - 9.0, row.center()[1]], "blur");
-    if *sizes {
+    if *tool == 1 {
         if reset {
             c.texture = Texture::default();
         }
         right.take_top(4.0);
         texture(ui, right, &mut c.texture);
+        return None;
+    }
+    if *tool == 2 {
+        if reset {
+            c.camera_blur = CameraBlur::default();
+            c.mosaic = Mosaic::default();
+        }
+        right.take_top(4.0);
+        camera_blur(ui, right, c);
         return None;
     }
     if reset {
@@ -3866,6 +3875,61 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<R
         &number(0.0, 1.0, 0.0),
     );
     Some(right)
+}
+
+fn camera_blur(ui: &mut Ui, r: Rect, c: &mut Corrector) {
+    let mut r = r;
+    let m = &mut c.camera_blur;
+    for (label, path, v, n) in [
+        ("Length", "length", &mut m.length, number(0.0, 0.5, 0.0)),
+        (
+            "Angle",
+            "angle",
+            &mut m.angle,
+            number(-180.0, 180.0, 0.0).decimals(1),
+        ),
+        ("Zoom", "zoom", &mut m.zoom, number(-0.5, 1.0, 0.0)),
+        (
+            "Roll",
+            "roll",
+            &mut m.roll,
+            number(-90.0, 90.0, 0.0).decimals(1),
+        ),
+    ] {
+        let path = format!("camera_blur.{path}");
+        ui.slider(r.take_top(26.0), label, &path, v, &n);
+    }
+    let row = r.take_top(26.0);
+    for (i, name) in ["X", "Y"].into_iter().enumerate() {
+        let place = number(-4.0, 5.0, 0.5).decimals(3).speed(0.001);
+        let path = format!("camera_blur.center.{i}");
+        let v = &mut m.center[i];
+        ui.field(row.column(i, 2, 10.0), name, &path, v, &place);
+    }
+    let row = r.take_top(24.0);
+    ui.check(row.column(0, 2, 6.0), "At the window", &mut m.follow_window);
+    ui.check(row.column(1, 2, 6.0), "Soft ends", &mut m.soft);
+    let row = r.take_top(24.0);
+    ui.check(row, "Starts at the picture", &mut m.from_here);
+    r.take_top(8.0);
+    if heading(ui, r.take_top(22.0), "Mosaic", "mosaic") {
+        c.mosaic = Mosaic::default();
+    }
+    let m = &mut c.mosaic;
+    let size = number(0.0, 0.2, 0.0).decimals(3).speed(0.0002);
+    ui.slider(r.take_top(26.0), "Size", "mosaic.size", &mut m.size, &size);
+    let row = r.take_top(24.0);
+    for (i, (name, cells)) in [
+        ("Squares", MosaicCells::Squares),
+        ("Hexagons", MosaicCells::Hexagons),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if ui.toggle(row.column(i, 2, 6.0), name, m.cells == cells) {
+            m.cells = cells;
+        }
+    }
 }
 
 fn texture(ui: &mut Ui, r: Rect, t: &mut Texture) {

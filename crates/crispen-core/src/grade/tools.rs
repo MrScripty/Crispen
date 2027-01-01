@@ -2404,6 +2404,57 @@ impl EvenOut {
 }
 
 params! {
+    /// The blur of a camera that moves, zooms or rolls while its shutter is open, or all
+    /// at once. It averages light, so bright lights draw bright lines.
+    CameraBlur {
+        /// How far the picture moves, in picture heights.
+        length: f32 = 0.0,
+        /// Where to, in degrees: 0 is to the right and 90 up.
+        angle: f32 = 0.0,
+        /// How much larger the picture gets around `center`: 0.1 by a tenth. Below 0 it
+        /// gets smaller.
+        zoom: f32 = 0.0,
+        /// How far it turns clockwise around `center`, in degrees.
+        roll: f32 = 0.0,
+        /// As fractions of the picture.
+        center: [f32; 2] = [0.5, 0.5],
+        /// The center is the middle of the node's first window instead, and moves with
+        /// its track.
+        follow_window: bool = false,
+        /// Starts slowly and ends slowly, which leaves no sharp ends.
+        soft: bool = false,
+        /// The picture starts where it is and moves on from there. Without it, what it
+        /// shows lies in the middle of the movement.
+        from_here: bool = false,
+    }
+}
+
+impl CameraBlur {
+    pub fn is_active(&self) -> bool {
+        [self.length, self.zoom, self.roll] != [0.0; 3]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MosaicCells {
+    #[default]
+    Squares,
+    Hexagons,
+}
+
+params! {
+    /// Cells of one color each, which make faces and number plates unrecognizable. Use it
+    /// with a window that follows them. Large cells are safer: with small ones, a film
+    /// shows more than each of its frames.
+    Mosaic {
+        /// Width of the cells, as a fraction of the picture's height.
+        size: f32 = 0.0,
+        cells: MosaicCells = MosaicCells::Squares,
+    }
+}
+
+params! {
     /// Cuts out what stands in front of a green, blue or other colored screen: hair,
     /// glass, smoke and motion blur keep their transparency, and the screen's light goes
     /// from the picture. The node's key is then the subject. It finds the screen itself,
@@ -2557,6 +2608,8 @@ params! {
         skin: SkinSmoothing = SkinSmoothing::default(),
         dehaze: Dehaze = Dehaze::default(),
         lens_blur: LensBlur = LensBlur::default(),
+        camera_blur: CameraBlur = CameraBlur::default(),
+        mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
         starburst: Starburst = Starburst::default(),
@@ -2756,6 +2809,8 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "skin": SkinSmoothing,
         "dehaze": Dehaze,
         "lens_blur": LensBlur,
+        "camera_blur": CameraBlur,
+        "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,
         "starburst": Starburst,
