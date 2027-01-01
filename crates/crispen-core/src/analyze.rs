@@ -1,5 +1,7 @@
 //! Automatic adjustments derived from an image in the timeline's space.
 
+use rayon::prelude::*;
+
 use crate::color::space::ColorSpace;
 use crate::color::transfer::decode_rgb;
 use crate::color::white;
@@ -190,6 +192,81 @@ pub fn auto_color(image: &Image, space: ColorSpace, p: &mut Primaries) {
     set_levels(p, from, ends(space));
 }
 
+/// How strong the neural noise reduction should be to remove the noise of a picture, from 0
+/// to 1. `others` are the frames next to it: what changes from one to the next where
+/// nothing moves is noise. Without any, the calmest places tell, which fine texture
+/// everywhere deceives. `over_time` is for the network that sees other frames. `None` if
+/// there is no noise, as in drawn pictures.
+pub fn noise_strength(image: &Image, others: &[&Image], over_time: bool) -> Option<f32> {
+    /// Blocks where things move differ more, so the calmest tell.
+    const CALMEST: f32 = 0.1;
+    const CALMEST_ALONE: f32 = 0.02;
+    /// From the noise of those to the strength that came closest to the clean picture, for
+    /// five shots with fine, coarse and compressed noise, each weak and strong.
+    const OVER_TIME: f32 = 18.1;
+    const ONE_FRAME: f32 = 23.2;
+    const ONE_FRAME_ALONE: f32 = 40.9;
+    /// Bars around a picture, and what compression left as it was.
+    const NOTHING: f32 = 2e-5;
+    let light = |i: &Image, n: usize| {
+        let [r, g, b, _] = i.pixels[n];
+        dot(LUMA, [r, g, b])
+    };
+    let alike = |o: &&&Image| (o.width, o.height) == (image.width, image.height);
+    let others: Vec<&Image> = others.iter().filter(alike).copied().collect();
+    let block = if others.is_empty() { 8 } else { 16 };
+    let (columns, rows) = (image.width as usize / block, image.height as usize / block);
+    let spread = |i: usize| {
+        let corner = (i / columns * image.width as usize + i % columns) * block;
+        let at = |x: usize, y: usize| corner + y * image.width as usize + x;
+        if others.is_empty() {
+            return rough(block, |x, y| light(image, at(x, y)));
+        }
+        let change = |o: &&Image| {
+            let [mut sum, mut squares] = [0.0; 2];
+            for (y, x) in (0..block).flat_map(|y| (0..block).map(move |x| (y, x))) {
+                let d = light(image, at(x, y)) - light(o, at(x, y));
+                sum += d;
+                squares += d * d;
+            }
+            let n = (block * block) as f32;
+            // Both frames have noise.
+            ((squares / n - (sum / n).powi(2)).max(0.0) / 2.0).sqrt()
+        };
+        others.iter().map(change).fold(f32::INFINITY, f32::min)
+    };
+    let spreads = (0..columns * rows).into_par_iter().map(spread);
+    let mut spreads: Vec<f32> = spreads.filter(|v| *v > NOTHING).collect();
+    if spreads.len() * 20 < columns * rows || spreads.is_empty() {
+        return None;
+    }
+    let (calmest, factor) = match (others.is_empty(), over_time) {
+        (true, _) => (CALMEST_ALONE, ONE_FRAME_ALONE),
+        (false, false) => (CALMEST, ONE_FRAME),
+        (false, true) => (CALMEST, OVER_TIME),
+    };
+    Some((percentile(&mut spreads, calmest) * factor).min(1.0))
+}
+
+/// How much a square block differs from an even slope.
+fn rough(block: usize, value: impl Fn(usize, usize) -> f32) -> f32 {
+    let n = (block * block) as f32;
+    let middle = (block as f32 - 1.0) / 2.0;
+    let [mut sum, mut squares, mut across, mut down] = [0.0; 4];
+    // Small differences of large numbers would be lost.
+    let base = value(0, 0);
+    for (y, x) in (0..block).flat_map(|y| (0..block).map(move |x| (y, x))) {
+        let v = value(x, y) - base;
+        sum += v;
+        squares += v * v;
+        across += v * (x as f32 - middle);
+        down += v * (y as f32 - middle);
+    }
+    let slopes = n * (n - 1.0) / 12.0;
+    let left = squares - sum * sum / n - (across * across + down * down) / slopes;
+    (left.max(0.0) / (n - 3.0)).sqrt()
+}
+
 /// Where to take a patch from for what a key selects, as the way there in parts of the
 /// picture's size: a place that looks the same around its edge, has as much texture and
 /// nothing standing out inside. `key` has one value for each pixel. `None` if there is no such place, or
@@ -308,6 +385,36 @@ pub const PATCH_SEARCH: u32 = 320;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_is_measured_in_spite_of_movement_and_bars() {
+        // A texture that moves to the right in the middle, calm ground around it, and bars.
+        let frame = |t: u32, level: f32| {
+            Image::from_fn(640, 360, |x, y| {
+                if !(40..320).contains(&y) {
+                    return [0.0, 0.0, 0.0, 1.0];
+                }
+                let seed = (x + 640 * y + 230_400 * t).wrapping_mul(2_654_435_761);
+                let seed = (seed ^ (seed >> 15)).wrapping_mul(2_246_822_519);
+                let noise = ((seed ^ (seed >> 13)) >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                let inside = (160..480).contains(&x) && (80..280).contains(&y);
+                let wave = ((x + 640 - 7 * t) as f32 * 0.9).sin() * 0.2;
+                let v = 0.4 + x as f32 * 2e-4 + if inside { wave } else { 0.0 };
+                // Evenly spread numbers have a deviation of 1/√12.
+                let v = v + noise * level * 12f32.sqrt();
+                [v, v, v, 1.0]
+            })
+        };
+        for level in [0.005f32, 0.03] {
+            let [a, b, c] = [1, 2, 3].map(|t| frame(t, level));
+            let moving = noise_strength(&b, &[&a, &c], true).unwrap();
+            assert!((moving / (level * 18.1) - 0.95).abs() < 0.06, "{moving}");
+            let alone = noise_strength(&b, &[], false).unwrap();
+            assert!((alone / (level * 40.9) - 0.85).abs() < 0.1, "{alone}");
+        }
+        let clean = frame(2, 0.0);
+        assert_eq!(noise_strength(&clean, &[&clean], true), None);
+    }
 
     #[test]
     fn a_patch_comes_from_a_place_that_looks_alike() {

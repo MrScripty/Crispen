@@ -84,9 +84,19 @@ impl Session {
         frame: u32,
         size: u32,
     ) -> Result<Arc<Image>> {
+        self.node_picture(t, node, frame, FrameOptions::fit(size, size))
+    }
+
+    fn node_picture(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        o: FrameOptions,
+    ) -> Result<Arc<Image>> {
         let n = self.project().grade(t)?.graph.node(node)?;
         let from = *n.inputs.first().ok_or(GraphError::NoInput(node))?;
-        let mut o = FrameOptions::fit(size, size).view(FrameView::Node {
+        let mut o = o.view(FrameView::Node {
             scope: t.scope,
             node: from,
         });
@@ -202,6 +212,35 @@ impl Session {
             ));
         }
         self.edit_node(t, node, None, |c| c.primaries = p)
+    }
+
+    /// Set the strength of the neural noise reduction to what the noise of a frame needs,
+    /// which the frames next to it tell.
+    pub fn measure_noise(&mut self, t: Target, node: NodeId, frame: u32) -> Result<()> {
+        let space = self.node_space(t, node)?;
+        let frames = self.media_info(t.clip)?.frames;
+        let over_time = self
+            .project()
+            .grade(t)?
+            .graph
+            .corrector(node)?
+            .noise_reduction
+            .ai_fast;
+        let near = [frame.checked_sub(1), frame.checked_add(1)];
+        let near = near.into_iter().flatten().filter(|f| *f < frames);
+        let pictures = std::iter::once(frame).chain(near).map(|f| {
+            let image = self.node_picture(t, node, f, FrameOptions::default())?;
+            Ok(self.converted(&image, space))
+        });
+        let pictures = pictures.collect::<Result<Vec<_>>>()?;
+        let others: Vec<&Image> = pictures[1..].iter().map(|p| &**p).collect();
+        let strength = analyze::noise_strength(&pictures[0], &others, over_time && frames > 2);
+        let Some(strength) = strength else {
+            return Err(Error::Invalid("there is no noise in this frame".into()));
+        };
+        self.edit_node(t, node, None, |c| {
+            c.noise_reduction.ai = (strength * 1000.0).round() / 1000.0;
+        })
     }
 
     /// Take the picked area for haze that hides everything behind it, and give the
