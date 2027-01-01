@@ -644,8 +644,7 @@ impl VideoReader {
         let stream = running.as_mut().expect("just started");
         // Those after this one are not needed any more.
         stream.behind.retain(|k| k.frame <= frame);
-        if stream.behind.last().is_some_and(|k| k.frame == frame) {
-            let kept = stream.behind.pop().expect("just seen");
+        if let Some(kept) = stream.behind.pop_if(|k| k.frame == frame) {
             return Ok(self.picture(kept.layout, kept.bytes));
         }
         let (layout, bytes) = loop {
