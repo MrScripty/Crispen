@@ -4,9 +4,9 @@ use crispen::core::color::{ColorSpace, Transfer};
 use crispen::core::grade::Interpolation;
 use crispen::core::scopes::chroma;
 use crispen::gpu::ScopeData;
-use crispen::{FrameOptions, Session};
+use crispen::{FrameOptions, MarkColor, Marker, Session};
 
-use crate::app::{App, SURFACE, span};
+use crate::app::{App, MARKERS, SURFACE, span};
 use crate::gfx::{Align, Rect, rect};
 use crate::theme::*;
 use crate::ui::{Ui, id, number};
@@ -45,10 +45,23 @@ impl App {
     pub(crate) fn info_panel(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
         let mut r = r;
         ui.d.fill(r, 0.0, PANEL);
-        let mut head = r.take_top(28.0);
+        let head = r.take_top(28.0);
         ui.d.fill(head, 0.0, HEADER);
+        if let Some(t) = ui.tabs(
+            head,
+            &["Scopes", "Keyframes", "Markers", "Surface"],
+            self.info,
+        ) {
+            self.info = t;
+        }
         if self.info == 0 {
-            let gain = head.take_right(96.0);
+            // Beside the tabs if they fit there.
+            let mut row = if head.w > 440.0 {
+                head
+            } else {
+                r.take_top(26.0)
+            };
+            let gain = row.take_right(96.0);
             ui.field(
                 rect(gain.x, gain.y + 2.0, 90.0, 24.0),
                 "Gain",
@@ -57,7 +70,7 @@ impl App {
                 &number(-4.0, 4.0, 0.0).decimals(1).speed(0.02),
             );
             for (i, n) in [4, 2, 1].into_iter().enumerate() {
-                let b = head.take_right(26.0);
+                let b = row.take_right(26.0);
                 if ui.toggle(
                     rect(b.x, b.y + 4.0, 22.0, 20.0),
                     ["4", "2", "1"][i],
@@ -67,9 +80,6 @@ impl App {
                 }
             }
         }
-        if let Some(t) = ui.tabs(head, &["Scopes", "Keyframes", "Surface"], self.info) {
-            self.info = t;
-        }
         if self.info == SURFACE {
             return self.surface_panel(ui, r.inset(8.0));
         }
@@ -78,6 +88,7 @@ impl App {
         }
         match self.info {
             0 => self.scope_views(ui, s, r.inset(4.0)),
+            MARKERS => self.markers(ui, s, r.inset(8.0)),
             _ => self.keyframes(ui, s, r.inset(8.0)),
         }
     }
@@ -220,6 +231,65 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The notes on frames of this clip.
+    fn markers(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
+        let mut r = r;
+        let p = s.snapshot();
+        let Some(c) = self.clip.and_then(|c| p.clip(c).ok()) else {
+            return;
+        };
+        let row = r.take_top(26.0);
+        let here = c.marker(self.frame).is_some();
+        if ui.button_if(row.column(0, 2, 8.0), "Mark this frame (M)", !here) {
+            self.mark();
+        }
+        if ui.button_if(row.column(1, 2, 8.0), "Remove this marker", here) {
+            let frame = self.frame;
+            self.change_clip(None, move |c| c.unmark(frame));
+        }
+        r.take_top(6.0);
+        if c.markers.is_empty() {
+            let text = "Markers keep notes on single frames of a clip.";
+            return ui.note(r.take_top(20.0), text, Align::Left);
+        }
+        let offset = ui.scroll("markers", r, c.markers.len() as f32 * 26.0);
+        ui.d.push_clip(r);
+        for (i, m) in c.markers.iter().enumerate() {
+            let mut row = rect(r.x, r.y + i as f32 * 26.0 - offset, r.w - 8.0, 26.0);
+            if row.bottom() < r.y || row.y > r.bottom() {
+                continue;
+            }
+            if m.frame == self.frame {
+                ui.d.fill(row, 3.0, ACCENT_DARK);
+            }
+            let dot = row.take_left(26.0);
+            let res = ui.interact(id(("marker color", m.frame)), dot);
+            let size = if res.hover { 6.5 } else { 5.0 };
+            ui.d.disc(dot.center(), size, mark(m.color));
+            let changed = |color, note| Marker {
+                frame: m.frame,
+                color,
+                note,
+            };
+            if res.clicked {
+                let at = MarkColor::ALL.iter().position(|x| *x == m.color);
+                let next = MarkColor::ALL[(at.unwrap_or(0) + 1) % MarkColor::ALL.len()];
+                let new = changed(next, m.note.clone());
+                self.change_clip(None, move |c| c.mark(new));
+            }
+            let number = row.take_left(62.0).inset(2.0);
+            if ui.button(number, &(m.frame + 1).to_string()) {
+                self.go(m.frame);
+            }
+            let field = rect(row.x + 4.0, row.y + 2.0, row.w - 4.0, 22.0);
+            if let Some(note) = ui.text_field(field, ("note", m.frame), &m.note, Align::Left) {
+                let new = changed(m.color, note);
+                self.change_clip(None, move |c| c.mark(new));
+            }
+        }
+        ui.d.pop_clip();
     }
 
     fn keyframes(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {

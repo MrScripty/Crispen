@@ -145,7 +145,7 @@ fn xmeml(root: Node) -> Result<Edit, String> {
                         continue;
                     };
                     match clip_item(*n, [a, b], fps, &files, &mut edit.notes) {
-                        Ok(s) => items.push(Item::Shot(s)),
+                        Ok(s) => items.push(Item::Shot(Box::new(s))),
                         Err(e) => edit.notes.push(format!("{name}: {e}")),
                     }
                 }
@@ -364,7 +364,7 @@ impl<'a, 'i> Story<'a, 'i> {
                         match self.shot(n, own, record) {
                             Ok(s) => {
                                 let items = self.lanes.entry(lane).or_default();
-                                items.push(Item::Shot(s));
+                                items.push(Item::Shot(Box::new(s)));
                             }
                             // Sound attached to the picture.
                             Err(None) => {}

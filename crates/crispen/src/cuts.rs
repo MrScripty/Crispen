@@ -109,6 +109,8 @@ impl Session {
         for (i, range) in ranges.into_iter().enumerate() {
             let mut c = whole.clone();
             c.range = Some(range);
+            let here = range[0]..=range[1];
+            c.markers.retain(|m| here.contains(&m.frame));
             if i > 0 {
                 c.id = next + i as u32 - 1;
                 let numbers = i + 1..;

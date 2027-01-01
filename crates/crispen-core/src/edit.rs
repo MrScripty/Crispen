@@ -42,6 +42,8 @@ pub struct Shot {
     /// Frames after its end over which it turns to black.
     pub fade_out: u32,
     pub cdl: Option<Cdl>,
+    /// Frame in the edit, color and text of its markers.
+    pub markers: Vec<(i64, String, String)>,
 }
 
 /// The part of the media a shot uses.
@@ -78,7 +80,7 @@ impl Shot {
 
 /// What a track holds.
 enum Item {
-    Shot(Shot),
+    Shot(Box<Shot>),
     Transition { range: [i64; 2], name: String },
 }
 
@@ -119,7 +121,7 @@ fn track(items: Vec<Item>, notes: &mut Vec<String>) -> Vec<Shot> {
                     }
                 }
                 if s.frames() > 0 {
-                    shots.push(s);
+                    shots.push(*s);
                 }
             }
         }
@@ -183,7 +185,12 @@ impl Edit {
                 edit.notes
                     .push(format!("{label}: the wipe becomes a dissolve"));
             }
+            let marker = |[at, color, note]: [String; 3]| {
+                let at = frames_at(&at, fps).map(i64::from)?;
+                (a..b).contains(&at).then_some((at, color, note))
+            };
             edit.shots.push(Shot {
+                markers: e.markers.into_iter().filter_map(marker).collect(),
                 label,
                 names: e.file.into_iter().chain(e.clip_name).collect(),
                 reel: e.reel,
@@ -222,9 +229,9 @@ mod tests {
         // Cut at 100 with ten frames of dissolve around it, one second a frame.
         let items = vec![
             dissolve(0, 8),
-            Item::Shot(shot("a", [0, 100], [10.0, 110.0])),
+            Item::Shot(shot("a", [0, 100], [10.0, 110.0]).into()),
             dissolve(95, 105),
-            Item::Shot(shot("b", [100, 150], [50.0, 0.0])),
+            Item::Shot(shot("b", [100, 150], [50.0, 0.0]).into()),
             dissolve(140, 150),
         ];
         let mut notes = Vec::new();

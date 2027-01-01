@@ -27,6 +27,7 @@ mod export;
 mod fringes;
 mod grades;
 mod live;
+mod marks;
 mod masks;
 #[cfg(feature = "objects")]
 mod objects;
@@ -62,6 +63,7 @@ pub use grades::{
     GRADE_EXTENSION, GradeSource, grade_path, grade_picture, grades_folder, saved_grades,
 };
 pub use live::{LiveColor, LiveObjects, LivePicture};
+pub use marks::{ClipFilter, MOST_MARKERS, MarkColor, Marker};
 pub use masks::MaskLibrary;
 #[cfg(feature = "objects")]
 pub use objects::{ObjectJob, ObjectStatus, Search};

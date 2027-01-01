@@ -21,6 +21,8 @@ pub struct Event {
     pub fade_out: u32,
     /// Frames a second at which the source plays, if it is not its own rate.
     pub speed: Option<f32>,
+    /// Timecode in the edit, color and text of `LOC` comments.
+    pub markers: Vec<[String; 3]>,
 }
 
 /// Frames since midnight. `fps` is the true rate; timecode counts the rounded
@@ -121,6 +123,16 @@ pub fn parse(text: &str) -> Vec<Event> {
             event.clip_name = after("TO CLIP NAME");
         } else if let Some(file) = after("SOURCE FILE") {
             event.file = Some(file);
+        } else if let Some(place) = after("LOC") {
+            let mut parts = place.splitn(2, char::is_whitespace);
+            let at = parts.next().unwrap_or_default();
+            let rest = parts.next().unwrap_or_default().trim();
+            let (color, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if is_timecode(at) {
+                event
+                    .markers
+                    .push([at, color, note.trim()].map(str::to_owned));
+            }
         } else if comment.contains("ASC_S") {
             notes.push_str(comment);
             notes.push('\n');
@@ -173,6 +185,7 @@ mod tests {
             001  A002C001 V     C        02:22:19:11 02:22:21:11 01:00:00:00 01:00:02:00\n\
             * FROM CLIP NAME: A002_C001.braw\n\
             * ASC_SOP (1.1 1.0 0.9)(0.01 0 -0.01)(1 1 1)\n* ASC_SAT 0.8\n\
+            * LOC: 01:00:01:00 RED     sky too bright\n* LOC: 01:00:01:12 GREEN\n\
             002  A002C001 A     C        02:22:19:11 02:22:21:11 01:00:00:00 01:00:02:00\n\
             * FROM CLIP NAME: sound.wav\n\
             003  A002C001 V     C        02:22:21:11 02:22:21:11 01:00:02:00 01:00:02:00\n\
@@ -184,6 +197,11 @@ mod tests {
         assert_eq!(e.len(), 2, "{e:?}");
         assert_eq!(e[0].clip_name.as_deref(), Some("A002_C001.braw"));
         assert_eq!(e[0].source, ["02:22:19:11", "02:22:21:11"]);
+        let places = [
+            ["01:00:01:00", "RED", "sky too bright"],
+            ["01:00:01:12", "GREEN", ""],
+        ];
+        assert_eq!(e[0].markers, places);
         let cdl = e[0].cdl.as_ref().unwrap();
         assert_eq!((cdl.slope[0], cdl.saturation), (1.1, 0.8));
         assert_eq!((e[0].transition, e[1].transition), (None, Some(('D', 24))));

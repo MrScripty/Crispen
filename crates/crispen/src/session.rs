@@ -1267,6 +1267,8 @@ pub(crate) fn new_clip(p: &Project, info: &MediaInfo, space: Option<ColorSpace>)
         sizing: Sizing::default(),
         lens: Default::default(),
         dead_pixels: Vec::new(),
+        flags: Default::default(),
+        markers: Vec::new(),
         range: None,
         placement: Default::default(),
         stabilizer: Default::default(),

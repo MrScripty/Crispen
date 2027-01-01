@@ -132,7 +132,10 @@ and everything runs on the CPU.
   as one eye, side by side, top and bottom, anaglyph or difference
 - **3D scenes** seen from any side or through their cameras; graded as a whole, or object by
   object in the picture or in the textures
-- **Lightbox** all clips at once, graded or not, next to the live viewer
+- **Lightbox** all clips at once next to the live viewer
+- **Flags and markers** in eight colors (G and M), with notes on frames; markers of EDL
+  files are read; the strip and the lightbox show only graded, flagged or marked clips, or
+  those of one color or group
 - **Camera raw** Blackmagic RAW with white balance, exposure, ISO and highlight
   recovery; DNG and other stills
 - **Nodes** serial, parallel, layer, outside, splitter-combiner, compound, OpenFX

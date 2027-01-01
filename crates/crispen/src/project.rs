@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -10,6 +10,7 @@ use crispen_io::RawSettings;
 use crispen_scene::SceneSettings;
 use serde::{Deserialize, Serialize};
 
+use crate::marks::{MarkColor, Marker};
 use crate::timeline::Placement;
 use crate::{Error, Result, not_found, shared};
 
@@ -180,6 +181,12 @@ pub struct Clip {
     /// Dead and stuck pixels of the camera, which are covered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dead_pixels: Vec<DeadPixel>,
+    /// Colors by which people find clips again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub flags: BTreeSet<MarkColor>,
+    /// Notes on frames, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     /// First and last frame used, inclusive; the whole file if not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[u32; 2]>,
@@ -524,6 +531,7 @@ fn check_clip(c: &mut Clip) -> Result<()> {
         let e = format!("clip {} must start before it ends", c.id);
         return Err(Error::Invalid(e));
     }
+    c.check_marks()?;
     c.placement.check()?;
     c.stereo.as_ref().map_or(Ok(()), Stereo::check)?;
     c.raw.check().map_err(|e| Error::Invalid(e.to_string()))?;

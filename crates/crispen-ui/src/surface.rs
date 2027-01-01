@@ -181,6 +181,10 @@ commands! {
     Fit "Fit the picture"
     AutoColor "Auto color"
     GrabStill "Grab a still"
+    Flag "Flag the clip"
+    Mark "Mark the frame"
+    PreviousMark "Previous marker"
+    NextMark "Next marker"
     Save "Save"
 }
 
