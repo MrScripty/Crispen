@@ -228,15 +228,27 @@ impl Pipelines {
                 cache: None,
             })
         };
+        // Translating and compiling so many takes seconds on one thread.
+        let images = OPS.iter().map(|(_, name)| (*name, &image_layout));
+        let others = [
+            ("scopes", &scope_layout),
+            ("quantize", &pack_layout),
+            ("from_yuv", &yuv_layout),
+            ("to_yuv", &pack_layout),
+        ];
+        let all: Vec<_> = images.chain(others).collect();
+        let all = all
+            .into_par_iter()
+            .map(|(name, group)| pipeline(name, group));
+        let mut all: Vec<_> = all.collect();
+        let mut last = || all.pop().expect("one for each name");
+        let [to_yuv, from_yuv, quantize, scopes] = [last(), last(), last(), last()];
         Self {
-            ops: OPS
-                .iter()
-                .map(|(_, name)| pipeline(name, &image_layout))
-                .collect(),
-            scopes: pipeline("scopes", &scope_layout),
-            quantize: pipeline("quantize", &pack_layout),
-            from_yuv: pipeline("from_yuv", &yuv_layout),
-            to_yuv: pipeline("to_yuv", &pack_layout),
+            ops: all,
+            scopes,
+            quantize,
+            from_yuv,
+            to_yuv,
             prores: OnceLock::new(),
             edges: Mutex::default(),
             image_layout,
