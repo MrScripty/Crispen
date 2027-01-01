@@ -153,7 +153,7 @@ impl Session {
     }
 
     /// A frame as the camera recorded it, encoded so that equal steps look about equal.
-    fn recorded(&mut self, clip: ClipId, frame: u32) -> Result<Arc<Image>> {
+    pub(crate) fn recorded(&mut self, clip: ClipId, frame: u32) -> Result<Arc<Image>> {
         let o = FrameOptions {
             view: FrameView::Ungraded,
             timeline_signal: true,
@@ -163,17 +163,15 @@ impl Session {
         };
         let f = self.render(clip, frame, &o)?;
         let picture = self.read(&f)?;
-        let timeline = self.project().color.timeline;
-        if timeline.transfer != Transfer::Linear {
-            return Ok(picture);
+        Ok(self.converted(&picture, self.recorded_space()))
+    }
+
+    /// The space of what [`Session::recorded`] returns.
+    pub(crate) fn recorded_space(&self) -> ColorSpace {
+        let mut space = self.project().color.timeline;
+        if space.transfer == Transfer::Linear {
+            space.transfer = Transfer::DavinciIntermediate;
         }
-        let transfer = Transfer::DavinciIntermediate;
-        Ok(self.converted(
-            &picture,
-            ColorSpace {
-                transfer,
-                ..timeline
-            },
-        ))
+        space
     }
 }

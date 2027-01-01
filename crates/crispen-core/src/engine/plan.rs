@@ -595,6 +595,10 @@ pub struct Lens {
     /// −1..1. Moves red, or blue, outward to remove colored fringes.
     pub red_fringe: f32,
     pub blue_fringe: f32,
+    /// −1..1. Moves them further the closer they are to the corners, for lenses whose
+    /// fringes do not grow evenly.
+    pub red_edge: f32,
+    pub blue_edge: f32,
     /// 0..1. Brightens the corners; 1 is two stops.
     pub vignette: f32,
 }
@@ -634,6 +638,8 @@ impl Default for Lens {
             distortion: 0.0,
             red_fringe: 0.0,
             blue_fringe: 0.0,
+            red_edge: 0.0,
+            blue_edge: 0.0,
             vignette: 0.0,
         }
     }
@@ -2627,13 +2633,15 @@ impl<'a> Builder<'a> {
             return *done;
         }
         let [bend, zoom] = l.bend();
-        let shift = |v: f32| 1.0 - v.clamp(-1.0, 1.0) * 0.005;
+        let by = |v: f32| v.clamp(-1.0, 1.0) * crate::fringes::REACH;
         let f = [
             bend,
             zoom,
-            shift(l.red_fringe),
-            shift(l.blue_fringe),
+            by(l.red_fringe),
+            by(l.blue_fringe),
             l.vignette.clamp(0.0, 1.0) * 3.0,
+            by(l.red_edge),
+            by(l.blue_edge),
         ];
         let u = [if picture {
             self.input_block as u32 + 1

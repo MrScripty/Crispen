@@ -106,7 +106,7 @@ and everything runs on the CPU.
   everything bright between the lenses; lens flares with glare, star, streak and up to 16 reflections, which follow a
   tracked window and go out with their light
 - **Framing** finding and covering dead pixels of the camera; lens correction (distortion,
-  color fringes, vignette); stabilizer
+  color fringes, which are also measured and removed by themselves, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
   blanking; pins that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
   and kaleidoscope
@@ -486,6 +486,11 @@ Crispen differs from Resolve on purpose here:
   no others. For colors of middle brightness and saturation the two agree within about 0.1
   stops. In dark colors Crispen does up to twice as much or more, and it changes the blue of
   strong ones further. Resolve's five named looks have no counterpart.
+- **Find fringes** measures how far a lens spreads red and blue apart. Resolve's Chromatic
+  Aberration Removal is set by hand. Real UHD frames whose colors were spread by a further 5
+  to 9 pixels in the corners were measured to within a tenth of a pixel. It takes about a second
+  per frame and looks at up to three. It does not remove purple halos around bright lights, which have
+  another cause.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
   and Scanlines with fewer settings. The results were not compared. Prism blur, watercolor,
   drop shadows and replacing skies have no counterpart.

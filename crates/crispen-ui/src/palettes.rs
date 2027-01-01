@@ -3161,8 +3161,6 @@ impl App {
         let both = number(-1.0, 1.0, 0.0).speed(0.002);
         for (name, value, range) in [
             ("Distortion", &mut l.distortion, &both),
-            ("Red fringe", &mut l.red_fringe, &both),
-            ("Blue fringe", &mut l.blue_fringe, &both),
             ("Vignette", &mut l.vignette, &number(0.0, 1.0, 0.0)),
         ] {
             ui.slider(
@@ -3172,6 +3170,27 @@ impl App {
                 value,
                 range,
             );
+        }
+        for (name, all, edge) in [
+            ("Red fringe", &mut l.red_fringe, &mut l.red_edge),
+            ("Blue fringe", &mut l.blue_fringe, &mut l.blue_edge),
+        ] {
+            let row = r.take_top(28.0);
+            let id = format!("lens {name}");
+            ui.field(row.column(0, 2, 8.0), name, &id, all, &both);
+            let id = format!("{id} at edges");
+            ui.field(row.column(1, 2, 8.0), "At edges", &id, edge, &both);
+        }
+        if ui.button(r.take_top(26.0), "Find fringes") {
+            self.playing = None;
+            match s.find_fringes(clip) {
+                Ok(f) if f.pixels > 0.0 => {
+                    self.say(format!("Corrected by up to {:.1} pixels", f.pixels));
+                }
+                Ok(_) => self.say("This lens needs no correction"),
+                Err(e) => self.say(e),
+            }
+            return;
         }
         r.take_top(8.0);
         let known = s.project().clip(clip).map_or(0, |c| c.dead_pixels.len());
