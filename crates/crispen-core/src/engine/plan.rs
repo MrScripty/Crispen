@@ -225,6 +225,29 @@ pub enum Op {
     /// Add rays to a picture and keep its alpha. `u = [node, whether the picture is in
     /// the timeline's encoding]`, `f = [r, g, b, haze, size of its clouds, time]`.
     RaysAdd,
+    /// One step of a discrete Fourier transform along an axis, after which `before`
+    /// times `radix` results belong together. Red and green are one complex number, blue
+    /// and alpha another. What lies outside of the input is 0, and a smaller output
+    /// only gets the first results. `u = [axis, radix, before, length, whether it is
+    /// the inverse, whether alpha counts as 0, where the cosines and sines of all
+    /// angles are]`.
+    Fourier,
+    /// How light of single points spreads behind an iris, with the point in the corner:
+    /// what lies left of it or above it is at the other end. The input does not matter.
+    /// `u = [list of edges of the iris, how many, list of wavelengths, how many]`, `f =
+    /// [angle of the waves at a pixel, area of the iris, power, radius]`.
+    StarPattern,
+    /// Multiply the transform of a picture by that of a pattern that is the same when
+    /// it is turned by half a circle, so that the sum of the pattern counts as 1.
+    /// Inputs: picture, pattern.
+    StarTimes,
+    /// A picture once more, scaled around a place, with the radius of its blur below 0
+    /// in alpha. `f = [x and y of the place, size relative to the picture, width by
+    /// height, how far its colors lie apart, radius]`.
+    Reflect,
+    /// Add light to other light. Inputs: light, sum so far. `u = [whether there is a
+    /// sum]`, `f = [r, g, b]`.
+    AddLight,
     /// Add a lens flare to a picture and keep its alpha. Inputs: picture, light of the
     /// picture in a small size. `u = [node, whether the picture is in the timeline's
     /// encoding, flare, whether the light counts]`.
@@ -429,6 +452,17 @@ pub struct MatteInfo {
     pub frames: u32,
 }
 
+/// A texture that has nothing to do with the picture, and so stays the same until the
+/// settings change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub texture: TexId,
+    /// Tells its contents apart from others, also between plans.
+    pub key: u64,
+    /// The passes that make it, and nothing else that is needed.
+    pub passes: std::ops::Range<usize>,
+}
+
 /// Everything needed to render one frame.
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -439,6 +473,8 @@ pub struct Plan {
     /// For each [`Op::Edges`] the parts of the picture that it works on.
     pub edges: Vec<Vec<Tile>>,
     pub passes: Vec<Pass>,
+    /// What the next frame may need again.
+    pub kept: Vec<Kept>,
     /// Size of every texture.
     pub textures: Vec<[u32; 2]>,
     pub params: Vec<f32>,
@@ -695,6 +731,7 @@ struct Lazy {
 struct Builder<'a> {
     rq: &'a RenderRequest<'a>,
     passes: Vec<Pass>,
+    kept: Vec<Kept>,
     textures: Vec<[u32; 2]>,
     params: Vec<f32>,
     input_block: usize,
@@ -775,6 +812,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
     let mut b = Builder {
         rq,
         passes: Vec::new(),
+        kept: Vec::new(),
         textures: vec![rq.source_size],
         params: Vec::new(),
         input_block: 0,
@@ -832,6 +870,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         effects: b.effects,
         edges: b.edges,
         passes: b.passes,
+        kept: b.kept,
         textures: b.textures,
         params: b.params,
         luts: packed.data,
@@ -885,6 +924,7 @@ pub fn join_eyes(eyes: Eyes, size: [u32; 2]) -> Option<Plan> {
             u: [how, 0, 0, 0, 0, 0, 0, 0],
             f: [0.0; 8],
         }],
+        kept: Vec::new(),
         textures: vec![size; 3],
         params: Vec::new(),
         luts: Arc::default(),
@@ -979,6 +1019,82 @@ pub(super) fn blade(straight: f32, curvature: f32) -> f32 {
         1.0 - 3.0 * curvature
     };
     1.0 + (straight - 1.0) * k
+}
+
+/// Steps for a fast Fourier transform of at least `least` numbers: their product is the
+/// length.
+fn fourier_steps(least: u32) -> Vec<u32> {
+    let steps = |length: u32| {
+        let (mut rest, mut steps) = (length, Vec::new());
+        for radix in [5, 8, 6, 4, 3, 2] {
+            while rest.is_multiple_of(radix) {
+                rest /= radix;
+                steps.push(radix);
+            }
+        }
+        (rest == 1).then_some(steps)
+    };
+    // Each step reads as many numbers as its radix, and has some work of its own.
+    let work = |s: &Vec<u32>| s.iter().product::<u32>() * s.iter().map(|r| r + 4).sum::<u32>();
+    let lengths = least.max(2)..=least.max(2).next_power_of_two();
+    let all = lengths.filter_map(steps);
+    all.min_by_key(work).expect("powers of two can be split")
+}
+
+/// The edges of an iris as x and y of their middle and of half their length. Its corners
+/// are at 0.5 from the center.
+fn iris(s: &Starburst) -> Vec<f32> {
+    let blades = s.blades.max(3);
+    let parts = if s.curvature == 0.0 { 1 } else { 6 };
+    let half = std::f32::consts::PI / blades as f32;
+    let corner = |i: u32| {
+        let along = (i % parts) as f32 / parts as f32 * 2.0 - 1.0;
+        let distance = blade((along * half).cos() / half.cos(), s.curvature);
+        // The middle of a blade is at the top, as in a lens blur.
+        let angle = (i as f32 / parts as f32 * 2.0 - 1.0) * half + s.rotation.to_radians();
+        let [x, y] = [angle.sin(), -angle.cos()].map(|v| v * 0.5 / distance);
+        let wide = s.oval.clamp(0.2, 5.0).sqrt();
+        [x / wide, y * wide]
+    };
+    let edge = |i| {
+        let (a, b) = (corner(i), corner((i + 1) % (blades * parts)));
+        let (x, y) = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+        [x, y, (b[0] - a[0]) / 2.0, (b[1] - a[1]) / 2.0]
+    };
+    (0..blades * parts).flat_map(edge).collect()
+}
+
+/// Half the sum of the cross products of its corners.
+fn outline_area(edges: &[f32]) -> f32 {
+    let edges = edges.as_chunks::<4>().0;
+    edges.iter().map(|[x, y, dx, dy]| x * dy - y * dx).sum()
+}
+
+/// How many wavelengths stand for all of the light.
+pub(super) const WAVES: usize = 48;
+
+/// Wavelengths as what 550 nm is divided by them, and how much of each red, green and blue
+/// see. `rainbow` is 0 if they all see the same.
+fn wavelengths(rainbow: f32) -> [[f32; 4]; WAVES] {
+    const ENDS: [f32; 2] = [680.0, 420.0];
+    // Middle and width of what each color sees.
+    const SEEN: [[f32; 2]; 3] = [[605.0, 30.0], [545.0, 32.0], [460.0, 24.0]];
+    let wave = |i: usize| {
+        let [a, b] = ENDS.map(|e| 550.0 / e);
+        a + (b - a) * i as f32 / (WAVES - 1) as f32
+    };
+    // Steps are even in frequency, and so are shorter at short wavelengths.
+    let seen = |i: usize, [middle, width]: [f32; 2]| {
+        let away = (550.0 / wave(i) - middle) / width;
+        (-0.5 * away * away).exp() / wave(i).powi(2)
+    };
+    let sums = SEEN.map(|c| (0..WAVES).map(|i| seen(i, c)).sum::<f32>());
+    std::array::from_fn(|i| {
+        let one = |c: usize| seen(i, SEEN[c]) / sums[c];
+        let even = (one(0) + one(1) + one(2)) / 3.0;
+        let [r, g, b] = [0, 1, 2].map(|c| even + (one(c) - even) * rainbow);
+        [wave(i), r, g, b]
+    })
 }
 
 /// Largest per-axis Gaussian sigma handled without first shrinking the image.
@@ -1283,7 +1399,6 @@ impl<'a> Builder<'a> {
         let r = &c.rays;
         let place = self.light_place(c, r.follow_window, r.position);
         const ROWS: u32 = 1080;
-        const LAST: f32 = 24.0;
         let full = self.size();
         let parallel = r.parallel as u32;
         let angle = r.angle.to_radians();
@@ -1316,21 +1431,199 @@ impl<'a> Builder<'a> {
             light = self.pass(Op::Down, &[light], small, &[factor], &[]);
         }
         let length = (r.length * small[1] as f32).max(1.0);
-        let samples = (length / LAST).sqrt().ceil().max(2.0) as u32;
         let [x, y] = origin(small);
         let f = [length, x, y, way[0], way[1], r.fade.clamp(0.0, 1.0)];
-        let mut along = |step, inputs: &[TexId]| {
-            let u = [samples, step, parallel];
-            self.pass(Op::Rays, inputs, small, &u, &f)
-        };
-        let short = along(0, &[light]);
-        let (middle, start) = (along(1, &[short]), along(2, &[short]));
-        light = along(3, &[middle, start]);
+        light = self.average_along(light, r.parallel, &f);
         let sigma = r.soften * small[1] as f32;
         if sigma > 0.3 {
             light = self.blur(light, [sigma; 3]);
         }
         light
+    }
+
+    /// The light of reflections of bright places.
+    fn reflections(
+        &mut self,
+        l: &Reflections,
+        block: u32,
+        picture: TexId,
+        key: Option<TexId>,
+    ) -> Option<TexId> {
+        // The widest blur in pixels; wider ones work on a smaller picture.
+        const DISC: f32 = 8.0;
+        let light = self.bright(l.threshold, block, picture, key);
+        let small = self.textures[light];
+        let height = small[1] as f32;
+        let mut sizes: HashMap<u32, TexId> = HashMap::from([(1, light)]);
+        let mut sum = None;
+        for e in l.elements.iter().take(Reflections::MAX_ELEMENTS) {
+            // So close to the middle it would be a dot.
+            if e.brightness <= 0.0 || e.position.abs() < 0.02 {
+                continue;
+            }
+            let blur = (e.blur * l.defocus).max(0.0) * height;
+            let widest = if e.soft { 2.0 * MAX_SIGMA } else { DISC };
+            let factor = (blur / widest).ceil().max(1.0) as u32;
+            let size = small.map(|s| s.div_ceil(factor));
+            // A reflection that is much smaller than the picture must not miss lights.
+            let shrunk = factor as f32 / e.position.abs() / l.anamorphic.clamp(0.2, 1.0);
+            let level = shrunk.round().clamp(1.0, 64.0) as u32;
+            let from = match sizes.get(&level) {
+                Some(&from) => from,
+                None => {
+                    let to = small.map(|s| s.div_ceil(level));
+                    let from = self.pass(Op::Down, &[light], to, &[level], &[]);
+                    sizes.insert(level, from);
+                    from
+                }
+            };
+            let radius = blur / factor as f32;
+            let [x, y] = l.center;
+            let f = [x, y, e.position, l.anamorphic, e.rainbow, radius];
+            let mut t = self.pass(Op::Reflect, &[from], size, &[], &f);
+            if e.soft {
+                // A disc is as wide as this, by its variance.
+                t = self.blur(t, [radius / 2.0; 3]);
+            } else if radius >= 0.5 {
+                let wide = l.anamorphic.clamp(0.4, 2.5).sqrt();
+                let shape = LensBlur {
+                    blades: l.blades,
+                    ..LensBlur::default()
+                };
+                let reach = (radius * wide.max(1.0 / wide)).ceil() as u32;
+                let turn = l.rotation.to_radians();
+                let f = [disc_light(&shape), 0.0, turn, wide, 0.0, 0.0];
+                t = self.pass(Op::LensBlur, &[t], size, &[0, reach, l.blades], &f);
+            }
+            if e.stretch > 0.0 {
+                let length = e.stretch * self.textures[t][1] as f32;
+                let sides = [-1.0, 1.0].map(|way| self.along(t, length, e.fade, way));
+                t = self.pass(Op::Lerp, &sides, self.textures[t], &[], &[0.5]);
+            }
+            let color = e.color.map(|c| c.max(0.0) * e.brightness);
+            let inputs = [t, sum.unwrap_or(t)];
+            let u = [sum.is_some() as u32];
+            sum = Some(self.pass(Op::AddLight, &inputs, small, &u, &color));
+        }
+        sum
+    }
+
+    /// A picture drawn out to the left (-1) or right (1).
+    fn along(&mut self, picture: TexId, length: f32, fade: f32, way: f32) -> TexId {
+        let f = [length.max(1.0), 0.0, 0.0, way, 0.0, fade.clamp(0.0, 1.0)];
+        self.average_along(picture, true, &f)
+    }
+
+    /// Averages along rays, whose length comes first in `f`, see [`Op::Rays`].
+    fn average_along(&mut self, picture: TexId, parallel: bool, f: &[f32; 6]) -> TexId {
+        const LAST: f32 = 24.0;
+        let samples = (f[0] / LAST).sqrt().ceil().max(2.0) as u32;
+        let size = self.textures[picture];
+        let mut along = |step, inputs: &[TexId]| {
+            let u = [samples, step, parallel as u32];
+            self.pass(Op::Rays, inputs, size, &u, f)
+        };
+        let short = along(0, &[picture]);
+        let (middle, start) = (along(1, &[short]), along(2, &[short]));
+        along(3, &[middle, start])
+    }
+
+    /// What is brighter than a threshold in stops above mid grey, in linear light and
+    /// with no more than 1080 rows.
+    fn bright(&mut self, threshold: f32, block: u32, picture: TexId, key: Option<TexId>) -> TexId {
+        const ROWS: u32 = 1080;
+        let full = self.size();
+        let f = [0.18 * threshold.exp2(), 0.0, 0.0, 0.0, 1.0];
+        let inputs = [picture, key.unwrap_or(picture)];
+        let u = [block, key.is_some() as u32];
+        let light = self.pass(Op::RaysLight, &inputs, full, &u, &f);
+        let factor = full[1].div_ceil(ROWS);
+        if factor == 1 {
+            return light;
+        }
+        let small = full.map(|s| s.div_ceil(factor));
+        self.pass(Op::Down, &[light], small, &[factor], &[])
+    }
+
+    /// The light of the stars around bright places.
+    fn stars(&mut self, s: &Starburst, block: u32, picture: TexId, key: Option<TexId>) -> TexId {
+        let mut light = self.bright(s.threshold, block, picture, key);
+        let small = self.textures[light];
+        // Wide enough that no light comes back in on the other side.
+        let radius = (s.length * small[1] as f32).max(2.0);
+        let reach = radius.ceil() as u32;
+        let steps = small.map(|n| fourier_steps((n + reach).max(2 * reach + 1)));
+        let grid = [0, 1].map(|i| steps[i].iter().product());
+        // Graphics cards are not exact enough at these.
+        let turns = grid.map(|n: u32| {
+            let at = self.params.len() as u32;
+            let turn = |i| std::f64::consts::TAU * f64::from(i) / f64::from(n);
+            let pairs = (0..n).map(|i| turn(i).sin_cos());
+            self.params
+                .extend(pairs.flat_map(|(s, c)| [c as f32, s as f32]));
+            at
+        });
+        let steps = [0, 1].map(|i| (turns[i], steps[i].as_slice()));
+
+        let (edges, waves) = (iris(s), wavelengths(s.rainbow));
+        let at = [edges.len() / 4, WAVES].map(|n| n as u32);
+        let (first, area) = (self.params.len(), outline_area(&edges));
+        self.params.extend(edges);
+        let second = self.params.len();
+        self.params.extend(waves.as_flattened());
+        let u = [first as u32, at[0], second as u32, at[1]];
+        // Less than two pixels could not show its rings.
+        let width = (s.width * small[1] as f32).max(2.0);
+        let f = [
+            std::f32::consts::TAU / width,
+            area,
+            1.0 - 0.85 * s.faint,
+            radius,
+        ];
+        let mut all = DefaultHasher::new();
+        let numbers = self.params[first..].iter().chain(&f).map(|v| v.to_bits());
+        (grid, numbers.collect::<Vec<_>>()).hash(&mut all);
+        let begin = self.passes.len();
+        let mut pattern = self.pass(Op::StarPattern, &[light], grid, &u, &f);
+        pattern = self.fourier(pattern, 0, steps[0], false, grid);
+        pattern = self.fourier(pattern, 1, steps[1], false, grid);
+        self.kept.push(Kept {
+            texture: pattern,
+            key: all.finish(),
+            passes: begin..self.passes.len(),
+        });
+        // Rows below the picture are empty, and need no work along them.
+        let rows = [grid[0], small[1]];
+        light = self.fourier(light, 0, steps[0], false, rows);
+        light = self.fourier(light, 1, steps[1], false, grid);
+        light = self.pass(Op::StarTimes, &[light, pattern], grid, &[], &[]);
+        light = self.fourier(light, 1, steps[1], true, rows);
+        self.fourier(light, 0, steps[0], true, small)
+    }
+
+    /// A whole transform along an axis. Only the last step may leave results out.
+    fn fourier(
+        &mut self,
+        mut t: TexId,
+        axis: u32,
+        (turns, steps): (u32, &[u32]),
+        back: bool,
+        size: [u32; 2],
+    ) -> TexId {
+        let length = steps.iter().product::<u32>();
+        let mut before = 1;
+        for (i, &radix) in steps.iter().enumerate() {
+            let mut size = size;
+            if i + 1 < steps.len() {
+                size[axis as usize] = length;
+            }
+            let real = !back && axis == 0 && i == 0;
+            let (back, real) = (back as u32, real as u32);
+            let u = [axis, radix, before, length, back, real, turns];
+            t = self.pass(Op::Fourier, &[t], size, &u, &[]);
+            before *= radix;
+        }
+        t
     }
 
     /// Where a light is: the middle of the first window at this frame, or `place`.
@@ -1420,6 +1713,22 @@ impl<'a> Builder<'a> {
             &[block, done as u32],
             &f,
         )
+    }
+
+    /// Add light to a picture, which is in the timeline's encoding if it is `done`.
+    fn add_light(
+        &mut self,
+        tint: [f32; 3],
+        amount: f32,
+        block: u32,
+        to: TexId,
+        light: TexId,
+        done: bool,
+    ) -> TexId {
+        let [red, green, blue] = tint.map(|t| t.max(0.0) * amount);
+        let f = [red, green, blue, 0.0, 1.0, 0.0];
+        let u = [block, done as u32];
+        self.pass(Op::RaysAdd, &[to, light], self.size(), &u, &f)
     }
 
     /// Cover what a key in alpha selects. Between a patch and what is around it lies a
@@ -2692,7 +3001,10 @@ impl<'a> Builder<'a> {
 
         let selects = key.is_some() || c.qualifier.enabled || c.windows.iter().any(|w| w.enabled);
         let rays_from_key = c.rays.amount > 0.0 && c.rays.from_key && selects;
-        let covered = (selects && (c.patch.enabled || rays_from_key)).then(|| {
+        let stars_from_key = c.starburst.amount > 0.0 && c.starburst.from_key && selects;
+        let reflections_from_key = c.reflections.amount > 0.0 && c.reflections.from_key && selects;
+        let lights_from_key = rays_from_key || stars_from_key || reflections_from_key;
+        let covered = (selects && (c.patch.enabled || lights_from_key)).then(|| {
             let ids = [
                 source,
                 source,
@@ -2748,6 +3060,28 @@ impl<'a> Builder<'a> {
                 g = self.add_rays(&c.rays, b, g, light, false);
             }
         }
+        let mut stars = None;
+        if c.starburst.amount > 0.0 {
+            let key = covered.filter(|_| stars_from_key);
+            let light = self.stars(&c.starburst, b, g, key);
+            if stars_from_key {
+                stars = Some(light);
+            } else {
+                let s = &c.starburst;
+                g = self.add_light(s.tint, s.amount, b, g, light, false);
+            }
+        }
+        let mut reflected = None;
+        if c.reflections.amount > 0.0 {
+            let l = &c.reflections;
+            let key = covered.filter(|_| reflections_from_key);
+            let light = self.reflections(l, b, g, key);
+            if reflections_from_key {
+                reflected = light;
+            } else if let Some(light) = light {
+                g = self.add_light(l.tint, l.amount, b, g, light, false);
+            }
+        }
         if c.mist.amount > 0.0 {
             let light = self.pass(Op::GlowExtract, &[g], size, &[b], &[0.0]);
             let soft = self.blur(light, [self.pixels(c.mist.radius).max(0.5); 3]);
@@ -2768,6 +3102,14 @@ impl<'a> Builder<'a> {
         let mut done = self.pass(Op::Finish, &ids, size, &u, &[]);
         if let Some(light) = rays {
             done = self.add_rays(&c.rays, b, done, light, true);
+        }
+        if let Some(light) = stars {
+            let s = &c.starburst;
+            done = self.add_light(s.tint, s.amount, b, done, light, true);
+        }
+        if let Some(light) = reflected {
+            let l = &c.reflections;
+            done = self.add_light(l.tint, l.amount, b, done, light, true);
         }
         if c.flare.amount > 0.0 && whole {
             done = self.flare(c, b, done, g, true);
@@ -3597,6 +3939,8 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.lens_blur.radius > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0
+        || c.starburst.amount > 0.0
+        || c.reflections.amount > 0.0
         || c.flare.amount > 0.0
         || c.mist.amount > 0.0
         || c.film.weave > 0.0

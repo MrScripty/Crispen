@@ -100,7 +100,9 @@ and everything runs on the CPU.
   range of depth
 - **Light** a sun or a lamp that follows the shapes in the picture; rays of light out of
   bright places or what a key selects, from a place or parallel, that shimmer and show
-  drifting haze; lens flares with glare, star, streak and up to 16 reflections, which follow a
+  drifting haze; stars around
+  lights, worked out from the iris and the wavelengths of light; reflections of
+  everything bright between the lenses; lens flares with glare, star, streak and up to 16 reflections, which follow a
   tracked window and go out with their light
 - **Framing** lens correction (distortion, color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
@@ -262,6 +264,9 @@ Linux; `CRISPEN_BRAW` names another one.
 
 ### Limits worth knowing
 
+- Starbursts and reflections do what Resolve's Aperture Diffraction and Lens Reflections
+  do, but work in linear light and have units of their own, so settings cannot be copied
+  and lights keep more of their own color.
 - 3D scenes need a GPU. They are drawn for grading, not as a final render: light
   comes from a picture of the surroundings, a sun, and the lamps in the file, but
   does not bounce from object to object, and only the brightest sun casts a shadow.
@@ -616,12 +621,18 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Lens blur, radius 2% of the height | 3.3 ms | 6.3 ms | 17 ms |
 | Light rays | 3.3 ms | 7.0 ms | 17 ms |
 | Lens flare | 0.9 ms | 3.1 ms | |
+| Starburst | 7 ms | 10 ms | 23 ms |
+| Reflections, the classic look | 3.0 ms | 6.7 ms | 21 ms |
+| Reflections, the streaks | 17 ms | 22 ms | 35 ms |
 | Band removal | 1.8 ms | 8.4 ms | 44 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
+
+The star of a starburst is kept between frames. After its iris was changed, the first
+frame takes 10 to 50 ms longer.
 
 Exports of 12 seconds of UHD ProRes 422 HQ, each program driven through its own
 API, one right after the other and twice each. Other programs kept the processor

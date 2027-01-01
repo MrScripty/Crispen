@@ -521,6 +521,30 @@ fn every_tool_matches_the_reference() {
             (c.rays.from_key, c.rays.shimmer) = (true, 0.6);
             c.windows.push(Window::default());
         }),
+        Case::new("starburst", |c| {
+            (c.starburst.amount, c.starburst.threshold) = (2.0, 1.0);
+            (c.starburst.blades, c.starburst.rotation) = (7, 10.0);
+        }),
+        Case::new("starburst of a curved iris from a key", |c| {
+            (c.starburst.amount, c.starburst.threshold) = (30.0, -2.0);
+            (c.starburst.curvature, c.starburst.oval) = (0.4, 1.5);
+            (c.starburst.faint, c.starburst.from_key) = (0.3, true);
+            c.windows.push(Window::default());
+        }),
+        Case::new("reflections", |c| {
+            (c.reflections.amount, c.reflections.threshold) = (1.0, 0.5);
+        }),
+        Case::new("streaks through an anamorphic lens from a key", |c| {
+            c.reflections.elements = Reflections::looks()[3].1.clone();
+            (c.reflections.amount, c.reflections.threshold) = (1.0, -1.0);
+            (c.reflections.anamorphic, c.reflections.from_key) = (2.0, true);
+            c.windows.push(Window::default());
+        }),
+        Case::new("reflections in the colors of the rainbow", |c| {
+            c.reflections.elements = Reflections::looks()[4].1.clone();
+            (c.reflections.amount, c.reflections.blades) = (2.0, 0);
+            c.reflections.center = [0.3, 0.6];
+        }),
         Case::new("lens flare", |c| c.flare.amount = 1.0),
         Case::new("flare of an old lens in the light of the picture", |c| {
             c.flare = Flare::looks()[3].1.clone();
@@ -908,6 +932,29 @@ fn every_tool_matches_the_reference() {
         .filter_map(|c| compare(&mut r, c, &l))
         .collect();
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+#[test]
+fn what_is_kept_between_renders_stays_right() {
+    let Some(mut r) = renderer() else { return };
+    let star = |blades, gain| {
+        Case::new(format!("star of {blades} at {gain}"), move |c| {
+            (c.starburst.amount, c.starburst.threshold) = (1.0, 1.0);
+            c.starburst.blades = blades;
+            c.primaries.gain.master = gain;
+        })
+    };
+    // The same iris in other light, other ones in turn, more than are kept, and a long
+    // time without any.
+    let mut all = vec![star(6, 1.0), star(6, 0.8)];
+    all.extend([3, 4, 5, 6, 7, 8, 6].map(|blades| star(blades, 1.1)));
+    all.extend((0..12).map(|i| Case::new(format!("plain {i}"), |_| ())));
+    all.push(star(8, 1.1));
+    let wrong: Vec<_> = all
+        .iter()
+        .filter_map(|c| compare(&mut r, c, &luts()))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

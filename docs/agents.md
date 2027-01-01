@@ -88,6 +88,15 @@ crispen-rpc call get_exports
   also outside of the picture) or, with `parallel`, by `angle`. Lower the `threshold` if
   nothing is bright enough, and use `from_key` with a window or object so that only
   that shines. `{"amount": 1.5, "threshold": 1, "position": [0.7, 0.2], "shimmer": 0.6}`.
+- `starburst` makes stars around bright lights, as a small iris does. A star is spread over
+  a wide area, so `amount` is large: 20 to 100 for lights of a few pixels. Six `blades` make
+  six arms, seven make fourteen. Use `from_key` with a window to choose the lights.
+  `{"amount": 50, "threshold": 1, "blades": 7, "length": 0.3}`.
+- `reflections` shows everything that is bright once more, scaled around the middle of the
+  lens, and follows lights by itself. Each of the `elements` has a `position`: 1 is upside
+  down and as large as the picture, -1 lies on the light itself. Streaks of an anamorphic
+  lens: `{"amount": 1, "elements": [{"position": -1, "brightness": 3, "blur": 0.002,
+  "stretch": 1.2, "color": [0.25, 0.5, 1]}]}`.
 - `flare` adds the reflections of a light in the lens. Put its `position` on a light that
   is in the picture; for one that moves, track a window on it and set `follow_window`.
   With `from_light` the flare goes out when something passes in front. For an anamorphic

@@ -1186,6 +1186,120 @@ fn rays_add(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn reflect_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let there = vec2<f32>(textureDimensions(t0));
+    let away = site(id) / vec2<f32>(A.size.xy) - A.f0.xy;
+    var light = vec4<f32>(0.0, 0.0, 0.0, -A.f1.y);
+    for (var c = 0u; c < 3u; c++) {
+        let size = A.f0.z * (1.0 + 0.05 * A.f1.x * (1.0 - f32(c)));
+        let at = A.f0.xy - away / (size * vec2<f32>(A.f0.w, 1.0));
+        if all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0)) {
+            light[c] = bilinear(t0, at * there)[c];
+        }
+    }
+    put(id, light);
+}
+
+@compute @workgroup_size(8, 8)
+fn add_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var sum = soft(t0, id).rgb * A.f0.xyz;
+    if A.u0.x != 0u { sum += textureLoad(t1, vec2<i32>(id.xy), 0).rgb; }
+    put(id, vec4<f32>(sum, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn fourier(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let axis = A.u0.x;
+    let before = A.u0.z;
+    let together = before * A.u0.y;
+    let to = id[axis];
+    let first = to / together * before + to % before;
+    let way = select(-1.0, 1.0, A.u1.x != 0u);
+    let size = textureDimensions(t0);
+    var sum = vec4<f32>(0.0);
+    var place = id.xy;
+    place[axis] = first;
+    for (var j = 0u; j < A.u0.y; j++) {
+        if all(place < size) {
+            var v = textureLoad(t0, vec2<i32>(place), 0);
+            if A.u1.y != 0u { v.a = 0.0; }
+            let turn = A.u1.z + to * j % together * (A.u0.w / together) * 2u;
+            sum += v * P[turn] + vec4<f32>(-v.y, v.x, -v.w, v.z) * (way * P[turn + 1u]);
+        }
+        place[axis] += A.u0.w / A.u0.y;
+    }
+    put(id, sum);
+}
+
+fn turned(a: f32) -> vec2<f32> { return vec2<f32>(cos(a), sin(a)); }
+fn times(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+const WAVES: u32 = 48u;
+
+@compute @workgroup_size(8, 8)
+fn star_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let far = select(vec2<f32>(0.0), vec2<f32>(A.size.xy), 2u * id.xy >= A.size.xy);
+    let away = vec2<f32>(id.xy) - far;
+    let distance = length(away);
+    if distance >= A.f0.w {
+        put(id, vec4<f32>(0.0));
+        return;
+    }
+    let k = select(away * A.f0.x, vec2<f32>(1e-2, 0.0), distance == 0.0);
+    let waves = A.u0.z;
+    let start = P[waves];
+    let step = P[waves + 4u] - start;
+    var sums: array<vec2<f32>, WAVES>;
+    for (var e = 0u; e < A.u0.y; e++) {
+        let i = A.u0.x + 4u * e;
+        let half = vec2<f32>(P[i + 2u], P[i + 3u]);
+        let along = abs(dot(k, half));
+        let size = 2.0 * (k.x * half.y - k.y * half.x);
+        let middle = -dot(k, vec2<f32>(P[i], P[i + 1u]));
+        var a = turned(along * start);
+        var b = turned(middle * start);
+        let da = turned(along * step);
+        let db = turned(middle * step);
+        for (var w = 0u; w < WAVES; w++) {
+            let wave = start + step * f32(w);
+            let square = along * along * wave * wave;
+            var part = wave * (1.0 - square / 6.0 * (1.0 - square / 20.0));
+            if along >= 0.25 { part = a.y / along; }
+            sums[w] += size * part * b;
+            a = times(a, da);
+            b = times(b, db);
+        }
+    }
+    let whole = A.f0.y * dot(k, k);
+    var light = vec3<f32>(0.0);
+    for (var w = 0u; w < WAVES; w++) {
+        let i = waves + 4u * w;
+        let part = sums[w] / (whole * P[i]);
+        light += dot(part, part) * vec3<f32>(P[i + 1u], P[i + 2u], P[i + 3u]);
+    }
+    let inside = 1.0 - distance * distance / (A.f0.w * A.f0.w);
+    put(id, vec4<f32>(pow(light, vec3<f32>(A.f0.z)) * inside * inside, 0.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn star_times(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let a = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let b = textureLoad(t0, vec2<i32>((A.size.xy - id.xy) % A.size.xy), 0);
+    let sum = max(textureLoad(t1, vec2<i32>(0), 0).rgb, vec3<f32>(1e-20));
+    let k = textureLoad(t1, vec2<i32>(id.xy), 0).rgb / sum / f32(A.size.x * A.size.y);
+    let red = vec2<f32>(a.x + b.x, a.y - b.y) * 0.5;
+    let green = vec2<f32>(a.x - b.x, a.y + b.y) * 0.5;
+    put(id, vec4<f32>(red * k.r + green * k.g, a.zw * k.b));
+}
+
+@compute @workgroup_size(8, 8)
 fn flare_add(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
     let own = textureLoad(t0, vec2<i32>(id.xy), 0);

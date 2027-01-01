@@ -25,7 +25,7 @@ use crate::trouble::{DeviceExt as _, Watch};
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 83] = [
+const OPS: [(Op, &str); 88] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -84,6 +84,11 @@ const OPS: [(Op, &str); 83] = [
     (Op::RaysLight, "rays_light"),
     (Op::Rays, "rays"),
     (Op::RaysAdd, "rays_add"),
+    (Op::Reflect, "reflect_light"),
+    (Op::AddLight, "add_light"),
+    (Op::Fourier, "fourier"),
+    (Op::StarPattern, "star_pattern"),
+    (Op::StarTimes, "star_times"),
     (Op::Flare, "flare_add"),
     (Op::Finish, "finish_node"),
     (Op::Parallel, "parallel"),
@@ -389,6 +394,14 @@ impl Upload {
     }
 }
 
+/// A texture that later plans may need again.
+struct Kept {
+    key: u64,
+    target: Arc<Target>,
+    /// Renders since it was last needed.
+    age: u32,
+}
+
 /// Renders plans. Keep one per stream of work; textures and tables are reused
 /// between frames.
 pub struct Renderer {
@@ -400,6 +413,7 @@ pub struct Renderer {
     uniforms: Upload,
     staging: Staging,
     scripts: Scripts,
+    kept: Vec<Kept>,
 }
 
 impl Renderer {
@@ -413,6 +427,7 @@ impl Renderer {
             uniforms: Upload::new(&ctx.device, wgpu::BufferUsages::UNIFORM),
             staging: Staging::new(&ctx.device, &ctx.queue),
             scripts: Scripts::default(),
+            kept: Vec::new(),
             ctx: ctx.clone(),
         }
     }
@@ -425,6 +440,7 @@ impl Renderer {
     /// for want of memory.
     pub fn clear(&mut self) {
         self.pool = Mutex::default();
+        self.kept.clear();
         self.luts_key = 0;
         self.staging.clear();
         self.scripts = Scripts::default();
@@ -715,7 +731,19 @@ impl Renderer {
         let mut live: Vec<Option<Arc<Target>>> = vec![None; plan.textures.len()];
         let ctx = self.ctx.clone();
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        let mut known = vec![false; plan.passes.len()];
+        let mut made = Vec::new();
+        for k in &plan.kept {
+            if let Some(found) = self.kept.iter_mut().find(|found| found.key == k.key) {
+                found.age = 0;
+                live[k.texture] = Some(found.target.clone());
+                known[k.passes.clone()].fill(true);
+            }
+        }
         for (i, p) in plan.passes.iter().enumerate() {
+            if known[i] {
+                continue;
+            }
             let [w, h] = plan.textures[p.output];
             let output = self.target([w, h]);
             let view = |id: usize| match &live[id] {
@@ -803,6 +831,14 @@ impl Renderer {
                 pass.set_bind_group(0, &group, &[(i * stride) as u32]);
                 pass.dispatch_workgroups(w.div_ceil(GROUP), h.div_ceil(GROUP), 1);
             }
+            if let Some(k) = plan.kept.iter().find(|k| k.texture == p.output) {
+                let (key, target) = (k.key, output.clone());
+                made.push(Kept {
+                    key,
+                    target,
+                    age: 0,
+                });
+            }
             live[p.output] = Some(output);
             for t in plan.read_by(p) {
                 if last_use[t] == i && t != plan.output {
@@ -814,12 +850,27 @@ impl Renderer {
         let [width, height] = plan.textures[plan.output];
         let target = live[plan.output].take().expect("the output was rendered");
         drop(live);
+        self.keep(made);
         self.trim();
         Ok(Frame {
             target,
             width,
             height,
         })
+    }
+
+    /// Keep textures for later renders. Some may take turns, such as the picture and its
+    /// thumbnail, but changing settings must not pile textures up.
+    fn keep(&mut self, made: Vec<Kept>) {
+        const MOST: usize = 3;
+        const OLDEST: u32 = 8;
+        for k in &mut self.kept {
+            k.age += 1;
+        }
+        self.kept.extend(made);
+        self.kept.retain(|k| k.age <= OLDEST);
+        self.kept.sort_by_key(|k| k.age);
+        self.kept.truncate(MOST);
     }
 
     /// Release targets left over from other image sizes.

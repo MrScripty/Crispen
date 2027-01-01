@@ -6,11 +6,12 @@ use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, ColorSlice, ColorWarper, ContrastPop, Corrector, Curve,
-    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare, Ghost, GhostShape,
-    Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
+    Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare, GhostShape, Glow,
+    Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
     MAX_EXTRA_ZONES, MatteChannel, Mist, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill,
-    Primaries, Qualifier, QualifierMode, Rays, RgbMixer, ScreenKey, SkinSmoothing, SoftClip,
-    SpaceTransform, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    Primaries, Qualifier, QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing,
+    SoftClip, SpaceTransform, Starburst, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -529,6 +530,226 @@ fn light_rays(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     }
 }
 
+/// Numbers of the tools of the light palette.
+const STARBURST: usize = 1;
+const REFLECTIONS: usize = 2;
+pub const FLARE: usize = 3;
+
+fn starburst(ui: &mut Ui, r: Rect, l: &mut Starburst) {
+    let mut r = r;
+    let mut left = r.take_left(r.w * 0.5 - 10.0);
+    r.take_left(20.0);
+    let mut right = r;
+    let fine = |from, to, usual| number(from, to, usual).decimals(3);
+    for (label, path, v, n) in [
+        ("Amount", "amount", &mut l.amount, number(0.0, 200.0, 0.0)),
+        (
+            "Threshold",
+            "threshold",
+            &mut l.threshold,
+            number(-4.0, 6.0, 2.0).decimals(1),
+        ),
+        ("Length", "length", &mut l.length, number(0.02, 1.0, 0.45)),
+        ("Width", "width", &mut l.width, fine(0.001, 0.05, 0.006)),
+        ("Faint parts", "faint", &mut l.faint, number(0.0, 1.0, 0.5)),
+    ] {
+        let path = format!("starburst.{path}");
+        ui.slider(left.take_top(26.0), label, &path, v, &n);
+    }
+    let row = left.take_top(26.0);
+    for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        ui.field(
+            row.column(i, 3, 8.0),
+            name,
+            &format!("starburst.tint.{i}"),
+            &mut l.tint[i],
+            &number(0.0, 2.0, 1.0).speed(0.004),
+        );
+    }
+
+    let mut blades = l.blades as f32;
+    for (label, path, v, n) in [
+        (
+            "Blades",
+            "blades",
+            &mut blades,
+            number(3.0, 18.0, 6.0).decimals(0),
+        ),
+        (
+            "Curvature",
+            "curvature",
+            &mut l.curvature,
+            number(-1.0, 1.0, 0.0),
+        ),
+        (
+            "Rotation",
+            "rotation",
+            &mut l.rotation,
+            number(-180.0, 180.0, 0.0).decimals(1),
+        ),
+        ("Oval", "oval", &mut l.oval, number(0.2, 5.0, 1.0)),
+        ("Rainbow", "rainbow", &mut l.rainbow, number(0.0, 1.0, 1.0)),
+    ] {
+        let path = format!("starburst.{path}");
+        ui.slider(right.take_top(26.0), label, &path, v, &n);
+    }
+    l.blades = blades.round() as u32;
+    let row = right.take_top(24.0);
+    ui.check(row, "Only from what the key selects", &mut l.from_key);
+}
+
+fn reflections(ui: &mut Ui, r: Rect, l: &mut Reflections, chosen: &mut usize) {
+    let mut r = r;
+    let row = r.take_top(24.0);
+    for (i, (name, elements)) in Reflections::looks().into_iter().enumerate() {
+        if ui.toggle(row.column(i, 5, 6.0), name, l.elements == elements) {
+            l.elements = elements;
+            if l.amount == 0.0 {
+                l.amount = 1.0;
+            }
+        }
+    }
+    r.take_top(2.0);
+    let mut area = r.take_top(125.0);
+    let mut left = area.take_left(area.w * 0.5 - 10.0);
+    area.take_left(20.0);
+    let mut right = area;
+    for (label, path, v, n) in [
+        ("Amount", "amount", &mut l.amount, number(0.0, 4.0, 0.0)),
+        (
+            "Threshold",
+            "threshold",
+            &mut l.threshold,
+            number(-4.0, 6.0, 2.0).decimals(1),
+        ),
+        ("Defocus", "defocus", &mut l.defocus, number(0.0, 4.0, 1.0)),
+        (
+            "Wide",
+            "anamorphic",
+            &mut l.anamorphic,
+            number(0.2, 5.0, 1.0),
+        ),
+    ] {
+        let path = format!("reflections.{path}");
+        ui.slider(left.take_top(25.0), label, &path, v, &n);
+    }
+    let row = left.take_top(25.0);
+    ui.check(row, "Only from what the key selects", &mut l.from_key);
+    let row = right.take_top(25.0);
+    for (i, name) in ["X", "Y"].into_iter().enumerate() {
+        let place = number(-1.0, 2.0, 0.5).decimals(3).speed(0.001);
+        let path = format!("reflections.center.{i}");
+        let v = &mut l.center[i];
+        ui.field(row.column(i, 2, 10.0), name, &path, v, &place);
+    }
+    let mut blades = l.blades as f32;
+    for (label, path, v, n) in [
+        (
+            "Blades",
+            "blades",
+            &mut blades,
+            number(0.0, 9.0, 6.0).decimals(0),
+        ),
+        (
+            "Rotation",
+            "rotation",
+            &mut l.rotation,
+            number(-180.0, 180.0, 0.0).decimals(1),
+        ),
+    ] {
+        let path = format!("reflections.{path}");
+        ui.slider(right.take_top(25.0), label, &path, v, &n);
+    }
+    l.blades = blades.round() as u32;
+    let tint = number(0.0, 2.0, 1.0).speed(0.004);
+    let row = right.take_top(25.0);
+    for (i, label) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        let path = format!("reflections.tint.{i}");
+        let v = &mut l.tint[i];
+        ui.field(row.column(i, 3, 8.0), label, &path, v, &tint);
+    }
+
+    r.take_top(4.0);
+    let most = Reflections::MAX_ELEMENTS;
+    let Some(e) = one_of(ui, &mut r, &mut l.elements, chosen, most) else {
+        return;
+    };
+    r.take_top(3.0);
+    let row = r.take_top(24.0);
+    if ui.toggle(row.column(0, 6, 6.0), "Iris", !e.soft) {
+        e.soft = false;
+    }
+    if ui.toggle(row.column(1, 6, 6.0), "Soft", e.soft) {
+        e.soft = true;
+    }
+    for (i, label) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        let path = format!("reflections.elements.{chosen}.color.{i}");
+        let v = &mut e.color[i];
+        ui.field(row.column(i + 3, 6, 10.0), label, &path, v, &tint);
+    }
+    let rows = [r.take_top(24.0), r.take_top(24.0)];
+    let length = number(0.0, 3.0, 0.0).speed(0.002);
+    for (i, (label, path, v, n)) in [
+        (
+            "Place",
+            "position",
+            &mut e.position,
+            number(-5.0, 5.0, 1.0).speed(0.004),
+        ),
+        (
+            "Light",
+            "brightness",
+            &mut e.brightness,
+            number(0.0, 10.0, 0.5).speed(0.004),
+        ),
+        (
+            "Blur",
+            "blur",
+            &mut e.blur,
+            number(0.0, 0.5, 0.02).decimals(3).speed(0.0005),
+        ),
+        ("Rainbow", "rainbow", &mut e.rainbow, SIGNED),
+        ("Stretch", "stretch", &mut e.stretch, length),
+        ("Fade", "fade", &mut e.fade, number(0.0, 1.0, 1.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("reflections.elements.{chosen}.{path}");
+        ui.field(rows[i / 4].column(i % 4, 4, 10.0), label, &path, v, &n);
+    }
+}
+
+/// Choose one reflection of a list, add one, or remove the chosen one.
+fn one_of<'a, T: Default>(
+    ui: &mut Ui,
+    r: &mut Rect,
+    list: &'a mut Vec<T>,
+    chosen: &mut usize,
+    most: usize,
+) -> Option<&'a mut T> {
+    let mut row = r.take_top(24.0);
+    ui.d.text(row.take_left(72.0), "Reflection", NORMAL, TEXT, Align::Left);
+    let buttons = row.take_right(130.0);
+    *chosen = (*chosen).min(list.len().saturating_sub(1));
+    for i in 0..list.len() {
+        let cell = row.take_left(26.0);
+        let cell = rect(cell.x, cell.y, cell.w - 3.0, cell.h);
+        if ui.toggle(cell, &(i + 1).to_string(), i == *chosen) {
+            *chosen = i;
+        }
+    }
+    if ui.button_if(buttons.column(0, 2, 6.0), "Add", list.len() < most) {
+        list.push(T::default());
+        *chosen = list.len() - 1;
+    }
+    if ui.button_if(buttons.column(1, 2, 6.0), "Remove", !list.is_empty()) {
+        list.remove(*chosen);
+        *chosen = chosen.saturating_sub(1);
+    }
+    list.get_mut(*chosen)
+}
+
 fn lens_flare(ui: &mut Ui, r: Rect, l: &mut Flare, chosen: &mut usize) {
     let mut r = r;
     let row = r.take_top(24.0);
@@ -649,27 +870,8 @@ fn lens_flare(ui: &mut Ui, r: Rect, l: &mut Flare, chosen: &mut usize) {
     }
 
     r.take_top(4.0);
-    let mut row = r.take_top(24.0);
-    ui.d.text(row.take_left(72.0), "Reflection", NORMAL, TEXT, Align::Left);
-    let buttons = row.take_right(130.0);
-    *chosen = (*chosen).min(l.ghosts.len().saturating_sub(1));
-    for i in 0..l.ghosts.len() {
-        let cell = row.take_left(26.0);
-        let cell = rect(cell.x, cell.y, cell.w - 3.0, cell.h);
-        if ui.toggle(cell, &(i + 1).to_string(), i == *chosen) {
-            *chosen = i;
-        }
-    }
-    let room = l.ghosts.len() < Flare::MAX_GHOSTS;
-    if ui.button_if(buttons.column(0, 2, 6.0), "Add", room) {
-        l.ghosts.push(Ghost::default());
-        *chosen = l.ghosts.len() - 1;
-    }
-    if ui.button_if(buttons.column(1, 2, 6.0), "Remove", !l.ghosts.is_empty()) {
-        l.ghosts.remove(*chosen);
-        *chosen = chosen.saturating_sub(1);
-    }
-    let Some(g) = l.ghosts.get_mut(*chosen) else {
+    let most = Flare::MAX_GHOSTS;
+    let Some(g) = one_of(ui, &mut r, &mut l.ghosts, chosen, most) else {
         return;
     };
     r.take_top(3.0);
@@ -1902,8 +2104,9 @@ impl App {
         let mut row = r.take_top(24.0);
         let reset = row.take_right(80.0);
         row.take_right(10.0);
-        for (i, name) in ["Light rays", "Lens flare"].into_iter().enumerate() {
-            if ui.toggle(row.column(i, 2, 6.0), name, self.light_tool == i) {
+        let tools = ["Light rays", "Starburst", "Reflections", "Lens flare"];
+        for (i, name) in tools.into_iter().enumerate() {
+            if ui.toggle(row.column(i, 4, 6.0), name, self.light_tool == i) {
                 self.light_tool = i;
             }
         }
@@ -1913,6 +2116,16 @@ impl App {
             light_rays(ui, r, c);
             if reset {
                 c.rays = Rays::default();
+            }
+        } else if self.light_tool == STARBURST {
+            starburst(ui, r, &mut c.starburst);
+            if reset {
+                c.starburst = Starburst::default();
+            }
+        } else if self.light_tool == REFLECTIONS {
+            reflections(ui, r, &mut c.reflections, &mut self.ghost);
+            if reset {
+                c.reflections = Reflections::default();
             }
         } else {
             lens_flare(ui, r, &mut c.flare, &mut self.ghost);
