@@ -617,10 +617,11 @@ impl Renderer {
             height,
         };
         let [cw, ch] = f.chroma_size(width as usize, height as usize);
-        let flags = [f.half[0], f.half[1], f.on_luma[0], f.on_luma[1], clear]
+        let [(hx, hy), (lx, ly)] = [f.half, f.on_luma].map(|[x, y]| (x, y));
+        let flags = [hx, hy, lx, ly, clear, f.paired]
             .into_iter()
             .enumerate()
-            .fold(0, |bits, (i, on)| bits | (on as u32) << i);
+            .fold(f.raised() << 8, |bits, (i, on)| bits | (on as u32) << i);
         let m = f.matrix();
         let uniform = self.uniform(
             [width, height],
