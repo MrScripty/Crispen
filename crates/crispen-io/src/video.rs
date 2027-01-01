@@ -1348,7 +1348,9 @@ mod tests {
             let (found, on_card) = frame(&mut hopeful, n);
             assert!(!on_card && found == frame(&mut plain, n).0);
         }
-        assert!(hopeful.card.is_none());
+        // Without any card it is not even tried after a few failures, here those of other tests.
+        let given_up = !WORKS.load(Relaxed) && MISSES.load(Relaxed) >= MOST_MISSES;
+        assert!(hopeful.card.is_none() || given_up);
         std::fs::remove_file(path).unwrap();
     }
 }
