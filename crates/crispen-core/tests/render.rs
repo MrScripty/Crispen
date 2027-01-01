@@ -181,6 +181,7 @@ fn every_tool_at_neutral_is_identity_and_every_tool_acts() {
         ),
         ("grain", Box::new(|c| c.grain.amount = 0.1)),
         ("richness", Box::new(|c| c.film.richness = 0.5)),
+        ("skin of film", Box::new(|c| c.film.skin = 0.5)),
         ("bleach bypass", Box::new(|c| c.film.bleach_bypass = 0.5)),
         ("fade", Box::new(|c| c.film.fade = 0.5)),
         ("split tone", Box::new(|c| c.film.split_tone = 0.5)),
@@ -234,6 +235,28 @@ fn a_film_look_keeps_what_it_should() {
     let red = [0.6, 0.45, 0.4];
     let rich = grade(&|f| f.richness = 1.0, red);
     assert!((rich[0] - red[0]).abs() < 1e-5 && rich[1] < red[1] && rich[2] < red[2]);
+    // Skin gets rosier and paler or more golden and stronger.
+    let skin = [0.55, 0.49, 0.45];
+    let hue = |[r, g, b]: [f32; 3]| (g - b) / (r - b);
+    let rosy = grade(&|f| f.skin = 1.0, skin);
+    let golden = grade(&|f| f.skin = -1.0, skin);
+    assert!(luma(rosy) > luma(skin) + 0.01 && luma(golden) < luma(skin) - 0.005);
+    assert!(
+        hue(rosy) < hue(skin) && hue(golden) > hue(skin),
+        "{rosy:?} {golden:?}"
+    );
+    let range = |c: [f32; 3]| c[0] - c[2];
+    assert!(range(rosy) < range(skin) && range(golden) > range(skin));
+    // Greys, yellow, green, blue and magenta stay.
+    for other in [
+        [0.4; 3],
+        [0.5, 0.5, 0.3],
+        [0.3, 0.5, 0.35],
+        [0.3, 0.4, 0.5],
+        [0.5, 0.3, 0.45],
+    ] {
+        assert!(near(grade(&|f| f.skin = 1.0, other), other), "{other:?}");
+    }
     // Tones keep their order, however strong it is.
     let strong = |f: &mut FilmLook| {
         all(f);

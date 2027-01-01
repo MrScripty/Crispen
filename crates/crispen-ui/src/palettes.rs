@@ -967,6 +967,7 @@ fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     let f = &mut c.film;
     for (label, path, v, n) in [
         ("Richness", "film.richness", &mut f.richness, SIGNED),
+        ("Skin", "film.skin", &mut f.skin, SIGNED),
         ("Bleach", "film.bleach_bypass", &mut f.bleach_bypass, UNIT),
         ("Fade", "film.fade", &mut f.fade, UNIT),
         ("Split tone", "film.split_tone", &mut f.split_tone, UNIT),
