@@ -579,6 +579,17 @@ large bright areas as they are. With a tilted focus, the blur grows evenly away 
 sharp band, as in Resolve's Tilt-Shift Blur. Crispen has no counterpart for its shapes such as
 hearts, or for blurring the colors apart.
 
+Skin smoothing was compared with Resolve's Beauty on a made-up piece of skin of 960×540
+with pores, 290 spots of three sizes, soft shading and hard edges. The numbers are what is
+left of each. Of 47 settings tried in Resolve, the table has the one that took most of the
+spots while it kept pores and edges, and the one that took the most:
+
+| | Crispen, size 0.024 | Beauty, Ultra | Beauty at its strongest |
+|---|---|---|---|
+| Pores | 79% | 88% | 83% |
+| Small, medium and large spots | **43%, 29%, 41%** | 76%, 71%, 75% | 47%, 21%, 6% |
+| Steepness of edges | **100%** | 90% | 59% |
+
 Window trackers followed a flat sign through five made-up clips of 960×540 and 40
 frames, in which its true position is known. The window lies a little inside the sign.
 This is how far its worst corner is off, in pixels:
