@@ -232,9 +232,8 @@ the other tools stay quick while you grade a still frame.
 
 A camera's noise is not the same in dark and bright parts. Crispen measures from the
 picture how it depends on brightness and tells the network, so one strength suits
-most footage: start at 0.15 for light noise and 0.4 for strong noise. Noise in H.264 and
-H.265 files needs more, 0.3 and 0.75, because compression hides part of it from the
-measurement.
+most footage: start at 0.15 for light noise and 0.4 for strong noise. Files in H.264
+and H.265 often need half as much again or more, since compression leaves the noise uneven.
 
 DRUNet's authors trained it on public collections. They include DIV2K, which is
 offered for academic research only. The published network itself carries no such limit.
