@@ -111,8 +111,12 @@ pub enum Op {
     /// One size of texture, on top of the sizes above it. Inputs: this level, one
     /// `u[0]` levels finer, the sizes above it (half the size).
     /// `u = [levels, weights, has sizes above, is the picture]`, `f = [amount, edge]`
-    /// and for the picture `[.., shadows, midtones, highlights, low, high]`.
+    /// and for the picture `[.., shadows, midtones, highlights, low, high]`. With `u[4] = 1`
+    /// the channels are those of [`Op::Opponent`], and behind the weights lie the amount
+    /// and edge of color.
     TextureBand,
+    /// Brightness, and the color differences Cr and Cb of Rec.709.
+    Opponent,
     /// The highest value along a line. `u = [axis, reach]`, `f = [sign]`; the lowest
     /// with a sign of −1.
     Morph,
@@ -2304,16 +2308,19 @@ impl<'a> Builder<'a> {
         // The smallest size is one pixel in HD. In a larger picture it covers what is
         // finer still, and a smaller one does not have it.
         let octave = (self.size()[1] as f32 / 1080.0).log2().round() as i32;
-        let sizes = t.sizes();
+        let (light, color) = (t.sizes(), if t.apart { t.color } else { [0.0; 6] });
         let amount = |level: usize| match level as i32 - octave {
-            ..0 => sizes[0],
-            i => sizes.get(i as usize).copied().unwrap_or(0.0),
+            ..0 => [light[0], color[0]],
+            i => [light, color].map(|s| s.get(i as usize).copied().unwrap_or(0.0)),
         };
-        let mut levels = vec![picture];
         let most = (6 + octave).max(0) as usize;
-        let Some(top) = (0..most).rev().find(|&l| amount(l) != 0.0) else {
+        let Some(top) = (0..most).rev().find(|&l| amount(l) != [0.0; 2]) else {
             return picture;
         };
+        let mut levels = vec![picture];
+        if t.apart {
+            levels[0] = self.pass(Op::Opponent, &[picture], self.size(), &[], &[]);
+        }
         while levels.len() <= top {
             let last = levels[levels.len() - 1];
             let size = self.textures[last];
@@ -2328,15 +2335,21 @@ impl<'a> Builder<'a> {
             // From a finer level the edges are still sharp. The step from the finest one
             // to the next changes nothing that shows.
             let steps = level.saturating_sub(1).min(texture::STEPS);
-            let weights = self.block(texture::WEIGHTS);
+            let weights = self.block(texture::WEIGHTS + 2);
             self.put(weights, &texture::weights(steps));
+            let [light, color] = amount(level);
+            self.put(
+                weights + texture::WEIGHTS,
+                &[color, 0.42 * t.color_strength],
+            );
             let u = [
                 steps,
                 weights,
                 above.is_some() as usize,
                 (level == 0) as usize,
+                t.apart as usize,
             ];
-            let f = [[amount(level), 0.5 * t.strength].as_slice(), &tone].concat();
+            let f = [[light, 0.5 * t.strength].as_slice(), &tone].concat();
             let inputs = [own, levels[level - steps], above.unwrap_or(own)];
             let size = self.textures[own];
             above = Some(self.pass(Op::TextureBand, &inputs, size, &u.map(|v| v as u32), &f));

@@ -759,15 +759,28 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     let bands = d.grade().repair.bands;
     assert!((0.002..0.01).contains(&bands), "{bands}");
     d.click(1043.0, 669.0);
-    d.drag([1094.5, 841.0], [1120.0, 841.0]);
+    d.drag([1094.5, 867.0], [1120.0, 867.0]);
     let coarse = d.grade().texture.coarse;
     assert!((0.4..0.6).contains(&coarse), "{coarse}");
-    d.drag([1100.0, 721.0], [1070.0, 721.0]);
+    d.drag([1100.0, 747.0], [1070.0, 747.0]);
     let t = d.grade().texture;
     assert!((-0.7..-0.4).contains(&t.tiny), "{t:?}");
     assert!((t.coarse - t.tiny - coarse).abs() < 0.01, "{t:?}");
     d.settle();
     d.shot("34-texture");
+    // Color has sizes of its own.
+    d.click(1172.0, 695.0);
+    d.drag([1094.5, 771.0], [1060.0, 771.0]);
+    let with_color = d.grade().texture;
+    assert!(
+        with_color.apart && with_color.color[0] < -0.5,
+        "{with_color:?}"
+    );
+    assert_eq!(with_color.sizes(), t.sizes());
+    d.settle();
+    d.shot("34b-texture-of-color");
+    d.click(990.0, 695.0);
+    assert!(!d.grade().texture.apart);
     // The arrow resets it, and the blur is back behind its name.
     d.click(1206.0, 669.0);
     assert_eq!(d.grade().texture, Default::default());

@@ -493,6 +493,11 @@ fn every_tool_matches_the_reference() {
             (c.repair.bands, c.noise_reduction.luma) = (0.01, 0.2);
             c.noise_reduction.blend = 0.7;
         }),
+        Case::new("texture with color apart", |c| {
+            let t = &mut c.texture;
+            (t.apart, t.fine, t.medium, t.midtones) = (true, 0.7, -0.5, 0.8);
+            (t.color, t.color_strength) = ([-1.0, 0.0, -0.6, 0.0, 0.8, -0.3], 0.3);
+        }),
         Case::new("texture", |c| {
             (c.texture.tiny, c.texture.fine) = (0.6, -0.5);
             (c.texture.medium, c.texture.coarse) = (0.8, -1.0);

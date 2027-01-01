@@ -229,14 +229,17 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 with_alpha(mix3(rgb(c), rgb(smooth), t), c[3])
             }
             Op::Halve => texture::halve(src[0], x, y),
+            Op::Opponent => with_alpha(texture::opponent(at(0)), 1.0),
             Op::TextureBand => {
-                let [steps, weights, above, last, ..] = p.u;
+                let [steps, weights, above, last, apart, ..] = p.u;
                 let own = at(0);
-                let weights = &plan.params[weights as usize..][..texture::WEIGHTS];
+                let block = &plan.params[weights as usize..];
+                let (weights, behind) = block.split_at(texture::WEIGHTS);
+                let color = (apart != 0).then_some([behind[0], behind[1]]);
                 let mut sum = [0.0; 3];
-                if p.f[0] != 0.0 {
+                if p.f[0] != 0.0 || color.is_some_and(|c| c[0] != 0.0) {
                     let how = [p.f[0], p.f[1]];
-                    sum = texture::band(own, src[1], weights, steps, how, [x, y]);
+                    sum = texture::band(own, src[1], weights, steps, how, color, [x, y]);
                 }
                 if above != 0 {
                     let more = texture::double(src[2], x, y);
@@ -244,8 +247,16 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 }
                 if last != 0 {
                     let [_, _, tone @ .., _] = p.f;
-                    let part = texture::tone(dot(LUMA, rgb(own)), tone);
+                    let light = if color.is_some() {
+                        own[0]
+                    } else {
+                        dot(LUMA, rgb(own))
+                    };
+                    let part = texture::tone(light, tone);
                     sum = std::array::from_fn(|c| own[c] + part * sum[c]);
+                    if color.is_some() {
+                        sum = texture::rgb_of(sum);
+                    }
                 }
                 with_alpha(sum, 1.0)
             }

@@ -1090,7 +1090,8 @@ impl App {
             WINDOWS => self.windows(ui, area, &mut c),
             OBJECT => self.object(ui, s, area, &mut c),
             6 => {
-                if let Some(rest) = detail(ui, area, &mut c, &mut self.detail_tool) {
+                let tool = &mut self.detail_tool;
+                if let Some(rest) = detail(ui, area, &mut c, tool, &mut self.texture_color) {
                     self.steady_light(ui, s, rest, &mut c.steady);
                 }
             }
@@ -3767,7 +3768,13 @@ fn slice(ui: &mut Ui, r: Rect, c: &mut ColorSlice) {
 }
 
 /// Returns the room that is left.
-fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<Rect> {
+fn detail(
+    ui: &mut Ui,
+    r: Rect,
+    c: &mut Corrector,
+    tool: &mut usize,
+    texture_color: &mut bool,
+) -> Option<Rect> {
     let mut area = r;
     let mut left = area.take_left(r.w * 0.5 - 10.0);
     area.take_left(20.0);
@@ -3917,7 +3924,7 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
             c.texture = Texture::default();
         }
         right.take_top(4.0);
-        texture(ui, right, &mut c.texture);
+        texture(ui, right, &mut c.texture, texture_color);
         return None;
     }
     if *tool == 2 {
@@ -4106,44 +4113,61 @@ fn camera_shake(ui: &mut Ui, r: Rect, s: &mut CameraShake) {
     }
 }
 
-fn texture(ui: &mut Ui, r: Rect, t: &mut Texture) {
+fn texture(ui: &mut Ui, r: Rect, t: &mut Texture, of_color: &mut bool) {
     let mut r = r;
-    let amount = number(0.0, 1.0, 0.2);
-    ui.slider(
-        r.take_top(24.0),
-        "Strength",
-        "texture.strength",
-        &mut t.strength,
-        &amount,
-    );
+    let row = r.take_top(22.0);
+    let shown = match (t.apart, *of_color) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    };
+    for (i, name) in ["Together", "Brightness", "Color"].into_iter().enumerate() {
+        if ui.toggle(row.column(i, 3, 6.0), name, shown == i) {
+            (t.apart, *of_color) = (i > 0, i == 2);
+        }
+    }
+    r.take_top(4.0);
+    let color = t.apart && *of_color;
+    let (name, strength, home) = match color {
+        true => ("texture.color_strength", &mut t.color_strength, 0.1),
+        false => ("texture.strength", &mut t.strength, 0.2),
+    };
+    let amount = number(0.0, 1.0, home);
+    ui.slider(r.take_top(24.0), "Strength", name, strength, &amount);
     // All sizes move together and keep their differences.
-    let mean = t.sizes().iter().sum::<f32>() / 6.0;
+    let sizes = if color { t.color } else { t.sizes() };
+    let mean = sizes.iter().sum::<f32>() / 6.0;
     let mut all = mean;
     let moved = ui.slider(
         r.take_top(24.0),
         "All sizes",
-        "texture all",
+        if color {
+            "texture all color"
+        } else {
+            "texture all"
+        },
         &mut all,
         &SIGNED,
     );
-    for (label, name, v) in [
-        ("Tiny", "tiny", &mut t.tiny),
-        ("Fine", "fine", &mut t.fine),
-        ("Small", "small", &mut t.small),
-        ("Medium", "medium", &mut t.medium),
-        ("Coarse", "coarse", &mut t.coarse),
-        ("Rough", "rough", &mut t.rough),
-    ] {
+    let light = [
+        &mut t.tiny,
+        &mut t.fine,
+        &mut t.small,
+        &mut t.medium,
+        &mut t.coarse,
+        &mut t.rough,
+    ];
+    let names = ["Tiny", "Fine", "Small", "Medium", "Coarse", "Rough"];
+    let of_size = light.into_iter().zip(&mut t.color);
+    for (i, (label, (light, of_color))) in names.into_iter().zip(of_size).enumerate() {
+        let (v, name) = match color {
+            true => (of_color, format!("texture.color.{i}")),
+            false => (light, format!("texture.{}", label.to_lowercase())),
+        };
         if moved {
             *v = (*v + all - mean).clamp(-1.0, 1.0);
         }
-        ui.slider(
-            r.take_top(24.0),
-            label,
-            &format!("texture.{name}"),
-            v,
-            &SIGNED,
-        );
+        ui.slider(r.take_top(24.0), label, &name, v, &SIGNED);
     }
     r.take_top(4.0);
     let row = r.take_top(24.0);

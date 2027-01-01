@@ -1886,6 +1886,13 @@ params! {
         low: f32 = 0.3,
         /// and where they end.
         high: f32 = 0.7,
+        /// The sizes above change only brightness, and `color` changes colors, such as
+        /// blotches of skin or color noise.
+        apart: bool = false,
+        /// Like `strength`, for differences in color.
+        color_strength: f32 = 0.1,
+        /// The same six sizes, from tiny to rough.
+        color: [f32; 6] = [0.0; 6],
     }
 }
 
@@ -1903,8 +1910,8 @@ impl Texture {
     }
 
     pub fn is_active(&self) -> bool {
-        self.strength > 0.0
-            && self.sizes().iter().any(|&v| v != 0.0)
+        let used = |strength: f32, sizes: [f32; 6]| strength > 0.0 && sizes != [0.0; 6];
+        (used(self.strength, self.sizes()) || self.apart && used(self.color_strength, self.color))
             && [self.shadows, self.midtones, self.highlights]
                 .iter()
                 .any(|&v| v > 0.0)

@@ -81,7 +81,8 @@ and everything runs on the CPU.
 
 - **Primaries** wheels, bars, printer points and log wheels; temperature, tint, contrast, pivot,
   color boost, shadows, highlights, midtone detail; contrast pop by range of brightness;
-  texture in six sizes, softer or stronger, with edges left alone;
+  texture in six sizes, softer or stronger, with edges left alone, for brightness and
+  color together or apart;
   adaptation from one light to another by name, temperature or CIE x and y; HDR zones,
   also your own; RGB mixer
 - **Curves** per channel and luminance, also mirrored; six hue/luma/saturation
@@ -456,7 +457,11 @@ Crispen differs from Resolve on purpose here:
   sizes leaves a difference of 0.0025 on average on a test picture, where the effect is
   about 0.016. Strengthening is about a quarter stronger than in Resolve, which mixes 20
   levels of brightness instead of working for each pixel. Near black the two differ
-  more. Separate controls for color are missing.
+  more.
+- Texture of color alone removes the same as Resolve's Luma/Chroma mode at full amount:
+  91 % of a small colored dot in both. At a quarter of the amount and for differences
+  up to 0.03 it removes more, 64 to 89 % where Resolve removes 47 to 81 %, and it
+  strengthens the faintest ones less. The sizes of color were compared for one size only.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp

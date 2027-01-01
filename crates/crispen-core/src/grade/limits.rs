@@ -31,6 +31,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("texture.highlights", 0.0, 1.0),
     ("texture.low", 0.0, 1.0),
     ("texture.high", 0.0, 1.0),
+    ("texture.color_strength", 0.0, 1.0),
+    ("texture.color", -1.0, 1.0),
     ("texture.*", -1.0, 1.0),
     ("noise_reduction.temporal_frames", 0.0, 5.0),
     ("noise_reduction.radius", 1.0, 5.0),

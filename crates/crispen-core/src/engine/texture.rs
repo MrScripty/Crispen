@@ -8,7 +8,9 @@
 //! faint structure comes out up to four times as strong on some levels as on
 //! others; here every pixel has its own.
 
+use super::point::LUMA;
 use crate::image::Image;
+use crate::math::dot;
 
 /// How far a band reaches in the finest picture it looks at.
 pub const REACH: usize = 22;
@@ -65,7 +67,7 @@ fn change(d: f32, amount: f32, reach: f32) -> f32 {
     if u >= 1.0 {
         return 0.0;
     }
-    if amount < 0.0 {
+    if amount <= 0.0 {
         return d * (u.powf(-4.0 * amount) - 1.0);
     }
     // The faintest differences are noise.
@@ -73,15 +75,26 @@ fn change(d: f32, amount: f32, reach: f32) -> f32 {
     d * (u.powf(-0.9 * amount.powf(0.6)) - 1.0) * (t * (t - 2.0)).powi(2)
 }
 
-/// What a band adds at one pixel. `fine` is `steps` levels finer than `own`.
+/// What a band adds at one pixel. `fine` is `steps` levels finer than `own`. With amount
+/// and reach for `color`, the channels are those of [`opponent`].
 pub fn band(
     own: [f32; 4],
     fine: &Image,
     weights: &[f32],
     steps: u32,
     [amount, reach]: [f32; 2],
+    color: Option<[f32; 2]>,
     [x, y]: [u32; 2],
 ) -> [f32; 3] {
+    let changes = |d: [f32; 3]| {
+        let Some([amount_of_color, reach_of_color]) = color else {
+            return d.map(|d| change(d, amount, reach));
+        };
+        // Both differences in color change by the same share, which keeps hues.
+        let far = (d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+        let share = change(far, amount_of_color, reach_of_color) / far;
+        [change(d[0], amount, reach), d[1] * share, d[2] * share]
+    };
     let side = |p: u32| &weights[(p as usize % 2) * 2 * SIDE..][..2 * SIDE];
     let (across, down) = (side(x), side(y));
     let [x, y] = [x, y].map(|p| (p << steps) as i32 - REACH as i32);
@@ -91,13 +104,28 @@ pub fn band(
             let w = u[0] * v[0] - u[1] * v[1];
             if w != 0.0 {
                 let p = fine.clamped(x + i as i32, y + j as i32);
-                for c in 0..3 {
-                    sum[c] += w * change(p[c] - own[c], amount, reach);
-                }
+                let more = changes([0, 1, 2].map(|c| p[c] - own[c]));
+                sum = [0, 1, 2].map(|c| sum[c] + w * more[c]);
             }
         }
     }
     sum
+}
+
+/// What Cr and Cb of Rec.709 are, as shares of red and blue less the brightness.
+const SPREAD: [f32; 2] = [1.5748, 1.8556];
+
+/// Brightness, and differences in color whose size is about as easy to see.
+pub fn opponent([r, g, b, _]: [f32; 4]) -> [f32; 3] {
+    let y = dot(LUMA, [r, g, b]);
+    [y, (r - y) / SPREAD[0], (b - y) / SPREAD[1]]
+}
+
+/// And back.
+pub fn rgb_of([y, red, blue]: [f32; 3]) -> [f32; 3] {
+    let (r, b) = (red * SPREAD[0], blue * SPREAD[1]);
+    let g = -(LUMA[0] * r + LUMA[2] * b) / LUMA[1];
+    [y + r, y + g, y + b]
 }
 
 /// The next coarser level of a pyramid.
