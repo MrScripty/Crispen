@@ -2555,6 +2555,8 @@ params! {
         peak_nits: f32 = 1000.0,
         /// Bring colors that the new space does not hold back inside. Only for displays.
         gamut_compress: bool = true,
+        /// Use only colors of this smaller gamut, like `p3-d65` in a Rec.2020 display space.
+        gamut_limit: Option<Gamut> = None,
     }
 }
 

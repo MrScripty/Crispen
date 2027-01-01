@@ -535,11 +535,12 @@ methods! {
 
     /// See a frame as an image. `view` is `final`, `ungraded`, or for one node: `node` (its output), `matte` (its key in grey) or `highlight` (what it affects). `compare` puts the ungraded frame on the left. `region` [x, y, width, height] in fractions zooms in. HDR and scene-referred outputs are shown rendered for sRGB.
     read view_frame(ViewFrame) = view_frame;
-    /// Exposure and color statistics of the finished frame per channel (red, green, blue, luma): percentiles, clipping, and the direction and strength of any color cast.
+    /// Exposure and color statistics of the finished frame per channel (red, green, blue, luma): percentiles, clipping, the direction and strength of any color cast, and the share of pixels with colors `outside` of Rec.709 and P3.
     read measure_frame(FrameOnly) = |s, p| {
         let f = s.render(p.clip, p.frame, &FrameOptions::fit(1920, 1920))?;
-        let stats = s.scopes(&f)?.statistics();
-        let mut v = serde_json::to_value(stats).expect("plain data");
+        let scopes = s.scopes(&f)?;
+        let mut v = serde_json::to_value(scopes.statistics()).expect("plain data");
+        v["outside"] = json!({"rec709": scopes.outside(Gamut::Rec709), "p3-d65": scopes.outside(Gamut::P3D65)});
         v["channels"] = json!(["red", "green", "blue", "luma"]);
         v["encoding"] = s.project().color.output.space.id().into();
         data(v)
@@ -1058,6 +1059,9 @@ params! {
         peak_nits: Option<f32>,
         /// Ease out-of-gamut colors in rather than clipping them.
         gamut_compress: Option<bool>,
+        /// Use only colors of a smaller gamut than the output's, for example `p3-d65` in
+        /// `rec2100-pq`, as streaming services ask for; empty to stop.
+        gamut_limit: Option<String>,
         /// Name of a LUT that replaces the output transform; empty to stop.
         output_lut: Option<String>,
     }
@@ -1615,6 +1619,16 @@ fn set_color_management(s: &mut Session, p: ColorManagement) -> Outcome {
         })
     });
     let tone_map = tone_map.transpose()?;
+    let gamut_limit = match p.gamut_limit.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(id) => {
+            let found = Gamut::ALL.iter().find(|g| g.id() == id);
+            Some(Some(
+                *found.ok_or_else(|| invalid(format!("unknown gamut `{id}`")))?,
+            ))
+        }
+    };
     if let Some(name) = p.output_lut.as_deref().filter(|n| !n.is_empty())
         && s.luts().get(name).is_none()
     {
@@ -1626,6 +1640,7 @@ fn set_color_management(s: &mut Session, p: ColorManagement) -> Outcome {
         c.output.space = output.unwrap_or(c.output.space);
         c.output.tone_map = tone_map.unwrap_or(c.output.tone_map);
         c.output.peak_nits = p.peak_nits.unwrap_or(c.output.peak_nits);
+        c.output.gamut_limit = gamut_limit.unwrap_or(c.output.gamut_limit);
         c.output.gamut_compress = p.gamut_compress.unwrap_or(c.output.gamut_compress);
         if let Some(name) = p.output_lut {
             c.output_lut = Some(name).filter(|n| !n.is_empty());

@@ -616,6 +616,14 @@ fn every_tool_matches_the_reference() {
                 ..Default::default()
             });
         })),
+        as_it_is(Case::new("transform with the colors of P3", |c| {
+            c.transform = Some(SpaceTransform {
+                from: Some(ColorSpace::ACESCG),
+                to: Some("rec2100-pq".parse().unwrap()),
+                gamut_limit: Some(Gamut::P3D65),
+                ..Default::default()
+            });
+        })),
         as_it_is(Case::new("transform with ACES 2", |c| {
             c.color_space = Some(ColorSpace::ACESCG);
             c.blur.blur = [0.01; 3];

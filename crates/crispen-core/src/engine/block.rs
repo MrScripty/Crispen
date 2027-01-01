@@ -171,7 +171,7 @@ block! {
     output, "O" {
         TL_TF: 9, TONE: 1, TO_RENDER: 9, SCALE: 4, TO_DISPLAY: 9,
         COMPRESS: 1, PEAK: 1, TABLE: 1, SURROUND: 1, ODT_SAT: 1, NITS: 1,
-        AP0_TO_AP1: 9, TF: 9, CLAMP: 1, BYPASS: 1,
+        AP0_TO_AP1: 9, TF: 9, CLAMP: 1, LIMIT: 1, FROM_LIMIT: 9, BYPASS: 1,
         LUT: 1, LUT_SIZE: 1, BARS: 2, EDGE: 8,
     }
 }

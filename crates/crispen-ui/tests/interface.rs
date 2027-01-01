@@ -314,6 +314,24 @@ fn every_panel_draws_and_edits_reach_the_project() {
     d.shell.app.primary = 6;
     d.shot("02-6-space");
 
+    // For HDR the colors of P3 can be chosen, and the peak.
+    let clip = d.shell.app.clip.unwrap();
+    {
+        let mut s = lock(&d.session);
+        let patch = serde_json::json!({"transform": {"to": "rec2100-pq"}});
+        s.set_params(Target::clip(clip), 1, &patch, None).unwrap();
+    }
+    d.settle();
+    d.click(410.0, 874.0);
+    d.shot("02-6-limit");
+    d.click(410.0, 935.0);
+    d.settle();
+    let limit = |d: &Desk| d.grade().transform.and_then(|t| t.gamut_limit);
+    d.shot("02-6-limited");
+    assert_eq!(limit(&d), Some(crispen::core::color::Gamut::P3D65));
+    assert!(lock(&d.session).undo() && lock(&d.session).undo());
+    d.settle();
+
     // From the light of a bulb to a temperature. The list opens upward.
     d.click(85.0, 825.0);
     d.shot("02-6-lights");
@@ -1597,6 +1615,7 @@ fn hdr_pictures_reach_the_screen_at_their_own_brightness() {
                     tone_map: ToneMap::None,
                     peak_nits: 1000.0,
                     gamut_compress: false,
+                    gamut_limit: None,
                 };
                 Ok(())
             })
