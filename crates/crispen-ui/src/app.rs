@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crispen::core::color::{
     Aces1Peak, Aces2Limit, ColorSpace, Gamut, OutputTransform, PRESETS, ToneMap, Transfer,
 };
-use crispen::core::grade::animate::{at_frame, get_param};
+use crispen::core::grade::animate::{at_frame, get_param, set_param};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SCRIPT};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{StillFormat, VideoFormat};
@@ -21,13 +21,17 @@ use crispen::{
 use crispen_rpc::{Server, Shared};
 
 use crate::gfx::{Align, Draw, HDR_FORMAT, Inputs, Light, Measured, Painter, Rect, rect};
+use crate::surface::{Access, Balance, Command, Event, Job, Move, Range, SELECTED, Surface};
 use crate::theme::*;
 use crate::thumbs::{Subject, Thumbs};
-use crate::ui::{Cursor, Input, Key, Response, State, Ui, id, number};
+use crate::ui::{Asked, Cursor, Input, Key, Mods, Response, State, Ui, What, id, number};
 use crate::viewer::{Picker, Viewer};
 
 /// The tab on the left that only 3D scenes have.
 const SCENE_TAB: usize = 4;
+
+/// The tab of control surfaces beside the scopes.
+pub(crate) const SURFACE: usize = 2;
 
 /// When the next frame is needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,6 +225,8 @@ pub struct App {
     pub(crate) look: (u64, u64),
     pub quit: bool,
     pub hdr: Hdr,
+    /// Knobs and buttons outside of the computer.
+    pub surface: Surface,
     pub(crate) now: f64,
 }
 
@@ -353,6 +359,7 @@ impl App {
             look: (u64::MAX, 0),
             quit: false,
             hdr: Hdr::default(),
+            surface: Surface::default(),
             now: 0.0,
         }
     }
@@ -1060,10 +1067,7 @@ impl App {
         }
         let row = r.take_top(26.0);
         if ui.button_if(row.column(0, 3, 6.0), "Grab", self.clip.is_some()) {
-            self.act(|a, s| {
-                a.still = Some(s.grab_still(a.clip.unwrap_or_default(), a.frame, None)?);
-                Ok(())
-            });
+            self.grab_still();
         }
         let chosen = self.still;
         if ui.button_if(
@@ -1917,68 +1921,71 @@ impl App {
             return;
         }
         for (k, m) in ui.i.keys.clone() {
-            match (k, m.ctrl, m.shift, m.alt) {
-                (Key::Char('z'), true, false, _) => drop(s.undo()),
-                (Key::Char('z'), true, true, _) | (Key::Char('y'), true, ..) => drop(s.redo()),
-                (Key::Char('s'), true, false, _) => self.act(|a, s| a.save(s)),
-                (Key::Char('s'), true, true, _) => {
-                    self.ask(Ask::SaveProject, "untitled.crispen".into())
-                }
-                (Key::Char('o'), true, ..) => self.ask(Ask::OpenProject, String::new()),
-                (Key::Char('i'), true, ..) => self.ask(Ask::Import, String::new()),
-                (Key::Char('c'), true, ..) => self.copy_node(),
-                (Key::Char('v'), true, ..) => self.paste_node(),
-                (Key::Char('n'), true, ..) => self.leave(s, Leaving::New),
-                (Key::Char('q'), true, ..) => self.leave(s, Leaving::Quit),
-                (Key::Char('d'), true, ..) => self.toggle_node(),
-                (Key::Char('g'), true, ..) => self.make_compound(),
-                (Key::Char('d'), false, true, _) => self.viewer.bypass ^= true,
-                (Key::Char('h'), false, true, _) => self.viewer.toggle_highlight(),
-                (Key::Char('f'), false, true, _) => self.viewer.fit(),
-                (Key::Char('s'), _, _, true) => self.add_node(NodePlacement::After),
-                (Key::Char('p'), _, _, true) => self.add_node(NodePlacement::Parallel),
-                (Key::Char('l'), _, _, true) => self.add_node(NodePlacement::Layer),
-                (Key::Char('o'), _, _, true) => self.add_node(NodePlacement::Outside),
-                (Key::Char('i'), false, false, false) => self.trim(Some(End::In)),
-                (Key::Char('o'), false, false, false) => self.trim(Some(End::Out)),
-                (Key::Char('x'), _, _, true) => self.trim(None),
-                (Key::Space, ..) => self.toggle_play(used),
-                (Key::Left, ..) => {
-                    let to = self.frame.saturating_sub(if m.shift { 10 } else { 1 });
-                    self.go(to.max(used[0]))
-                }
-                (Key::Right, ..) => {
-                    self.go((self.frame + if m.shift { 10 } else { 1 }).min(used[1]))
-                }
-                (Key::Home, ..) => self.go(used[0]),
-                (Key::End, ..) => self.go(used[1]),
-                (Key::Up | Key::Down, ..) => {
-                    let clips = &s.project().clips;
-                    let at = clips
-                        .iter()
-                        .position(|c| Some(c.id) == self.clip)
-                        .unwrap_or(0);
-                    let to = if k == Key::Up {
-                        at.saturating_sub(1)
-                    } else {
-                        (at + 1).min(clips.len().saturating_sub(1))
-                    };
-                    if let Some(c) = clips.get(to) {
-                        self.select_clip(c.id);
-                    }
-                }
-                (Key::Escape, ..) => {
-                    self.viewer.picker = Picker::None;
-                    self.leaving = None;
-                    self.lightbox = false;
-                    self.tracking = None;
-                    self.steadying = None;
-                    self.metering = None;
-                    self.searching = None;
-                    self.cutting = None;
-                }
-                _ => {}
+            self.press(s, k, m, used);
+        }
+    }
+
+    fn press(&mut self, s: &mut Session, k: Key, m: Mods, used: [u32; 2]) {
+        match (k, m.ctrl, m.shift, m.alt) {
+            (Key::Char('z'), true, false, _) => drop(s.undo()),
+            (Key::Char('z'), true, true, _) | (Key::Char('y'), true, ..) => drop(s.redo()),
+            (Key::Char('s'), true, false, _) => self.act(|a, s| a.save(s)),
+            (Key::Char('s'), true, true, _) => {
+                self.ask(Ask::SaveProject, "untitled.crispen".into())
             }
+            (Key::Char('o'), true, ..) => self.ask(Ask::OpenProject, String::new()),
+            (Key::Char('i'), true, ..) => self.ask(Ask::Import, String::new()),
+            (Key::Char('c'), true, ..) => self.copy_node(),
+            (Key::Char('v'), true, ..) => self.paste_node(),
+            (Key::Char('n'), true, ..) => self.leave(s, Leaving::New),
+            (Key::Char('q'), true, ..) => self.leave(s, Leaving::Quit),
+            (Key::Char('d'), true, ..) => self.toggle_node(),
+            (Key::Char('g'), true, ..) => self.make_compound(),
+            (Key::Char('d'), false, true, _) => self.viewer.bypass ^= true,
+            (Key::Char('h'), false, true, _) => self.viewer.toggle_highlight(),
+            (Key::Char('f'), false, true, _) => self.viewer.fit(),
+            (Key::Char('s'), _, _, true) => self.add_node(NodePlacement::After),
+            (Key::Char('p'), _, _, true) => self.add_node(NodePlacement::Parallel),
+            (Key::Char('l'), _, _, true) => self.add_node(NodePlacement::Layer),
+            (Key::Char('o'), _, _, true) => self.add_node(NodePlacement::Outside),
+            (Key::Char('i'), false, false, false) => self.trim(Some(End::In)),
+            (Key::Char('o'), false, false, false) => self.trim(Some(End::Out)),
+            (Key::Char('x'), _, _, true) => self.trim(None),
+            (Key::Space, ..) => self.toggle_play(used),
+            (Key::Left, ..) => {
+                let to = self.frame.saturating_sub(if m.shift { 10 } else { 1 });
+                self.go(to.max(used[0]))
+            }
+            (Key::Right, ..) => self.go((self.frame + if m.shift { 10 } else { 1 }).min(used[1])),
+            (Key::Home, ..) => self.go(used[0]),
+            (Key::End, ..) => self.go(used[1]),
+            (Key::Up | Key::Down, ..) => {
+                let clips = &s.project().clips;
+                let at = clips
+                    .iter()
+                    .position(|c| Some(c.id) == self.clip)
+                    .unwrap_or(0);
+                let to = if k == Key::Up {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(clips.len().saturating_sub(1))
+                };
+                if let Some(c) = clips.get(to) {
+                    self.select_clip(c.id);
+                }
+            }
+            (Key::Escape, ..) => {
+                self.viewer.picker = Picker::None;
+                self.leaving = None;
+                self.lightbox = false;
+                self.tracking = None;
+                self.steadying = None;
+                self.metering = None;
+                self.searching = None;
+                self.cutting = None;
+                self.surface.stop_learning();
+            }
+            _ => {}
         }
     }
 
@@ -2053,29 +2060,348 @@ impl App {
         });
     }
 
-    /// Keyframe commands for a right-clicked parameter.
-    fn parameter_menu(&mut self, ui: &mut Ui, on_effect: bool) {
-        let menu = id("parameter");
-        if let Some(path) = &ui.s.context {
-            let known = on_effect
-                || path.starts_with("windows.")
-                || get_param(&Corrector::default(), path).is_ok();
-            if !known {
-                ui.s.context = None;
-            } else if ui.i.pressed[1] {
-                ui.open_menu(
-                    menu,
-                    &[
-                        "Add keyframe here",
-                        "Remove keyframe here",
-                        "Remove all keyframes",
-                    ],
-                );
+    /// Do what was asked for with the knobs and buttons of control surfaces.
+    fn use_surface(&mut self, s: &mut Session, shift: bool, used: [u32; 2]) {
+        let events = match self.surface.take() {
+            Ok(e) => e,
+            Err(e) => return self.say(e),
+        };
+        // Everything turned since the last frame is one change.
+        let mut change: Option<(Corrector, Corrector)> = None;
+        for e in events {
+            let fine = shift || self.surface.fine;
+            match e {
+                Event::Assigned(a) => {
+                    self.say(format!("{}: {}", a.control.name(), a.job.name()));
+                }
+                Event::Turned(Job::Scrub, by) => {
+                    self.store(s, change.take());
+                    let [first, last] = used.map(|f| f as f32);
+                    let range = Range {
+                        min: first,
+                        max: last,
+                        speed: 0.5,
+                    };
+                    let at = self
+                        .surface
+                        .turn("frame", self.frame as f32, by, &range, fine);
+                    self.go(at.round().clamp(first, last) as u32);
+                }
+                Event::Pressed(Job::Press(c)) => {
+                    self.store(s, change.take());
+                    self.run(s, c, used);
+                }
+                Event::Turned(job, by) => self.change(s, &mut change, &job, Some((by, fine))),
+                Event::Pressed(job) => self.change(s, &mut change, &job, None),
             }
         }
-        let (Some(choice), Some(path)) = (ui.chosen(menu), ui.s.context.clone()) else {
+        self.store(s, change);
+    }
+
+    fn store(&mut self, s: &mut Session, change: Option<(Corrector, Corrector)>) {
+        if let Some((shown, next)) = change
+            && shown != next
+        {
+            let merge = self.surface.step_name();
+            self.commit(s, &shown, next, Some(merge));
+        }
+    }
+
+    /// Turn or reset a parameter or wheel of the selected node.
+    fn change(
+        &mut self,
+        s: &Session,
+        change: &mut Option<(Corrector, Corrector)>,
+        job: &Job,
+        by: Option<(Move, bool)>,
+    ) {
+        if change.is_none() {
+            *change = self.shown(&s.snapshot()).map(|c| (c.clone(), c));
+        }
+        let Some((_, c)) = change else { return };
+        self.surface.step(job, self.now);
+        let path = match job {
+            Job::Turn { path, .. } | Job::Reset { path, .. } => {
+                if path.contains(SELECTED) && c.windows.is_empty() {
+                    return self.say("This node has no window");
+                }
+                path.replace(SELECTED, &self.window.to_string())
+            }
+            Job::Wheel { path, .. } | Job::Center { path } => path.clone(),
+            Job::Scrub | Job::Press(_) => return,
+        };
+        let done = match (job, by) {
+            (Job::Turn { range, .. }, Some((by, fine))) => get_param(c, &path).and_then(|v| {
+                let v = self.surface.turn(&path, v, by, range, fine);
+                set_param(c, &path, v)?;
+                let now = get_param(c, &path)?;
+                self.surface.turned(&path, now, v);
+                Ok(())
+            }),
+            (Job::Reset { value, .. }, _) => set_param(c, &path, *value),
+            (Job::Wheel { axis, reach, .. }, Some((by, fine))) => {
+                Balance::of(c, &path).and_then(|mut b| {
+                    let range = Range {
+                        min: -reach,
+                        max: *reach,
+                        speed: reach / 120.0,
+                    };
+                    b.at[*axis] = by.apply(b.at[*axis], &range, fine);
+                    b.put(c, &path, *reach)
+                })
+            }
+            (Job::Center { .. }, _) => Balance::of(c, &path).and_then(|mut b| {
+                b.at = [0.0; 2];
+                b.put(c, &path, 1.0)
+            }),
+            _ => Ok(()),
+        };
+        if let Err(e) = done {
+            self.say(e);
+        }
+    }
+
+    fn run(&mut self, s: &mut Session, c: Command, used: [u32; 2]) {
+        let [ctrl, shift, alt] = [0, 1, 2].map(|i| Mods {
+            ctrl: i == 0,
+            shift: i == 1,
+            alt: i == 2,
+        });
+        let none = Mods::default();
+        let (key, mods) = match c {
+            // Held rather than pressed; the surface takes care of it.
+            Command::Fine => return,
+            Command::PreviousNode => return self.next_node(s, false),
+            Command::NextNode => return self.next_node(s, true),
+            Command::ResetNode => {
+                let node = self.node;
+                return self.act(move |a, s| match a.target() {
+                    Some(t) => s.edit_node(t, node, None, |c| *c = Corrector::default()),
+                    None => Ok(()),
+                });
+            }
+            Command::AutoColor => {
+                let (node, frame) = (self.node, self.frame);
+                return self
+                    .act(move |a, s| a.target().map_or(Ok(()), |t| s.auto_color(t, node, frame)));
+            }
+            Command::GrabStill => return self.grab_still(),
+            Command::Undo => (Key::Char('z'), ctrl),
+            Command::Redo => (Key::Char('y'), ctrl),
+            Command::Save => (Key::Char('s'), ctrl),
+            Command::CopyNode => (Key::Char('c'), ctrl),
+            Command::PasteNode => (Key::Char('v'), ctrl),
+            Command::NodeOnOff => (Key::Char('d'), ctrl),
+            Command::Play => (Key::Space, none),
+            Command::PreviousFrame => (Key::Left, none),
+            Command::NextFrame => (Key::Right, none),
+            Command::FirstFrame => (Key::Home, none),
+            Command::LastFrame => (Key::End, none),
+            Command::PreviousClip => (Key::Up, none),
+            Command::NextClip => (Key::Down, none),
+            Command::AddNode => (Key::Char('s'), alt),
+            Command::AddParallel => (Key::Char('p'), alt),
+            Command::AddLayer => (Key::Char('l'), alt),
+            Command::AddOutside => (Key::Char('o'), alt),
+            Command::Bypass => (Key::Char('d'), shift),
+            Command::Highlight => (Key::Char('h'), shift),
+            Command::Fit => (Key::Char('f'), shift),
+        };
+        self.press(s, key, mods, used);
+    }
+
+    /// Select the node after or before this one, from left to right.
+    fn next_node(&mut self, s: &Session, forward: bool) {
+        let p = s.snapshot();
+        let Some(g) = self.target().and_then(|t| p.grade(t).ok()) else {
             return;
         };
+        let mut nodes: Vec<_> = g.graph.nodes.iter().filter(|n| n.id != INPUT).collect();
+        nodes.sort_by(|a, b| {
+            let [a, b] = [a, b].map(|n| n.position);
+            a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+        });
+        let at = nodes.iter().position(|n| n.id == self.node).unwrap_or(0);
+        let to = if forward {
+            (at + 1).min(nodes.len().saturating_sub(1))
+        } else {
+            at.saturating_sub(1)
+        };
+        if let Some(n) = nodes.get(to) {
+            self.node = n.id;
+            self.viewer.picker = Picker::None;
+        }
+    }
+
+    fn grab_still(&mut self) {
+        self.act(|a, s| {
+            if let Some(clip) = a.clip {
+                a.still = Some(s.grab_still(clip, a.frame, None)?);
+            }
+            Ok(())
+        });
+    }
+
+    /// What the connected surfaces do, and giving them more to do.
+    pub(crate) fn surface_panel(&mut self, ui: &mut Ui, r: Rect) {
+        let mut r = r;
+        let devices = self.surface.devices();
+        let line = r.take_top(20.0);
+        if devices.is_empty() {
+            ui.note(line, "No MIDI control surface is connected.", Align::Left);
+        } else {
+            let names: Vec<String> = (devices.into_iter())
+                .map(|(name, access)| match access {
+                    Access::Open => name,
+                    Access::Waiting => format!("{name} (in use by another program)"),
+                    Access::Refused(why) => format!("{name} ({why})"),
+                })
+                .collect();
+            ui.note(
+                line,
+                &format!("Connected: {}", names.join(", ")),
+                Align::Left,
+            );
+        }
+        r.take_top(4.0);
+        let mut row = r.take_top(26.0);
+        if let Some(job) = self.surface.learning() {
+            let what = if job.needs_button() {
+                format!("Press the button for: {}", job.name())
+            } else {
+                format!("Turn the knob slowly to the right for: {}", job.name())
+            };
+            if ui.button(row.take_right(70.0), "Cancel") {
+                self.surface.stop_learning();
+            }
+            row.take_right(8.0);
+            ui.d.fill(row, 4.0, ACCENT_DARK);
+            let words = rect(row.x + 8.0, row.y, row.w - 16.0, row.h);
+            ui.d.text(words, &what, NORMAL, BRIGHT, Align::Left);
+        } else {
+            let options = || {
+                let all = Command::ALL.iter();
+                all.map(|c| c.name().to_owned()).collect()
+            };
+            let button = row.column(0, 2, 8.0);
+            if let Some(i) = ui.dropdown(button, "surface button", "Assign a button", options, None)
+            {
+                self.surface.learn(Job::Press(Command::ALL[i]));
+            }
+            if ui.button(row.column(1, 2, 8.0), "Assign a knob to the frames") {
+                self.surface.learn(Job::Scrub);
+            }
+        }
+        r.take_top(6.0);
+        let list = self.surface.assignments();
+        if list.is_empty() {
+            let text = "Right-click a number or a color wheel to give it a knob.";
+            return ui.note(r.take_top(20.0), text, Align::Left);
+        }
+        let mut gone = None;
+        let offset = ui.scroll("surface", r, list.len() as f32 * 24.0);
+        ui.d.push_clip(r);
+        for (i, a) in list.iter().enumerate() {
+            let mut row = rect(r.x, r.y + i as f32 * 24.0 - offset, r.w, 24.0);
+            if row.bottom() < r.y || row.y > r.bottom() {
+                continue;
+            }
+            row.take_right(8.0);
+            if ui.button(row.take_right(54.0).inset(2.0), "Forget") {
+                gone = Some(i);
+            }
+            let control = row.take_left(row.w * 0.5);
+            ui.d.text(control, &a.control.name(), SMALL, DIM, Align::Left);
+            ui.d.text(row, &a.job.name(), SMALL, TEXT, Align::Left);
+        }
+        ui.d.pop_clip();
+        if let Some(i) = gone
+            && let Err(e) = self.surface.forget(i)
+        {
+            self.say(e);
+        }
+    }
+
+    /// Commands for a right-clicked color wheel.
+    fn wheel_menu(&mut self, ui: &mut Ui) {
+        let menu = id("color wheel");
+        let Some(Asked {
+            path,
+            what: What::Wheel(reach),
+        }) = ui.s.context.clone()
+        else {
+            return;
+        };
+        if ui.i.pressed[1] {
+            ui.open_menu(
+                menu,
+                &[
+                    "Left and right with a knob",
+                    "Up and down with a knob",
+                    "Reset with a button",
+                ],
+            );
+        }
+        let Some(choice) = ui.chosen(menu) else {
+            return;
+        };
+        ui.s.context = None;
+        self.info = SURFACE;
+        self.surface.learn(match choice {
+            axis @ (0 | 1) => Job::Wheel { path, axis, reach },
+            _ => Job::Center { path },
+        });
+    }
+
+    /// Commands for a right-clicked parameter.
+    fn parameter_menu(&mut self, ui: &mut Ui, on_effect: bool) {
+        self.wheel_menu(ui);
+        let menu = id("parameter");
+        let Some(Asked {
+            path,
+            what: What::Number(n),
+        }) = ui.s.context.clone()
+        else {
+            return;
+        };
+        let ours = path.starts_with("windows.") || get_param(&Corrector::default(), &path).is_ok();
+        if !ours && !on_effect {
+            ui.s.context = None;
+            return;
+        }
+        if ui.i.pressed[1] {
+            let options = [
+                "Add keyframe here",
+                "Remove keyframe here",
+                "Remove all keyframes",
+                "Turn with a knob",
+                "Reset with a button",
+            ];
+            // Plug-ins differ too much for a knob that works on any node.
+            ui.open_menu(menu, &options[..if on_effect { 3 } else { 5 }]);
+        }
+        let Some(choice) = ui.chosen(menu) else {
+            return;
+        };
+        if choice > 2 {
+            ui.s.context = None;
+            self.info = SURFACE;
+            let path = match path
+                .strip_prefix("windows.")
+                .and_then(|p| p.split_once('.'))
+            {
+                Some((_, rest)) => format!("windows.{SELECTED}.{rest}"),
+                None => path,
+            };
+            self.surface.learn(if choice == 3 {
+                let range = Range::from(&n);
+                Job::Turn { path, range }
+            } else {
+                let value = n.neutral;
+                Job::Reset { path, value }
+            });
+            return;
+        }
         ui.s.context = None;
         self.act(move |a, s| {
             let Some(t) = a.target() else { return Ok(()) };
@@ -2329,6 +2655,7 @@ impl Shell {
                         .collect()
                 });
         app.keys(&mut ui, s, used);
+        app.use_surface(s, input.mods.shift, used);
         app.toolbar(&mut ui, s, r.take_top(34.0));
         if app.leaving.is_some() {
             app.leaving_bar(&mut ui, s, r.take_top(34.0));

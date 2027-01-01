@@ -173,6 +173,17 @@ impl Desk {
         self.frame();
         self.frame();
     }
+    /// Right-click, and choose from the menu of `count` lines.
+    fn choose(&mut self, at: [f32; 2], count: usize, line: usize) {
+        self.input.mouse = at;
+        self.frame();
+        self.button(1, true);
+        self.button(1, false);
+        let height = count as f32 * 24.0 + 8.0;
+        let below = SIZE[1] as f32 - at[1] - 6.0;
+        let top = at[1] + if height <= below { 2.0 } else { -2.0 - height };
+        self.click(at[0] + 42.0, top + 4.0 + 24.0 * line as f32 + 12.0);
+    }
     fn drag(&mut self, from: [f32; 2], to: [f32; 2]) {
         self.input.time += 1.0;
         self.input.mouse = from;
@@ -1437,11 +1448,7 @@ fn sequences_play_track_and_animate() {
 
     // Key a parameter from its context menu, move on, and change it.
     d.key(Key::Home, Mods::default());
-    d.input.mouse = [398.0, 957.0];
-    d.frame();
-    d.button(1, true);
-    d.button(1, false);
-    d.click(440.0, 957.0 - 2.0 - 80.0 + 4.0 + 12.0);
+    d.choose([398.0, 957.0], 5, 0);
     d.key(Key::End, Mods::default());
     d.drag([398.0, 957.0], [498.0, 957.0]);
     let keys = lock(&d.session).project().clips[0]
@@ -1470,6 +1477,92 @@ fn sequences_play_track_and_animate() {
     d.key(Key::Space, Mods::default());
     (0..12).for_each(|_| d.frame());
     assert!(d.shell.app.frame > 2, "playing");
+}
+
+#[test]
+fn knobs_and_buttons_of_a_surface_grade() {
+    let Some(mut d) = Desk::new("surface") else {
+        return;
+    };
+    let files: Vec<_> = (1..=12)
+        .map(|i| exr(&d.dir, &format!("shot.{i:04}.exr"), 0.0))
+        .collect();
+    d.import(&files);
+    let file = d.dir.join("surface.json");
+    d.shell.app.surface.open(file.clone()).unwrap();
+    let saturation = |d: &Desk| d.grade().primaries.saturation;
+    let undo = |d: &Desk| lock(&d.session).undo();
+
+    // An endless knob for the saturation, from the menu of its number.
+    d.choose([398.0, 957.0], 5, 3);
+    assert_eq!(d.shell.app.info, 2);
+    d.shot("23-surface-learning");
+    d.shell.app.surface.feed("desk", &[0xb0, 16, 1, 16, 1]);
+    d.frame();
+    assert_eq!(saturation(&d), 1.0, "finding the knob changes nothing");
+    for _ in 0..10 {
+        d.shell.app.surface.feed("desk", &[0xb0, 16, 2]);
+        d.frame();
+    }
+    let turned = saturation(&d);
+    assert!(turned > 1.02 && turned < 1.3, "{turned}");
+    // All of it is one step. After a pause, another begins.
+    d.input.time += 2.0;
+    d.shell.app.surface.feed("desk", &[0xb0, 16, 127]);
+    d.frame();
+    assert!(saturation(&d) < turned);
+    assert!(undo(&d));
+    assert_eq!(saturation(&d), turned);
+    assert!(undo(&d));
+    assert_eq!(saturation(&d), 1.0);
+
+    // Its button puts the number back.
+    d.shell.app.surface.feed("desk", &[0xb0, 16, 20]);
+    d.frame();
+    d.choose([398.0, 957.0], 5, 4);
+    d.shell.app.surface.feed("desk", &[0x90, 32, 127, 32, 0]);
+    d.frame();
+    assert!(saturation(&d) > 1.0);
+    d.shell.app.surface.feed("desk", &[0x90, 32, 127, 32, 0]);
+    d.frame();
+    assert_eq!(saturation(&d), 1.0);
+
+    // Two knobs are the ball of a color wheel.
+    for (line, knob) in [(0, 17), (1, 18)] {
+        d.choose([120.0, 800.0], 3, line);
+        d.shell.app.surface.feed("desk", &[0xb0, knob, 1, knob, 1]);
+        d.frame();
+    }
+    d.shell
+        .app
+        .surface
+        .feed("desk", &[0xb0, 17, 3, 18, 2, 17, 3]);
+    d.frame();
+    let lift = d.grade().primaries.lift;
+    assert!(lift.r > 0.0 && lift.g > lift.b, "{lift:?}");
+    assert!((lift.r + lift.g + lift.b).abs() < 1e-6, "{lift:?}");
+    assert!(undo(&d));
+    assert_eq!(d.grade(), Corrector::default(), "both are one step");
+
+    // A wheel moves through the clip, a button plays.
+    d.shell.app.info = 2;
+    d.frame();
+    d.click(1560.0, 694.0);
+    d.shell.app.surface.feed("desk", &[0xb0, 60, 1, 60, 1]);
+    d.frame();
+    d.shell.app.surface.feed("desk", &[0xb0, 60, 1, 60, 4]);
+    d.frame();
+    assert_eq!(d.shell.app.frame, 5);
+    d.shell.app.surface.feed("desk", &[0xb0, 60, 127]);
+    d.frame();
+    assert_eq!(d.shell.app.frame, 4);
+    d.shot("24-surface");
+
+    let jobs = d.shell.app.surface.assignments().len();
+    assert_eq!(jobs, 5);
+    let mut again = crispen_ui::surface::Surface::default();
+    again.open(file).unwrap();
+    assert_eq!(again.assignments(), d.shell.app.surface.assignments());
 }
 
 #[test]

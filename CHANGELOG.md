@@ -17,3 +17,5 @@ The first version with packages to install, for Linux on x86_64.
   stills. **Measure** and `measure_noise` find the strength that a shot needs.
 - **Auto color** keeps what is plausible: fog, night and stage lights stay what they are,
   and other pictures come out nearer to a good exposure than before.
+- **MIDI control surfaces** on Linux: right-click a number or a color wheel to give it a
+  knob, and assign buttons in the new *Surface* tab.

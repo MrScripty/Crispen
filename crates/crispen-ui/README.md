@@ -6,6 +6,7 @@ The desktop application. Optional: no other crate depends on it.
 
 - The window, and a small immediate-mode toolkit drawn with wgpu (`gfx.rs`, `ui.rs`)
 - Viewer, node graph, palettes, curves, scopes, stills and export panels
+- MIDI control surfaces (`surface.rs`): devices are read as files in `/dev/snd`, without a library. `CRISPEN_MIDI=path` adds a file or pipe, for tests without a device
 
 ## Invariants
 

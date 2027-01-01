@@ -83,6 +83,22 @@ pub fn get_param(c: &Corrector, path: &str) -> Result<f32, ParamError> {
         .ok_or_else(|| ParamError::NotANumber(path.into()))
 }
 
+/// Set a numeric parameter by path. What a tool cannot take becomes the nearest it can.
+pub fn set_param(c: &mut Corrector, path: &str, value: f32) -> Result<(), ParamError> {
+    let mut v = to_value(c);
+    let slot = locate(&mut v, path).ok_or_else(|| ParamError::UnknownPath(path.into()))?;
+    if !slot.is_number() {
+        return Err(ParamError::NotANumber(path.into()));
+    }
+    let value = match limits::limits(path) {
+        Some((low, high)) => value.clamp(low as f32, high as f32),
+        None => value,
+    };
+    put(slot, if slot.is_u64() { value.max(0.0) } else { value });
+    *c = from_value(v)?;
+    Ok(())
+}
+
 /// The number a track of an effect stands for. Only parameters that are set
 /// have one, since the core does not know a plug-in's defaults.
 fn effect_slot<'a>(e: &'a mut Effect, path: &str) -> Option<&'a mut Value> {
@@ -290,6 +306,20 @@ mod tests {
         assert_eq!(c.primaries.gain.r, 1.2);
         assert_eq!(c.primaries.gain.g, 1.0);
         assert_eq!(c.primaries.contrast, 1.1);
+    }
+
+    #[test]
+    fn a_number_is_set_by_path() {
+        let mut c = Corrector::default();
+        set_param(&mut c, "primaries.gain.r", 1.25).unwrap();
+        set_param(&mut c, "primaries.contrast", 9.0).unwrap();
+        set_param(&mut c, "noise_reduction.temporal_frames", 2.4).unwrap();
+        assert_eq!((c.primaries.gain.r, c.primaries.contrast), (1.25, 2.0));
+        assert_eq!(c.noise_reduction.temporal_frames, 2);
+        let before = c.clone();
+        set_param(&mut c, "primaries.gian", 1.0).unwrap_err();
+        set_param(&mut c, "windows.0.opacity", 1.0).unwrap_err();
+        assert_eq!(c, before);
     }
 
     #[test]
