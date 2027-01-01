@@ -5,13 +5,13 @@ use crispen::core::color::render::{ToneScale, neutral_render};
 use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
-    Adaptation, BlendMode, BlurSharpen, CameraBlur, ColorSlice, ColorWarper, ContrastPop,
-    Corrector, Curve, Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone, FilmLook, Flare,
-    GhostShape, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur,
-    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur,
-    NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays,
-    Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst,
-    SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    Adaptation, BlendMode, BlurSharpen, CameraBlur, CameraShake, ColorSlice, ColorWarper,
+    ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone,
+    FilmDamage, FilmLook, Flare, GhostShape, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput,
+    KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic,
+    MosaicCells, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier,
+    QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
+    Starburst, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -412,8 +412,8 @@ fn adaptation(ui: &mut Ui, mut r: Rect, a: &mut Adaptation) {
     }
 }
 
-/// Looks to start from: name, film, amounts of grain, halation and mist.
-fn film_looks() -> [(&'static str, FilmLook, [f32; 3]); 4] {
+/// Looks to start from: name, film, amounts of grain, halation and mist, and damage.
+fn film_looks() -> [(&'static str, FilmLook, [f32; 3], FilmDamage); 4] {
     let base = FilmLook::default;
     let print = FilmLook {
         richness: 0.35,
@@ -442,11 +442,17 @@ fn film_looks() -> [(&'static str, FilmLook, [f32; 3]); 4] {
         weave: 0.5,
         ..base()
     };
+    let new = FilmDamage::default;
+    let worn = FilmDamage {
+        dirt: 0.15,
+        scratches: 0.3,
+        ..new()
+    };
     [
-        ("Print", print, [0.05, 0.15, 0.1]),
-        ("Bleach bypass", silver, [0.08, 0.0, 0.0]),
-        ("Faded", faded, [0.06, 0.1, 0.2]),
-        ("Old projector", old, [0.12, 0.3, 0.15]),
+        ("Print", print, [0.05, 0.15, 0.1], new()),
+        ("Bleach bypass", silver, [0.08, 0.0, 0.0], new()),
+        ("Faded", faded, [0.06, 0.1, 0.2], new()),
+        ("Old projector", old, [0.12, 0.3, 0.15], worn),
     ]
 }
 
@@ -935,7 +941,7 @@ fn lens_flare(ui: &mut Ui, r: Rect, l: &mut Flare, chosen: &mut usize) {
 fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     let mut r = r;
     let row = r.take_top(24.0);
-    for (i, (name, look, [grain, halation, mist])) in film_looks().into_iter().enumerate() {
+    for (i, (name, look, [grain, halation, mist], damage)) in film_looks().into_iter().enumerate() {
         if ui.toggle(row.column(i, 5, 6.0), name, c.film == look) {
             c.film = look;
             c.grain = Grain {
@@ -947,11 +953,12 @@ fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
                 ..HALATION
             };
             c.mist.amount = mist;
+            c.damage = damage;
         }
     }
     if ui.button(row.column(4, 5, 6.0), "Reset") {
         c.film = FilmLook::default();
-        (c.grain, c.glow, c.mist) = Default::default();
+        (c.grain, c.glow, c.mist, c.damage) = Default::default();
     }
     r.take_top(10.0);
     let mut left = r.take_left(r.w * 0.5 - 10.0);
@@ -975,6 +982,13 @@ fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
             &mut f.highlight_hue,
             number(0.0, 1.0, 0.12),
         ),
+        ("Dirt", "damage.dirt", &mut c.damage.dirt, UNIT),
+        (
+            "Scratches",
+            "damage.scratches",
+            &mut c.damage.scratches,
+            UNIT,
+        ),
     ] {
         ui.slider(left.take_top(26.0), label, path, v, &n);
     }
@@ -996,6 +1010,12 @@ fn film(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         ("Grain", "grain.amount", &mut c.grain.amount, UNIT),
         ("Mist", "mist.amount", &mut c.mist.amount, UNIT),
         ("Halation", "glow.amount", &mut c.glow.amount, UNIT),
+        (
+            "Bright dirt",
+            "damage.bright",
+            &mut c.damage.bright,
+            number(0.0, 1.0, 0.3),
+        ),
     ] {
         ui.slider(right.take_top(26.0), label, path, v, &n);
     }
@@ -3883,8 +3903,11 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
     ui.d.pop_clip();
     let row = right.take_top(22.0);
     let names = rect(row.x, row.y, row.w - 26.0, row.h);
-    for (i, name) in ["Blur", "Texture", "Camera"].into_iter().enumerate() {
-        if ui.toggle(names.column(i, 3, 6.0), name, *tool == i) {
+    for (i, name) in ["Blur", "Texture", "Camera", "Shake"]
+        .into_iter()
+        .enumerate()
+    {
+        if ui.toggle(names.column(i, 4, 6.0), name, *tool == i) {
             *tool = i;
         }
     }
@@ -3904,6 +3927,14 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
         }
         right.take_top(4.0);
         camera_blur(ui, right, c);
+        return None;
+    }
+    if *tool == 3 {
+        if reset {
+            c.camera_shake = CameraShake::default();
+        }
+        right.take_top(4.0);
+        camera_shake(ui, right, &mut c.camera_shake);
         return None;
     }
     if reset {
@@ -4039,6 +4070,39 @@ fn camera_blur(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         if ui.toggle(row.column(i, 2, 6.0), name, m.cells == cells) {
             m.cells = cells;
         }
+    }
+}
+
+fn camera_shake(ui: &mut Ui, r: Rect, s: &mut CameraShake) {
+    let mut r = r;
+    let far = || number(0.0, 0.1, 0.0).decimals(3).speed(0.0002);
+    for (label, path, v, n) in [
+        ("Sideways", "pan", &mut s.pan, far()),
+        ("Up, down", "tilt", &mut s.tilt, far()),
+        ("Roll", "roll", &mut s.roll, number(0.0, 10.0, 0.0)),
+        ("Zoom", "zoom", &mut s.zoom, far()),
+        (
+            "Frames",
+            "period",
+            &mut s.period,
+            number(2.0, 240.0, 48.0).decimals(0),
+        ),
+        ("Jolts", "jolts", &mut s.jolts, number(0.0, 1.0, 0.3)),
+        ("Shutter", "shutter", &mut s.shutter, UNIT),
+    ] {
+        ui.slider(
+            r.take_top(26.0),
+            label,
+            &format!("camera_shake.{path}"),
+            v,
+            &n,
+        );
+    }
+    r.take_top(4.0);
+    let row = r.take_top(24.0);
+    ui.check(row.column(0, 2, 6.0), "Hide edges", &mut s.cover);
+    if ui.button(row.column(1, 2, 6.0), "Another") {
+        s.seed = s.seed.wrapping_add(1);
     }
 }
 

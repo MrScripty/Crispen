@@ -116,9 +116,9 @@ and everything runs on the CPU.
   also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
-  rolls; a mosaic of squares or hexagons that hides faces and number plates
+  rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
 - **Film look** subtractive richness, bleach bypass, fade, split tone, vignette, light
-  flicker and gate weave, with looks to start from
+  flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
   where it is lit unevenly, keeps hair, glass, smoke and motion blur transparent and
   takes the screen's light out of the picture; despill on its own

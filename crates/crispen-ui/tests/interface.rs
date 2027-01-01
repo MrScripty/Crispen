@@ -758,7 +758,7 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     d.drag([755.0, 891.0], [766.0, 891.0]);
     let bands = d.grade().repair.bands;
     assert!((0.002..0.01).contains(&bands), "{bands}");
-    d.click(1068.0, 669.0);
+    d.click(1043.0, 669.0);
     d.drag([1094.5, 841.0], [1120.0, 841.0]);
     let coarse = d.grade().texture.coarse;
     assert!((0.4..0.6).contains(&coarse), "{coarse}");
@@ -784,12 +784,18 @@ fn the_camera_blurs_and_cells_hide() {
     let a = exr(&d.dir, "sunset.exr", 0.0);
     d.import(&[a]);
     d.click(995.0, 635.0);
-    d.click(1150.0, 669.0);
+    d.click(1107.0, 669.0);
     d.drag([1100.0, 751.0], [1130.0, 751.0]);
     let m = d.grade().camera_blur;
     assert!(m.zoom > 0.1, "{m:?}");
     d.settle();
     d.shot("36-camera-blur");
+    d.click(1171.0, 669.0);
+    d.drag([1042.0, 699.0], [1090.0, 699.0]);
+    d.settle();
+    d.shot("38-camera-shake");
+    let shake = d.grade().camera_shake;
+    assert!(shake.pan > 0.01 && shake.tilt == 0.0, "{shake:?}");
 }
 
 #[test]

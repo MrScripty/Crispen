@@ -213,6 +213,9 @@ pub enum Op {
     /// The depth of a tilted focus; the input is not read. `f = [x and y of the way down
     /// per pixel, where the line is on it, half the band, fade above, fade below]`.
     Tilt,
+    /// Dirt and scratches on film. `u = [node, frame, seed]`, `f = [dirt, size in picture
+    /// heights, scratches, share of bright ones]`.
+    Damage,
     /// Unsharp mask. Inputs: picture, blurred picture and, if `u = [1]`, where to
     /// sharpen. `f = [amount, coring]`.
     Sharpen,
@@ -1883,12 +1886,10 @@ impl<'a> Builder<'a> {
 
     /// The movement is split into as many steps as it has pixels. Averages of a few far
     /// steps, and then of a few nearer ones, need far fewer samples than all at once.
-    fn camera_blur(&mut self, c: &Corrector, block: u32, picture: TexId) -> TexId {
+    fn sweep(&mut self, m: &CameraBlur, [cx, cy]: [f32; 2], block: u32, picture: TexId) -> TexId {
         const MOST: f32 = 12.0;
-        let m = &c.camera_blur;
         let size = self.size();
         let [width, height] = size.map(|s| s as f32);
-        let [cx, cy] = self.light_place(c, m.follow_window, m.center);
         let (x, y) = (cx * width, cy * height);
         // In one moment, the picture moves by this, grows by this factor and turns.
         let (sin, cos) = m.angle.to_radians().sin_cos();
@@ -2949,7 +2950,14 @@ impl<'a> Builder<'a> {
                         clean = self.motion_blur(g, n, shutter, block, clean)?;
                     }
                     let sizing = woven(&corrector.sizing, corrector.film.weave, self.frame);
-                    let clean = self.moved(&sizing, clean);
+                    let shake = &corrector.camera_shake;
+                    let sizing = shaken(&sizing, shake, self.frame as f32, self.size());
+                    let mut clean = self.moved(&sizing, clean);
+                    if shake.is_active() && shake.shutter > 0.0 {
+                        let way = way_of_shake(shake, self.frame as f32);
+                        let at = [0.5 + sizing.pan, 0.5 + sizing.tilt];
+                        clean = self.sweep(&way, at, block as u32, clean);
+                    }
                     return Ok(self.spatial_node(corrector, block, source, clean, key));
                 }
                 if key.is_some() {
@@ -3185,7 +3193,9 @@ impl<'a> Builder<'a> {
             g = self.lens_blur(c, b as usize, g);
         }
         if c.camera_blur.is_active() {
-            g = self.camera_blur(c, b, g);
+            let m = &c.camera_blur;
+            let center = self.light_place(c, m.follow_window, m.center);
+            g = self.sweep(m, center, b, g);
         }
         if c.mosaic.size > 0.0 {
             g = self.mosaic(&c.mosaic, b, g);
@@ -3235,6 +3245,13 @@ impl<'a> Builder<'a> {
             let soft = self.blur(light, [self.pixels(c.mist.radius).max(0.5); 3]);
             let f = [c.mist.amount.min(1.0); 4];
             g = self.pass(Op::GlowAdd, &[g, soft], size, &[b], &f);
+        }
+
+        let d = &c.damage;
+        if d.is_active() {
+            let size = d.size.clamp(0.0, 0.02);
+            let f = [d.dirt, size, d.scratches, d.bright];
+            g = self.pass(Op::Damage, &[g], self.size(), &[b, self.frame, d.seed], &f);
         }
 
         let whole = c.flare.follow_window && selects;
@@ -4084,6 +4101,72 @@ fn woven(sizing: &NodeSizing, weave: f32, frame: u32) -> NodeSizing {
     s
 }
 
+/// Where a shaken camera is at a time in frames: how far to the right and down in picture
+/// heights, turned in degrees, and larger by which part. Each is at most as large as its
+/// setting.
+fn shake_at(s: &CameraShake, time: f32) -> [f32; 4] {
+    let (mut sum, mut total) = ([0.0; 4], 0.0);
+    // Jolts are about three and nine times as fast.
+    for (k, (speed, weight)) in [(1.0, 1.0), (3.1, 0.5 * s.jolts), (9.7, 0.3 * s.jolts)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = time * speed * 2.0 / s.period.max(2.0);
+        let (i, t) = (t.floor(), t - t.floor());
+        let t = t * t * (3.0 - 2.0 * t);
+        let at = |i: i32| {
+            let [x, y, turn] = super::point::hash3(i, 2 * k as i32, s.seed ^ 0x54AE);
+            let [zoom, ..] = super::point::hash3(i, 2 * k as i32 + 1, s.seed ^ 0x54AE);
+            [x, y, turn, zoom].map(|v| 2.0 * v)
+        };
+        let (a, b) = (at(i as i32), at(i as i32 + 1));
+        for (c, sum) in sum.iter_mut().enumerate() {
+            *sum += weight * (a[c] + (b[c] - a[c]) * t);
+        }
+        total += weight;
+    }
+    let most = [s.pan, s.tilt, s.roll, s.zoom];
+    std::array::from_fn(|c| sum[c] / total * most[c])
+}
+
+fn shaken(sizing: &NodeSizing, s: &CameraShake, time: f32, size: [u32; 2]) -> NodeSizing {
+    let mut out = sizing.clone();
+    if !s.is_active() {
+        return out;
+    }
+    let [width, height] = size.map(|s| s as f32);
+    let [x, y, turn, zoom] = shake_at(s, time);
+    out.pan += x * height / width;
+    out.tilt += y;
+    out.rotation += turn;
+    out.zoom *= 1.0 + zoom;
+    if s.cover {
+        // The farthest corner has to stay inside of the turned and moved picture, whose
+        // outermost pixels are mixed with what is beyond.
+        let sin = s.roll.to_radians().sin();
+        let wide = 1.0 + 2.0 * s.pan * height / width;
+        let high = 1.0 + 2.0 * s.tilt;
+        let across = wide + high * height / width * sin;
+        let down = high + wide * width / height * sin;
+        let edge = 1.0 + 3.0 / width.min(height);
+        out.zoom *= across.max(down) * edge / (1.0 - s.zoom.min(0.9));
+    }
+    out
+}
+
+/// The way of a shaken camera while its shutter is open. It is short enough to be straight.
+fn way_of_shake(s: &CameraShake, time: f32) -> CameraBlur {
+    let [from, to] = [-0.5, 0.5].map(|t| shake_at(s, time + t * s.shutter));
+    let (x, y) = (to[0] - from[0], to[1] - from[1]);
+    CameraBlur {
+        length: x.hypot(y),
+        angle: (-y).atan2(x).to_degrees(),
+        zoom: (1.0 + to[3]) / (1.0 + from[3]) - 1.0,
+        roll: to[2] - from[2],
+        ..CameraBlur::default()
+    }
+}
+
 fn pops(c: &Corrector) -> bool {
     c.contrast_pop.amount != 0.0 && c.contrast_pop.size > 0.0
 }
@@ -4104,6 +4187,8 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.patch.enabled
         || c.lens_blur.radius > 0.0
         || c.camera_blur.is_active()
+        || c.camera_shake.is_active()
+        || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0

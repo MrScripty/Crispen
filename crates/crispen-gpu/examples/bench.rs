@@ -114,6 +114,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.reflections.elements = Reflections::looks()[3].1.clone();
         }),
         ("camera blur", |c| c.camera_blur.length = 0.1),
+        ("film damage", |c| {
+            (c.damage.dirt, c.damage.scratches) = (0.5, 0.5)
+        }),
         ("camera blur, zoom", |c| c.camera_blur.zoom = 0.3),
         ("mosaic", |c| c.mosaic.size = 0.03),
         ("lens flare", |c| c.flare.amount = 1.0),

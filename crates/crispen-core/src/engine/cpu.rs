@@ -463,6 +463,14 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let d = 0.5 * away * down.signum();
                 [d, d, d, 1.0]
             }
+            Op::Damage => {
+                let o = damaged(p, site);
+                let ink = |v| point::node_encode(q, p.u[0] as usize, [v; 3]);
+                let (dark, bright) = (ink(0.0), ink(1.0));
+                let g = at(0);
+                let o = std::array::from_fn(|c| mix(mix(g[c], dark[c], o[0]), bright[c], o[1]));
+                with_alpha(o, g[3])
+            }
             Op::Sharpen => {
                 let (g, s) = (rgb(at(0)), rgb(soft(1)));
                 // Spreading the edges made them fainter.
@@ -1726,6 +1734,87 @@ fn without_screen(x: Rgb, screen: Rgb, k: f32, spare: f32) -> Rgb {
     o[m] = o[m].min(mix((a + b) * 0.5, a.max(b), spare));
     // Values below 0 are colors outside the gamut, and stay.
     std::array::from_fn(|c| o[c].max(x[c].min(0.0)))
+}
+
+/// How much dark and bright damage of a film covers a pixel.
+fn damaged(p: &Pass, site: Site) -> [f32; 2] {
+    use std::f32::consts::TAU;
+    const CELL: f32 = 0.1;
+    const COLUMN: f32 = 0.15;
+    let [dirt, size, scratches, share] = [0, 1, 2, 3].map(|i| p.f[i]);
+    let height = site.height;
+    let (frame, seed) = (p.u[1], p.u[2].wrapping_mul(7919));
+    let hash = |x, y, s: u32| point::hash3(x, y, s ^ seed).map(|v| v + 0.5);
+    let mut cover = [0.0f32; 2];
+    let mut add = |bright: bool, c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        cover[bright as usize] = cover[bright as usize].max(c);
+    };
+    let [x, y] = [site.x / height, site.y / height];
+    // As far as the ends of the largest hair.
+    let reach = size * 2.4 * 4.2 + 1.0 / height;
+    let near = |v: f32, step: f32, reach: f32| {
+        let end = |v: f32| (v / step).floor() as i32;
+        end(v - reach)..=end(v + reach)
+    };
+    for j in near(y, CELL, reach) {
+        for i in near(x, CELL, reach) {
+            // In each cell lies at most one speck.
+            let [dx, dy, there] = hash(i, j, frame.wrapping_mul(3) ^ 0xD127);
+            let [big, turn, kind] = hash(i, j, frame.wrapping_mul(3).wrapping_add(1) ^ 0xD127);
+            if there >= dirt * 0.55 {
+                continue;
+            }
+            let (dx, dy) = (x - (i as f32 + dx) * CELL, y - (j as f32 + dy) * CELL);
+            // Few are large.
+            let r = size * (0.4 + 2.0 * big * big * big);
+            let bright = (kind * 97.0).fract() < share;
+            let far = if kind < 0.15 {
+                // A hair: a piece of a circle.
+                let bow = r * 4.0;
+                let (sin, cos) = (turn * TAU).sin_cos();
+                let (a, b) = (dx * cos + dy * sin, dy * cos - dx * sin);
+                let along = (b.atan2(a).abs() - 0.9).max(0.0) * bow;
+                ((a * a + b * b).sqrt() - bow).abs().max(along) - r * 0.12
+            } else {
+                let angle = dy.atan2(dx);
+                let bumps = 0.25 * (2.0 * angle + turn * TAU).sin()
+                    + 0.18 * (3.0 * angle + turn * 7.0 * TAU).sin()
+                    + 0.1 * (5.0 * angle + turn * 13.0 * TAU).sin();
+                (dx * dx + dy * dy).sqrt() - r * (1.0 + bumps)
+            };
+            add(bright, 0.5 - far * height / (1.0 + 0.15 * r * height));
+        }
+    }
+    for i in near(x, COLUMN, 0.008 + 1.0 / height) {
+        // A scratch lasts for a second or so.
+        let [long, from, _] = hash(i, 0, 0x5C2A);
+        let long = 12 + (long * 40.0) as u32;
+        let time = frame.wrapping_add((from * 64.0) as u32);
+        let (part, age) = ((time / long) as i32, (time % long) as f32 / long as f32);
+        let [place, there, thick] = hash(i, part, 0x5C2B);
+        let [kind, strong, sway] = hash(i, part, 0x5C2C);
+        if there >= scratches * 0.6 {
+            continue;
+        }
+        let [jump, flicker, _] = hash(i, frame as i32, 0x5C2D);
+        let at = (i as f32 + place) * COLUMN
+            + 0.012 * (sway - 0.5) * (age * 4.0 + y).sin()
+            + 0.0012 * (jump - 0.5);
+        let half = 0.0003 + 0.0009 * thick * thick;
+        let c = (0.5 - ((x - at).abs() - half) * height).clamp(0.0, 1.0);
+        if c <= 0.0 {
+            continue;
+        }
+        // It is not equally deep everywhere.
+        let deep = point::clouds([i as f32 * 7.0, y * 9.0, time as f32 * 0.35], 0);
+        let c = c * (2.0 * half * height).min(1.0);
+        add(
+            kind < share,
+            c * (0.35 + 0.65 * strong) * (0.6 + 0.4 * flicker) * deep,
+        );
+    }
+    cover
 }
 
 /// Size of the disc at a depth, below 0 behind the focus.

@@ -2450,6 +2450,38 @@ impl CameraBlur {
     }
 }
 
+params! {
+    /// Moves the picture as if the camera had been held by hand, or as if the ground shook.
+    /// The same settings always give the same movement.
+    CameraShake {
+        /// How far it moves at most to either side, in picture heights.
+        pan: f32 = 0.0,
+        /// How far it moves at most up and down, in picture heights.
+        tilt: f32 = 0.0,
+        /// How far it turns at most to either side, in degrees.
+        roll: f32 = 0.0,
+        /// How much larger and smaller it gets at most: 0.1 by a tenth.
+        zoom: f32 = 0.0,
+        /// Frames that it takes to move there and back. Few shake, many sway.
+        period: f32 = 48.0,
+        /// 0..1, adds faster and smaller jolts.
+        jolts: f32 = 0.3,
+        /// How long the shutter is open, in frames, which blurs the picture along its
+        /// way: 0.5 is a 180° shutter.
+        shutter: f32 = 0.0,
+        /// Enlarges the picture just enough that its edges stay out of sight.
+        cover: bool = true,
+        /// Another number gives another movement.
+        seed: u32 = 0,
+    }
+}
+
+impl CameraShake {
+    pub fn is_active(&self) -> bool {
+        [self.pan, self.tilt, self.roll, self.zoom] != [0.0; 4]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MosaicCells {
@@ -2543,6 +2575,30 @@ impl FilmLook {
 }
 
 params! {
+    /// Dirt and scratches on a worn film. They change from frame to frame, and the same
+    /// settings always give the same ones.
+    FilmDamage {
+        /// 0..1, how many specks and hairs a frame has; at 1 it is about a hundred.
+        dirt: f32 = 0.0,
+        /// Usual radius of a speck, as a fraction of the picture's height.
+        size: f32 = 0.003,
+        /// 0..1, how many scratches run down the film.
+        scratches: f32 = 0.0,
+        /// 0..1, the share of them that is bright, as damage of a negative is on its
+        /// print. The others are dark.
+        bright: f32 = 0.3,
+        /// Another number gives other damage.
+        seed: u32 = 0,
+    }
+}
+
+impl FilmDamage {
+    pub fn is_active(&self) -> bool {
+        self.dirt > 0.0 || self.scratches > 0.0
+    }
+}
+
+params! {
     /// Film grain, strongest in the midtones.
     Grain {
         amount: f32 = 0.0,
@@ -2626,6 +2682,7 @@ params! {
         dehaze: Dehaze = Dehaze::default(),
         lens_blur: LensBlur = LensBlur::default(),
         camera_blur: CameraBlur = CameraBlur::default(),
+        camera_shake: CameraShake = CameraShake::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -2634,6 +2691,7 @@ params! {
         flare: Flare = Flare::default(),
         mist: Mist = Mist::default(),
         film: FilmLook = FilmLook::default(),
+        damage: FilmDamage = FilmDamage::default(),
         grain: Grain = Grain::default(),
         transform: Option<SpaceTransform> = None,
         lut: Option<LutRef> = None,
@@ -2827,6 +2885,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "dehaze": Dehaze,
         "lens_blur": LensBlur,
         "camera_blur": CameraBlur,
+        "camera_shake": CameraShake,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,
@@ -2836,6 +2895,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "flare": Flare,
         "mist": Mist,
         "film": FilmLook,
+        "damage": FilmDamage,
         "grain": Grain,
         "transform": SpaceTransform,
         "lut": LutRef,
