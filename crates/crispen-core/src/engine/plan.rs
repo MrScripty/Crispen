@@ -217,6 +217,9 @@ pub enum Op {
     /// The depth of a tilted focus; the input is not read. `f = [x and y of the way down
     /// per pixel, where the line is on it, half the band, fade above, fade below]`.
     Tilt,
+    /// Takes each pixel from another place. `u = [kind, edge, parts, sheet, length of the
+    /// sheet]`, `f = [center, amount, size, angle, wave length, phase]` in picture heights.
+    Distort,
     /// Dirt and scratches on film. `u = [node, frame, seed]`, `f = [dirt, size in picture
     /// heights, scratches, share of bright ones]`.
     Damage,
@@ -1687,6 +1690,34 @@ impl<'a> Builder<'a> {
     fn light_place(&self, c: &Corrector, follow: bool, place: [f32; 2]) -> [f32; 2] {
         let window = c.windows.iter().find(|w| w.enabled).filter(|_| follow);
         window.map_or(place, |w| w.placed(self.frame).center)
+    }
+
+    fn distort(&mut self, c: &Corrector, picture: TexId) -> TexId {
+        let t = &c.distort;
+        let [w, h] = self.size().map(|s| s as f32);
+        let wide = w / h;
+        let center = self.light_place(c, t.follow_window, t.center);
+        let sheet = super::distort::sheet(t, wide);
+        let at = self.block(sheet.len());
+        self.put(at, &sheet);
+        let index = |found: Option<usize>| found.unwrap_or(0) as u32;
+        let u = [
+            index(DistortKind::ALL.iter().position(|k| *k == t.kind)),
+            index(DistortEdge::ALL.iter().position(|e| *e == t.edge)),
+            t.parts.clamp(2, 64),
+            at as u32,
+            sheet.len() as u32,
+        ];
+        let f = [
+            center[0] * wide,
+            center[1],
+            t.amount,
+            t.size.max(0.01),
+            t.angle.to_radians(),
+            t.length.max(0.005),
+            (t.phase + t.speed * self.frame as f32 / 100.0).rem_euclid(1.0),
+        ];
+        self.pass(Op::Distort, &[picture], self.size(), &u, &f)
     }
 
     fn flare(&mut self, c: &Corrector, block: u32, to: TexId, light: TexId, done: bool) -> TexId {
@@ -3205,6 +3236,9 @@ impl<'a> Builder<'a> {
         if c.lens_blur.radius > 0.0 {
             g = self.lens_blur(c, b as usize, g);
         }
+        if c.distort.is_active() {
+            g = self.distort(c, g);
+        }
         if c.camera_blur.is_active() {
             let m = &c.camera_blur;
             let center = self.light_place(c, m.follow_window, m.center);
@@ -4202,6 +4236,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.lens_blur.radius > 0.0
         || c.camera_blur.is_active()
         || c.camera_shake.is_active()
+        || c.distort.is_active()
         || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0

@@ -131,6 +131,12 @@ crispen-rpc call get_exports
   these change only brightness, and `color` (six sizes, from tiny to rough) with
   `color_strength` changes colors: `{"apart": true, "color_strength": 0.3, "color": [0,
   0, 0, -0.5, -0.5, 0]}` evens out red blotches and keeps pores.
+- `distort` bends the picture. `pins` pull it like rubber: each is `{"from": [x, y], "to":
+  [x, y]}` in fractions of the picture, and one with both the same holds its place, such as
+  `{"pins": [{"from": [0.4, 0.5], "to": [0.42, 0.47]}, {"from": [0.6, 0.5], "to": [0.6,
+  0.5]}]}`. Or choose a `kind`: `bulge`, `twirl`, `ripples`, `waves`, `mirror` or
+  `kaleidoscope`; `speed` lets waves run. A list of pins replaces the one before. Windows
+  and keys of the node stay where they are.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

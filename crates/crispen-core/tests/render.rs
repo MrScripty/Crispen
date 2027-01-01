@@ -3266,6 +3266,62 @@ fn texture_of_color_changes_without_brightness_or_hue() {
 }
 
 #[test]
+fn a_warp_pulls_the_picture_by_its_pins() {
+    // A bright dot and a dark one on grey.
+    let dot = |x: u32, y: u32, [cx, cy]: [f32; 2]| {
+        let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+        (1.0 - d / 6.0).max(0.0)
+    };
+    let src = Image::from_fn(320, 180, |x, y| {
+        let v = 0.4 + 0.5 * dot(x, y, [128.0, 90.0]) - 0.3 * dot(x, y, [240.0, 90.0]);
+        [v, v, v, 1.0]
+    });
+    let render = |f: &dyn Fn(&mut Distort)| srgb(&edited(|c| f(&mut c.distort)), &src);
+    let pin = |from, to| DistortPin { from, to };
+    let out = render(&|w| {
+        w.pins = vec![pin([0.4, 0.5], [0.45, 0.3]), pin([0.75, 0.5], [0.75, 0.5])];
+    });
+    // What was under the first pin is where that was pulled to, and the other one stays.
+    assert!(out.at(143, 53)[0] > 0.8, "{:?}", out.at(143, 53));
+    assert!((out.at(127, 89)[0] - 0.4).abs() < 0.05);
+    assert!(out.at(239, 89)[0] < 0.15, "{:?}", out.at(239, 89));
+    // Pins that stay change nothing, and nothing else is rendered.
+    let same = render(&|w| w.pins = vec![pin([0.3, 0.3], [0.3, 0.3])]);
+    assert_eq!(same.pixels, render(&|_| ()).pixels);
+    // Two pins for one place, or too many, do no harm.
+    render(&|w| w.pins = vec![pin([0.4, 0.5], [0.5, 0.5]), pin([0.6, 0.5], [0.5, 0.5])]);
+    let mut many = edited(|c| c.distort.pins = vec![DistortPin::default(); Distort::MAX_PINS + 1]);
+    let refused = many.corrector_mut(1).unwrap().normalize().unwrap_err();
+    assert!(refused.to_string().contains("pins"), "{refused}");
+}
+
+#[test]
+fn a_mirror_shows_one_side_twice_and_what_shrinks_does_not_flicker() {
+    let src = Image::from_fn(320, 180, |x, y| {
+        let v = if (x + y) % 2 == 0 { 0.7 } else { 0.3 };
+        let v = if x < 160 { v } else { 0.1 };
+        [v, v * 0.9, v * 0.8, 1.0]
+    });
+    let render = |f: &dyn Fn(&mut Distort)| srgb(&edited(|c| f(&mut c.distort)), &src);
+    for angle in [90.0, -90.0] {
+        let out = render(&|w| (w.kind, w.angle) = (DistortKind::Mirror, angle));
+        for x in [20, 100, 150] {
+            let (a, b) = (out.at(x, 60)[0], out.at(319 - x, 60)[0]);
+            assert!((a - b).abs() < 1e-3, "{angle} {x}: {a} {b}");
+        }
+        let bright = out.at(40, 60)[0] > 0.2;
+        assert_eq!(bright, angle < 0.0, "{angle}");
+    }
+    // Squares of one pixel that get half as large become even.
+    let out = render(&|w| {
+        (w.kind, w.amount, w.size) = (DistortKind::Bulge, -1.0, 0.4);
+        w.center = [0.25, 0.5];
+    });
+    let (a, b) = (out.at(80, 90)[0], out.at(81, 90)[0]);
+    assert!((a - b).abs() < 0.06, "{a} {b}");
+}
+
+#[test]
 fn bands_become_gradients_and_grain_stays() {
     // A sky from one brightness to another, smooth on the left, with faint grain on the
     // right, above an edge; all rounded to 8 bits.

@@ -1419,6 +1419,90 @@ fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, sum / f32(A.u0.x));
 }
 
+fn distort_wave(at: f32) -> f32 {
+    return A.f0.z * A.f1.y / TAU * sin(TAU * fract(at / A.f1.y - A.f1.z));
+}
+
+// The place that a pixel shows, both in picture heights. As in distort.rs.
+fn distort_source(place: vec2<f32>) -> vec2<f32> {
+    var p = place;
+    let sheet = A.u0.w;
+    let end = sheet + A.u1.x;
+    if end > sheet {
+        let flat = vec3<f32>(1.0, p);
+        var by = vec2<f32>(dot(p3(sheet), flat), dot(p3(sheet + 3u), flat));
+        for (var i = sheet + 6u; i < end; i += 4u) {
+            let q = p4(i);
+            let d = p - q.xy;
+            let far = dot(d, d);
+            by += q.zw * far * log(max(far, 1e-12));
+        }
+        p += by;
+    }
+    if A.u0.x == 0u { return p; }
+    let center = A.f0.xy;
+    let amount = A.f0.z;
+    let angle = A.f1.x;
+    let d = p - center;
+    let far = length(d);
+    let inside = max(1.0 - (far / A.f0.w) * (far / A.f0.w), 0.0);
+    let near = inside * inside;
+    let way = vec2<f32>(cos(angle), sin(angle));
+    let aside = vec2<f32>(-way.y, way.x);
+    switch A.u0.x {
+        case 1u: { return center + d * (1.0 - clamp(amount, -1.0, 0.95) * near); }
+        case 2u: {
+            let t = amount * TAU * near;
+            return center + vec2<f32>(d.x * cos(t) + d.y * sin(t), d.y * cos(t) - d.x * sin(t));
+        }
+        case 3u: {
+            let start = min(2.0 * far / A.f1.y, 1.0);
+            return center + d * (1.0 + distort_wave(far) * near * start / max(far, 1e-6));
+        }
+        case 4u: { return p + aside * distort_wave(dot(d, way)); }
+        case 5u: { return p - aside * 2.0 * max(dot(d, aside), 0.0); }
+        default: {
+            let wedge = TAU / f32(A.u0.z);
+            let whole = atan2(d.y, d.x) - angle + TAU;
+            let turn = whole - wedge * floor(whole / wedge);
+            let t = min(turn, wedge - turn) + angle;
+            return center + far * vec2<f32>(cos(t), sin(t));
+        }
+    }
+}
+
+fn distort_fetch(at: vec2<f32>, clear: bool) -> vec4<f32> {
+    let size = vec2<f32>(A.size.xy);
+    var q = clamp(at, vec2<f32>(0.0), size);
+    if A.u0.y == 0u { q = size - abs(size - abs(at) % (2.0 * size)); }
+    if A.u0.y == 1u { q = at - size * floor(at / size); }
+    if A.u0.y == 3u && any(q != at) { return vec4<f32>(0.0); }
+    if clear { return sharp(t0, q); }
+    return bilinear(t0, q);
+}
+
+@compute @workgroup_size(8, 8)
+fn distort(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let h = height();
+    let s = site(id);
+    let at = distort_source(s / h) * h;
+    let right = distort_source((s + vec2<f32>(1.0, 0.0)) / h) * h;
+    let below = distort_source((s + vec2<f32>(0.0, 1.0)) / h) * h;
+    // How many pixels this one covers, so that what gets smaller does not flicker.
+    let reach = max(distance(at, right), distance(at, below));
+    let n = u32(clamp(ceil(reach - 0.1), 1.0, 8.0));
+    if n == 1u { put(id, distort_fetch(at, true)); return; }
+    var sum = vec4<f32>(0.0);
+    for (var j = 0u; j < n; j++) {
+        for (var i = 0u; i < n; i++) {
+            let o = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            sum += distort_fetch(distort_source((s + o) / h) * h, false);
+        }
+    }
+    put(id, sum / f32(n * n));
+}
+
 fn cell_at(grid: vec2<u32>, place: vec2<f32>) -> vec2<i32> {
     let middle = vec2<i32>(grid / 2u);
     let at = (place - A.f0.zw / 2.0) / A.f0.xy;

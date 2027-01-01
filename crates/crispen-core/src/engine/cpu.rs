@@ -588,6 +588,10 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 };
                 with_alpha(o, own[3])
             }
+            Op::Distort => {
+                let sheet = &plan.params[p.u[3] as usize..][..p.u[4] as usize];
+                super::distort::distort(src[0], p, sheet, [site.x, site.y])
+            }
             Op::Sweep => sweep(src[0], p, site),
             Op::MosaicCells => mosaic_cell(src[0], p, [x, y], [w, h]),
             Op::Mosaic => {
@@ -1151,7 +1155,7 @@ fn rays(src: &Image, start: [f32; 4], p: &Pass, at: [f32; 2]) -> [f32; 4] {
     sum.map(|v| v / total.max(1e-6))
 }
 
-fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
+pub(super) fn sharp(src: &Image, x: f32, y: f32) -> [f32; 4] {
     let (fx, fy) = (x - 0.5, y - 0.5);
     let (ix, iy) = (fx.floor(), fy.floor());
     let weights = |t: f32| {

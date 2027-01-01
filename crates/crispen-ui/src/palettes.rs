@@ -6,12 +6,13 @@ use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, CameraBlur, CameraShake, ColorSlice, ColorWarper,
-    ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, EvenOut, ExternalMatte, ExtraZone,
-    FilmDamage, FilmLook, Flare, GhostShape, Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput,
-    KeyShape, LensBlur, LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic,
-    MosaicCells, MotionBlur, NodeSizing, NoiseReduction, Patch, PatchFill, Primaries, Qualifier,
-    QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform,
-    Starburst, SteadyLight, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, Distort, DistortEdge, DistortKind,
+    EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, GhostShape, Glow, Grain,
+    HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
+    MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
+    NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays, Reflections,
+    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst, SteadyLight, Texture,
+    WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -49,6 +50,7 @@ const SECONDARY: [&str; 11] = [
 pub(crate) const WINDOWS: usize = 4;
 pub(crate) const OBJECT: usize = 5;
 pub(crate) const KEY: usize = 8;
+pub(crate) const SIZING: usize = 9;
 pub(crate) const DEPTH: usize = 10;
 pub(crate) const LIGHT: usize = 9;
 
@@ -3059,11 +3061,9 @@ impl App {
         let mut r = r;
         r.w = r.w.min(460.0);
         let row = r.take_top(24.0);
-        for (i, name) in ["Clip", "Node", "Stabilizer", "Lens", "Stereo"]
-            .into_iter()
-            .enumerate()
-        {
-            if ui.toggle(row.column(i, 5, 6.0), name, self.framing == i) {
+        let names = ["Clip", "Node", "Stabilizer", "Lens", "Stereo", "Distort"];
+        for (i, name) in names.into_iter().enumerate() {
+            if ui.toggle(row.column(i, 6, 6.0), name, self.framing == i) {
                 self.framing = i;
             }
         }
@@ -3085,7 +3085,8 @@ impl App {
             }
             2 => self.stabilizer(ui, s, r),
             3 => self.lens(ui, s, r),
-            _ => self.stereo(ui, s, r),
+            4 => self.stereo(ui, s, r),
+            _ => distort(ui, r, &mut c.distort),
         }
     }
 
@@ -4088,6 +4089,109 @@ fn camera_blur(ui: &mut Ui, r: Rect, c: &mut Corrector) {
         if ui.toggle(row.column(i, 2, 6.0), name, m.cells == cells) {
             m.cells = cells;
         }
+    }
+}
+
+const DISTORTIONS: [(&str, DistortKind); 7] = [
+    ("Pins only", DistortKind::None),
+    ("Bulge", DistortKind::Bulge),
+    ("Twirl", DistortKind::Twirl),
+    ("Ripples", DistortKind::Ripples),
+    ("Waves", DistortKind::Waves),
+    ("Mirror", DistortKind::Mirror),
+    ("Kaleidoscope", DistortKind::Kaleidoscope),
+];
+const BEYOND: [(&str, DistortEdge); 4] = [
+    ("Beyond the edge: mirrored", DistortEdge::Mirror),
+    ("Beyond the edge: repeated", DistortEdge::Repeat),
+    ("Beyond the edge: stretched", DistortEdge::Stretch),
+    ("Beyond the edge: black", DistortEdge::Black),
+];
+
+fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
+    use DistortKind as K;
+    if heading(ui, r.take_top(22.0), "Distort the picture", "distort") {
+        *d = Distort::default();
+    }
+    let row = r.take_top(26.0);
+    let now = DISTORTIONS.iter().position(|k| k.1 == d.kind).unwrap_or(0);
+    let names = || DISTORTIONS.map(|k| k.0.to_owned()).to_vec();
+    let place = rect(row.x, row.y, row.w * 0.42, 24.0);
+    if let Some(i) = ui.dropdown(place, "distort kind", DISTORTIONS[now].0, names, Some(now)) {
+        d.kind = DISTORTIONS[i].1;
+    }
+    let now = BEYOND.iter().position(|k| k.1 == d.edge).unwrap_or(0);
+    let names = || BEYOND.map(|k| k.0.to_owned()).to_vec();
+    let place = rect(row.x + row.w * 0.42 + 8.0, row.y, row.w * 0.58 - 8.0, 24.0);
+    if let Some(i) = ui.dropdown(place, "distort edge", BEYOND[now].0, names, Some(now)) {
+        d.edge = BEYOND[i].1;
+    }
+    r.take_top(4.0);
+    let waves = matches!(d.kind, K::Ripples | K::Waves);
+    let round = matches!(d.kind, K::Bulge | K::Twirl | K::Ripples);
+    let turned = matches!(d.kind, K::Waves | K::Mirror | K::Kaleidoscope);
+    let most = match d.kind {
+        K::Twirl | K::Waves => 4.0,
+        _ => 1.0,
+    };
+    for (on, label, path, v, n) in [
+        (
+            round || waves,
+            "Amount",
+            "amount",
+            &mut d.amount,
+            number(-most, most, 0.5),
+        ),
+        (round, "Size", "size", &mut d.size, number(0.02, 2.0, 0.5)),
+        (
+            turned,
+            "Angle",
+            "angle",
+            &mut d.angle,
+            number(-180.0, 180.0, 0.0).decimals(1),
+        ),
+        (
+            waves,
+            "Length",
+            "length",
+            &mut d.length,
+            number(0.005, 1.0, 0.1).decimals(3),
+        ),
+        (waves, "Phase", "phase", &mut d.phase, number(0.0, 1.0, 0.0)),
+        (
+            waves,
+            "Speed",
+            "speed",
+            &mut d.speed,
+            number(-20.0, 20.0, 0.0).decimals(1),
+        ),
+    ] {
+        if on {
+            let path = format!("distort.{path}");
+            ui.slider(r.take_top(26.0), label, &path, v, &n);
+        }
+    }
+    if d.kind == K::Kaleidoscope {
+        let mut parts = d.parts as f32;
+        let n = number(2.0, 24.0, 6.0).decimals(0);
+        ui.slider(r.take_top(26.0), "Parts", "distort.parts", &mut parts, &n);
+        d.parts = parts.round() as u32;
+    }
+    if !matches!(d.kind, K::None | K::Waves) {
+        ui.check(r.take_top(24.0), "At the window", &mut d.follow_window);
+    }
+    r.take_top(4.0);
+    let row = r.take_top(24.0);
+    let count = format!("Pins: {} of {}", d.pins.len(), Distort::MAX_PINS);
+    ui.note(row.column(0, 2, 6.0), &count, Align::Left);
+    if ui.button_if(row.column(1, 2, 6.0), "Remove all pins", !d.pins.is_empty()) {
+        d.pins.clear();
+    }
+    for line in [
+        "Drag in the picture to pull it. A click holds a place,",
+        "and a right click removes a pin.",
+    ] {
+        ui.note(r.take_top(18.0), line, Align::Left);
     }
 }
 
