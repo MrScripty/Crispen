@@ -1043,6 +1043,9 @@ const POP_EDGE: f32 = 0.014;
 /// Differences in brightness and color that skin smoothing takes for a blemish
 /// and not for an edge.
 const BLEMISH: [f32; 2] = [0.06, 0.03];
+/// The blur in which skin smoothing looks for edges, as a fraction of its
+/// size, and the smallest step in level that is one.
+const SKIN_EDGE: [f32; 2] = [0.2, 0.07];
 
 /// Radius up to which lens blur gathers every pixel of a disc. For larger discs
 /// the picture is shrunk first.
@@ -1404,8 +1407,16 @@ impl<'a> Builder<'a> {
             self.pass(Op::Lerp, &[below, above], self.size(), &[], &[part])
         };
         let (even, now) = (at(fine), at(all));
+        // Smoothing makes edges steeper, since what lies between two sides joins one.
+        let edges = self.find_edges(picture, self.pixels(s.size * SKIN_EDGE[0]), SKIN_EDGE[1]);
         let f = [s.amount.min(1.0), s.texture.clamp(0.0, 1.0)];
-        self.pass(Op::Retouch, &[picture, even, now], self.size(), &[], &f)
+        self.pass(
+            Op::Retouch,
+            &[picture, even, now, edges],
+            self.size(),
+            &[],
+            &f,
+        )
     }
 
     /// After He, Sun and Tang, "Single Image Haze Removal Using Dark Channel Prior":
@@ -3237,7 +3248,11 @@ impl<'a> Builder<'a> {
             let soft = self.blur(g, [self.pixels(c.blur.sharpen_radius).max(0.4); 3]);
             let mut inputs = vec![g, soft];
             if c.blur.sharpen_edges > 0.0 {
-                inputs.push(self.find_edges(g, self.pixels(c.blur.sharpen_radius), &c.blur));
+                inputs.push(self.find_edges(
+                    g,
+                    self.pixels(c.blur.sharpen_radius),
+                    c.blur.sharpen_edges,
+                ));
             }
             let limited = inputs.len() as u32 - 2;
             let f = [amount, c.blur.coring];
@@ -3359,17 +3374,11 @@ impl<'a> Builder<'a> {
 
     /// Where edges are, and as far around them as sharpening with this radius, in
     /// pixels, changes the picture.
-    fn find_edges(&mut self, picture: TexId, radius: f32, b: &BlurSharpen) -> TexId {
+    fn find_edges(&mut self, picture: TexId, radius: f32, least: f32) -> TexId {
         // Wide enough that single grains do not count.
         let wide = radius.max(1.2);
         let soft = self.blur(picture, [wide; 3]);
-        let found = self.pass(
-            Op::Steps,
-            &[soft],
-            self.size(),
-            &[],
-            &[wide, b.sharpen_edges],
-        );
+        let found = self.pass(Op::Steps, &[soft], self.size(), &[], &[wide, least]);
         self.blur(found, [wide * 1.5; 3])
     }
 

@@ -670,7 +670,8 @@ fn retouch(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = vec2<i32>(id.xy);
     let g = textureLoad(t0, p, 0);
     let smoothed = textureLoad(t2, p, 0).rgb + (g.rgb - textureLoad(t1, p, 0).rgb) * A.f0.y;
-    put(id, vec4<f32>(mix(g.rgb, smoothed, A.f0.x), g.a));
+    let edge = min(soft(t3, id).r * 2.5, 1.0);
+    put(id, vec4<f32>(mix(g.rgb, smoothed, A.f0.x * (1.0 - edge)), g.a));
 }
 
 // ── Flicker ─────────────────────────────────────────────────────────────────

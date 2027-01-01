@@ -1732,6 +1732,27 @@ fn skin_smoothing_evens_out_blemishes_and_keeps_texture_and_edges() {
 }
 
 #[test]
+fn skin_smoothing_makes_no_edge_steeper() {
+    // An edge as soft as in a photo.
+    let src = Image::from_fn(300, 300, |x, _| {
+        let v = 0.6 - 0.35 / (1.0 + (-(x as f32 - 150.0) / 0.9).exp());
+        [v, v * 0.8, v * 0.7, 1.0]
+    });
+    let steepest = |i: &Image| {
+        let step = |x| i.at(x, 150)[1] - i.at(x + 1, 150)[1];
+        (100..200).map(step).fold(0.0, f32::max)
+    };
+    for texture in [0.0, 1.0] {
+        let g = edited(|c| (c.skin.amount, c.skin.size, c.skin.texture) = (1.0, 0.04, texture));
+        let change = steepest(&srgb(&g, &src)) / steepest(&src);
+        assert!(
+            (0.97..1.12).contains(&change),
+            "texture {texture}: {change}"
+        );
+    }
+}
+
+#[test]
 fn a_small_preview_shows_what_the_full_size_gives() {
     // Spots of different sizes on skin, and grain.
     let src = Image::from_fn(640, 640, |x, y| {
