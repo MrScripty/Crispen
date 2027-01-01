@@ -1503,6 +1503,114 @@ fn distort(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, sum / f32(n * n));
 }
 
+// As in stylize.rs.
+@compute @workgroup_size(8, 8)
+fn paint(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let reach = i32(A.u0.x);
+    let pace = i32(A.u0.y);
+    let size = f32(reach);
+    let zeta = 2.0 / size;
+    let sn = sin(TAU / 16.0);
+    let eta = (zeta + cos(TAU / 16.0)) / (sn * sn);
+    var sums: array<vec4<f32>, 8>;
+    var squares: array<vec3<f32>, 8>;
+    for (var j = -reach; j <= reach; j++) {
+        for (var i = -reach; i <= reach; i++) {
+            let a = vec2<f32>(f32(i), f32(j)) / size;
+            let far = dot(a, a);
+            if far > 1.0 { continue; }
+            let c = load(t0, vec2<i32>(id.xy) + vec2<i32>(i, j) * pace).rgb;
+            let b = vec2<f32>(a.x - a.y, a.x + a.y) * 0.70710678;
+            let va = zeta - eta * a * a;
+            let vb = zeta - eta * b * b;
+            let wa = max(vec4<f32>(a.y + va.x, va.y - a.x, va.x - a.y, a.x + va.y), vec4<f32>(0.0));
+            let wb = max(vec4<f32>(b.y + vb.x, vb.y - b.x, vb.x - b.y, b.x + vb.y), vec4<f32>(0.0));
+            let even = exp(-3.125 * far) / max(dot(wa, wa) + dot(wb, wb), 1e-9);
+            for (var k = 0; k < 4; k++) {
+                let u = wa[k] * wa[k] * even;
+                let v = wb[k] * wb[k] * even;
+                sums[2 * k] += vec4<f32>(c, 1.0) * u;
+                sums[2 * k + 1] += vec4<f32>(c, 1.0) * v;
+                squares[2 * k] += c * c * u;
+                squares[2 * k + 1] += c * c * v;
+            }
+        }
+    }
+    var o = vec4<f32>(0.0);
+    for (var k = 0; k < 8; k++) {
+        let w = max(sums[k].w, 1e-9);
+        let mean = sums[k].rgb / w;
+        let uneven = 2000.0 * dot(abs(squares[k] / w - mean * mean), vec3<f32>(1.0));
+        let share = 1.0 / (1.0 + uneven * uneven * uneven * uneven);
+        o += vec4<f32>(mean, 1.0) * share;
+    }
+    put(id, vec4<f32>(o.rgb / max(o.w, 1e-20), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn stylize(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let before = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let base = textureLoad(t1, vec2<i32>(id.xy), 0).rgb;
+    let at = site(id);
+    let apart = max(A.f0.y, 1.0);
+    let strength = A.f0.z;
+    let angle = A.f1.x;
+    let black = A.f1.y;
+    let range = A.f1.w - black;
+    let l = bilinear(t2, at - vec2<f32>(apart, 0.0)).rgb;
+    let r = bilinear(t2, at + vec2<f32>(apart, 0.0)).rgb;
+    let u = bilinear(t2, at - vec2<f32>(0.0, apart)).rgb;
+    let d = bilinear(t2, at + vec2<f32>(0.0, apart)).rgb;
+    let least = 0.2 * (1.0 - strength) * (1.0 - strength) + 0.01;
+    let steep = sqrt((r - l) * (r - l) + (d - u) * (d - u));
+    let edges = smoothstep(vec3<f32>(least), vec3<f32>(2.5 * least), steep);
+    let edge = max(edges.x, max(edges.y, edges.z));
+    let colored = A.u0.y != 0u;
+    let light = dot(LUMA, base);
+    var o = base;
+    switch A.u0.x {
+        case 1u: {
+            var by = 0.0;
+            if A.u0.z > 1u {
+                let n = f32(A.u0.z);
+                let v = max((light - black) / range, 0.0) * n;
+                let t = smoothstep(0.35, 0.65, fract(v));
+                by = (floor(v) + t) / n * range + black - max(light, black);
+            }
+            o = black + (base + by - black) * (1.0 - A.f0.w * edge);
+        }
+        case 2u: { o = black + range * select(vec3<f32>(edge), edges, colored); }
+        case 3u: {
+            let way = vec2<f32>(cos(angle), -sin(angle)) * apart;
+            let by = (1.0 + 7.0 * strength) * (bilinear(t2, at + way) - bilinear(t2, at - way)).rgb;
+            o = select(vec3<f32>(A.f1.z + dot(LUMA, by)), base + by, colored);
+        }
+        case 4u: {
+            let dark = 1.0 - clamp((light - black) / range, 0.0, 1.0);
+            var paper = 1.0 - edge;
+            for (var k = 0; k < 3; k++) {
+                let t = angle + f32(k);
+                let along = dot(at, vec2<f32>(cos(t), sin(t))) / (4.0 * apart);
+                let line = 0.5 + 0.5 * cos(TAU * fract(along));
+                let start = 0.35 + 0.18 * f32(k);
+                paper *= 1.0 - 0.6 * line * smoothstep(start, start + 0.3, dark);
+            }
+            let tone = black + range * paper;
+            o = select(vec3<f32>(tone), tone + (base - max(base.x, max(base.y, base.z))) * 0.8, colored);
+        }
+        case 5u: {
+            let across = (at.y * cos(angle) - at.x * sin(angle)) / (2.0 * apart);
+            let line = 0.5 + 0.5 * cos(TAU * fract(across));
+            let hard = 0.5 * (1.0 - strength) + 0.02;
+            o = black + (base - black) * (1.0 - smoothstep(0.5 - hard, 0.5 + hard, line));
+        }
+        default: {}
+    }
+    put(id, vec4<f32>(mix(before, o, A.f0.x), 1.0));
+}
+
 fn cell_at(grid: vec2<u32>, place: vec2<f32>) -> vec2<i32> {
     let middle = vec2<i32>(grid / 2u);
     let at = (place - A.f0.zw / 2.0) / A.f0.xy;

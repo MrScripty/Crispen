@@ -217,6 +217,11 @@ pub enum Op {
     /// The depth of a tilted focus; the input is not read. `f = [x and y of the way down
     /// per pixel, where the line is on it, half the band, fade above, fade below]`.
     Tilt,
+    /// Pools of even color. `u = [samples from the middle to the edge, pixels between
+    /// them]`.
+    Paint,
+    /// The other looks of drawings and screens. See `stylize.rs`.
+    Stylize,
     /// Takes each pixel from another place. `u = [kind, edge, parts, sheet, length of the
     /// sheet]`, `f = [center, amount, size, angle, wave length, phase]` in picture heights.
     Distort,
@@ -1690,6 +1695,39 @@ impl<'a> Builder<'a> {
     fn light_place(&self, c: &Corrector, follow: bool, place: [f32; 2]) -> [f32; 2] {
         let window = c.windows.iter().find(|w| w.enabled).filter(|_| follow);
         window.map_or(place, |w| w.placed(self.frame).center)
+    }
+
+    fn stylize(&mut self, t: &Stylize, space: ColorSpace, picture: TexId) -> TexId {
+        let mut size = self.pixels(t.size).max(0.5);
+        let mut base = picture;
+        if t.kind == StylizeKind::Paint {
+            // A large brush takes fewer samples than it has pixels.
+            let most = super::stylize::BRUSH;
+            let step = (size / most as f32).ceil().max(1.0);
+            let reach = (size / step).round().max(1.0);
+            if step > 1.0 {
+                base = self.blur(base, [0.5 * step; 3]);
+            }
+            let u = [reach as u32, step as u32];
+            base = self.pass(Op::Paint, &[base], self.size(), &u, &[]);
+            // Outlines are thinner than the brush.
+            size *= 0.3;
+        }
+        let soft = self.blur(base, [0.6 * size; 3]);
+        let signal = |v| space.transfer.encode(v);
+        let kind = StylizeKind::ALL.iter().position(|k| *k == t.kind);
+        let u = [kind.unwrap_or(0) as u32, t.colored as u32, t.steps.min(64)];
+        let f = [
+            t.amount,
+            size,
+            t.strength.clamp(0.0, 1.0),
+            t.outline,
+            t.angle.to_radians(),
+            signal(0.0),
+            signal(0.18),
+            signal(0.9),
+        ];
+        self.pass(Op::Stylize, &[picture, base, soft], self.size(), &u, &f)
     }
 
     fn distort(&mut self, c: &Corrector, picture: TexId) -> TexId {
@@ -3239,6 +3277,10 @@ impl<'a> Builder<'a> {
         if c.distort.is_active() {
             g = self.distort(c, g);
         }
+        if c.stylize.is_active() {
+            let space = c.color_space.unwrap_or(self.rq.timeline);
+            g = self.stylize(&c.stylize, space, g);
+        }
         if c.camera_blur.is_active() {
             let m = &c.camera_blur;
             let center = self.light_place(c, m.follow_window, m.center);
@@ -4237,6 +4279,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.camera_blur.is_active()
         || c.camera_shake.is_active()
         || c.distort.is_active()
+        || c.stylize.is_active()
         || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0

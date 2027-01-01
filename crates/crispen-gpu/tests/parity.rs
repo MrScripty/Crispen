@@ -629,6 +629,26 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.distort;
             (t.kind, t.angle, t.edge) = (DistortKind::Kaleidoscope, 20.0, DistortEdge::Stretch);
         }),
+        Case::new("paint with outlines", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.size, t.steps, t.outline) = (StylizeKind::Paint, 0.03, 8, 0.8);
+        }),
+        Case::new("colored outlines", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.colored, t.amount) = (StylizeKind::Outlines, true, 0.7);
+        }),
+        Case::new("relief", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.angle, t.size) = (StylizeKind::Emboss, 30.0, 0.01);
+        }),
+        Case::new("sketch", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.angle, t.colored) = (StylizeKind::Sketch, 40.0, true);
+        }),
+        Case::new("scanlines", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.angle, t.size) = (StylizeKind::Scanlines, 5.0, 0.01);
+        }),
         Case::new("film damage", |c| {
             let d = &mut c.damage;
             (d.dirt, d.size, d.scratches, d.bright) = (1.0, 0.012, 1.0, 0.5);

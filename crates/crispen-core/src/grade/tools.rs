@@ -2598,6 +2598,64 @@ impl Distort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum StylizeKind {
+    #[default]
+    None,
+    /// Pools of even color with clear borders, as in a painting or a cartoon.
+    Paint,
+    /// Bright edges on black.
+    Outlines,
+    /// A relief in grey, or over the picture.
+    Emboss,
+    /// Pencil lines and hatching on paper.
+    Sketch,
+    /// The dark lines of an old screen.
+    Scanlines,
+}
+
+impl StylizeKind {
+    pub const ALL: [StylizeKind; 6] = [
+        StylizeKind::None,
+        StylizeKind::Paint,
+        StylizeKind::Outlines,
+        StylizeKind::Emboss,
+        StylizeKind::Sketch,
+        StylizeKind::Scanlines,
+    ];
+}
+
+params! {
+    /// Makes a picture look painted, drawn or shown on an old screen.
+    Stylize {
+        kind: StylizeKind = StylizeKind::None,
+        /// 0..1 of the effect over the picture.
+        amount: f32 = 1.0,
+        /// In picture heights: the radius of the brush, the width of edges and pencil
+        /// lines, the depth of the relief, or the width of a dark line of the screen.
+        size: f32 = 0.004,
+        /// 0..1: how faint an edge still shows, how high the relief is, or how sharp the
+        /// lines of the screen are.
+        strength: f32 = 0.5,
+        /// Degrees: where the light on a relief comes from, and how hatching or the lines
+        /// of a screen are turned.
+        angle: f32 = 0.0,
+        /// Outlines, relief and pencil have the colors of the picture.
+        colored: bool = false,
+        /// For paint: steps of brightness, or 0 for none.
+        steps: u32 = 0,
+        /// For paint: 0..1, how dark the outlines around its pools are.
+        outline: f32 = 0.0,
+    }
+}
+
+impl Stylize {
+    pub fn is_active(&self) -> bool {
+        self.kind != StylizeKind::None && self.amount > 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MosaicCells {
     #[default]
     Squares,
@@ -2802,6 +2860,7 @@ params! {
         camera_blur: CameraBlur = CameraBlur::default(),
         camera_shake: CameraShake = CameraShake::default(),
         distort: Distort = Distort::default(),
+        stylize: Stylize = Stylize::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -3011,6 +3070,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "camera_blur": CameraBlur,
         "camera_shake": CameraShake,
         "distort": Distort,
+        "stylize": Stylize,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,
