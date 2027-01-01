@@ -410,6 +410,17 @@ fn an_agent_can_load_view_adjust_and_export() {
     r.ok("set_frame_rate", json!({"fps": 25}));
     let joined = json!({"clip": new, "followed_by": [clip], "path": r.dir.join("all.####.png"), "format": "png8"});
     assert_eq!(r.ok("start_export", joined)["total"], 2 + 4 + 1);
+    let with = |burn_in: serde_json::Value| json!({"clip": clip, "path": r.dir.join("burn.####.png"), "format": "png8", "burn_in": burn_in});
+    for wrong in [
+        json!({"texts": [{"text": "{name}"}]}),
+        json!({"texts": [{"text": "a", "place": "above"}]}),
+        json!({"texts": [{"text": "a", "size": 3}]}),
+        json!({"picture": {"path": "/nowhere.png"}}),
+    ] {
+        r.err("start_export", with(wrong));
+    }
+    let good = json!({"texts": [{"text": "{clip} {film}", "place": "top-left"}]});
+    r.ok("start_export", with(good));
     r.ok("remove_clip", json!({"clip": new}));
 
     let out = r.dir.join("out.tif");

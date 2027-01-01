@@ -19,5 +19,7 @@ The first version with packages to install, for Linux on x86_64.
   and other pictures come out nearer to a good exposure than before.
 - **MIDI control surfaces** on Linux: right-click a number or a color wheel to give it a
   knob, and assign buttons in the new *Surface* tab.
+- **Burned-in text** for exports: timecode, clip name, any text across the picture, and
+  for agents also a logo. The Export tab shows it over the picture before.
 - **Flags** on clips and **markers** with notes on frames, also read from EDL files, and a
   filter for the clips that are shown.

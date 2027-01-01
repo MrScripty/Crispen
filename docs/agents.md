@@ -240,6 +240,10 @@ crispen-rpc call get_exports
   `outside` in `measure_frame` tells how much of a frame has colors beyond P3 or Rec.709.
 - For HDR10, set a PQ output with `set_color_management` and its `peak_nits`, and
   pass `measure_light` to `start_export` with `h265` or `prores-422-hq`.
+- `burn_in` of `start_export` puts text and a logo on a copy for review:
+  `{"texts": [{"text": "{clip} {timecode}"}, {"text": "Draft", "place": "center",
+  "size": 0.1, "opacity": 0.3, "backing": 0}]}`. `{film}` is the joined export's own
+  timecode. The grade and other exports stay without it.
 - Exports run in the background, one after another in the order of their start,
   with the grades of that moment, and never replace a file unless `overwrite` is
   true. Start as many as you like; `get_exports` calls them `waiting`, `running`,

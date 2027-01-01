@@ -1546,6 +1546,48 @@ fn clips_are_flagged_and_frames_marked() {
 }
 
 #[test]
+fn exports_get_timecode_and_a_watermark() {
+    let Some(mut d) = Desk::new("burn") else {
+        return;
+    };
+    let file = exr(&d.dir, "a.exr", 0.0);
+    d.import(&[file]);
+    d.shell.app.left_tab = 3;
+    d.settle();
+    let plain = d.pixels();
+    d.shot("27-export");
+    d.click(17.0, 243.0);
+    d.click(128.0, 243.0);
+    d.click(150.0, 267.0);
+    d.input.text = "For Ana only".into();
+    d.frame();
+    d.key(Key::Enter, Mods::default());
+    d.shot("27-burn-in");
+    let b = d.shell.app.burn.clone();
+    assert!(b.timecode && b.name, "{b:?}");
+    assert_eq!(b.text, "For Ana only");
+    let seen = d.pixels();
+    let changed = |r: [usize; 4]| {
+        let rows = (r[1]..r[3]).flat_map(|y| (r[0]..r[2]).map(move |x| y * SIZE[0] as usize + x));
+        rows.filter(|i| plain[*i] != seen[*i]).count()
+    };
+    // The name, the watermark and the timecode over the picture.
+    for place in [
+        [365, 71, 600, 110],
+        [600, 250, 900, 320],
+        [650, 455, 850, 495],
+    ] {
+        assert!(changed(place) > 200, "{place:?}");
+    }
+    let path = d.dir.join("out.png");
+    let s = d.session.clone();
+    d.shell
+        .app
+        .use_files(&mut lock(&s), Ask::ExportClip, &[path])
+        .unwrap();
+}
+
+#[test]
 fn knobs_and_buttons_of_a_surface_grade() {
     let Some(mut d) = Desk::new("surface") else {
         return;
@@ -2303,7 +2345,7 @@ fn a_film_is_split_at_its_cuts_and_exported_for_hdr10() {
     }
     d.shell.app.left_tab = 3;
     d.settle();
-    // "Split at every cut" is the last entry.
+    // "Split at every cut" is the sixth entry.
     d.input.mouse = [55.0, 570.0];
     d.frame();
     d.button(1, true);
@@ -2321,7 +2363,7 @@ fn a_film_is_split_at_its_cuts_and_exported_for_hdr10() {
     if !crispen::io::ffmpeg_available() {
         return;
     }
-    d.click(17.0, 267.0);
+    d.click(17.0, 315.0);
     let out = d.dir.join("out.mov");
     let s = d.session.clone();
     d.shell

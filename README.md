@@ -149,7 +149,8 @@ and everything runs on the CPU.
   old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
   joined export that keeps the camera's timecode;
   grades copied to the same shots of another project; a finished film split at its
-  cuts; export a clip, each clip as its own file, or all as one, in a queue
+  cuts; export a clip, each clip as its own file, or all as one, in a queue, with
+  timecode, clip name, a watermark or a logo burned in if wanted
 - **Interchange** `.cube` import and export, ASC CDL (`.cc`, `.ccc`, `.cdl`, EDL)
 - **Color management** camera log spaces, ACES 2.0 and 1.3 output transforms for
   SDR and HDR, or views from an OpenColorIO config; nodes that work in another space, or

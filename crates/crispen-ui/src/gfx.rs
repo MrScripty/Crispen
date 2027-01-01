@@ -128,8 +128,7 @@ struct Font {
 
 impl Font {
     fn new() -> Self {
-        let font = FontRef::try_from_slice(include_bytes!("../assets/UbuntuSans.ttf"))
-            .expect("the bundled font is valid");
+        let font = FontRef::try_from_slice(crispen::FONT).expect("the bundled font is valid");
         Self {
             font,
             glyphs: HashMap::new(),
