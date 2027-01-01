@@ -394,8 +394,8 @@ impl Session {
         let r = self.render(reference, reference_frame, &o)?;
         let r = self.read(&r)?;
         let r = self.converted(&r, space);
-        self.analyze(t, node, frame, |image, _, p| {
-            matching::match_reference(image, &r, p)
+        self.analyze(t, node, frame, |image, space, p| {
+            matching::match_reference(image, &r, space, p)
         })
     }
 
