@@ -412,9 +412,10 @@ struct Place;
 
 impl Place {
     fn take() -> Option<Self> {
-        let one_more = |n| (n < MOST_ON_CARD).then_some(n + 1);
-        let taken = ON_CARD.fetch_update(Relaxed, Relaxed, one_more);
-        taken.is_ok().then_some(Self)
+        // Counted first, and given back if there were too many.
+        let taken = ON_CARD.fetch_add(1, Relaxed) < MOST_ON_CARD;
+        let place = Self;
+        taken.then_some(place)
     }
 }
 
