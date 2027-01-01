@@ -3914,6 +3914,13 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, tool: &mut usize) -> Option<R
         &mut b.sharpen_mix,
         &number(0.0, 1.0, 1.0).speed(0.002),
     );
+    ui.slider(
+        right.take_top(28.0),
+        "Edges only",
+        "blur.sharpen_edges",
+        &mut b.sharpen_edges,
+        &number(0.0, 0.3, 0.0).decimals(3).speed(0.0003),
+    );
     right.take_top(8.0);
     if heading(ui, right.take_top(22.0), "Motion blur", "motion blur") {
         c.motion_blur = MotionBlur::default();

@@ -112,7 +112,8 @@ and everything runs on the CPU.
   optionally with a neural network;
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
-  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening, blur, glow and halation, mist, grain;
+  follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
+  also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth; the blur of a camera that moves, zooms or
   rolls; a mosaic of squares or hexagons that hides faces and number plates

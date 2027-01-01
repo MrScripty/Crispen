@@ -430,6 +430,10 @@ fn every_tool_matches_the_reference() {
         Case::new("sharpen", |c| {
             (c.blur.sharpen, c.blur.sharpen_radius) = (0.8, 0.01)
         }),
+        Case::new("sharpen edges", |c| {
+            (c.blur.sharpen, c.blur.sharpen_radius) = (2.0, 0.01);
+            c.blur.sharpen_edges = 0.1;
+        }),
         Case::new("noise reduction", |c| {
             (c.noise_reduction.luma, c.noise_reduction.chroma) = (0.5, 0.6)
         }),

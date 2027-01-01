@@ -148,6 +148,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("key.gain", 0.0, 16.0),
     ("key.offset", -1.0, 1.0),
     ("blur.sharpen", 0.0, 4.0),
+    ("blur.sharpen_edges", 0.0, 1.0),
     ("blur.sharpen_mix", 0.0, 1.0),
     ("blur.sharpen_radius", 0.0001, 0.05),
     ("blur.coring", 0.0, 1.0),
