@@ -1375,6 +1375,27 @@ fn node_lut(q: Params, b: usize, x: Rgb) -> Rgb {
 }
 
 /// See [`crate::grade::FilmLook`]. `m` is its block.
+/// What the film look does to skin, at full strength each way, in the logarithmic space
+/// of the timeline. As measured with a chart of hues in DaVinci Resolve's Film Look
+/// Creator: about a third of a stop, and half a stop in blue.
+const ROSY: Rgb = [0.024, 0.025, 0.029];
+const GOLDEN: Rgb = [0.016, 0.013, 0.019];
+
+fn film_skin(x: Rgb, amount: f32) -> Rgb {
+    let [r, g, b] = x;
+    let range = r - b;
+    if amount == 0.0 || range <= 0.0 || g >= r || g <= b {
+        return x;
+    }
+    // From red over skin, at 36 degrees, to before yellow.
+    let hue = (g - b) / range;
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    let near = smooth((hue / 0.6).min(1.0)) * smooth(((0.9 - hue) / 0.3).clamp(0.0, 1.0));
+    let share = amount * near * (range / 0.09).min(1.0);
+    let way = if amount > 0.0 { ROSY } else { GOLDEN };
+    std::array::from_fn(|c| x[c] + share * way[c])
+}
+
 fn film_look(q: Params, b: usize, m: usize, x: Rgb, s: Site) -> Rgb {
     let mut o = x;
     let stops = q.f(m + film::VIGNETTE);
@@ -1392,6 +1413,7 @@ fn film_look(q: Params, b: usize, m: usize, x: Rgb, s: Site) -> Rgb {
         let tf = q.tf(b + node::TF);
         o = encode_rgb(&tf, decode_rgb(&tf, o).map(|v| v * light));
     }
+    o = film_skin(o, q.f(m + film::SKIN));
     // More dye takes light from the weaker channels; strong colors have most of it.
     let rich = q.f(m + film::RICHNESS);
     let top = o[0].max(o[1]).max(o[2]);

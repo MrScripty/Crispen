@@ -111,7 +111,7 @@ block! {
         // Factor of the light in this frame; stops and start of the vignette; width by
         // height of the picture.
         LIGHT: 1, VIGNETTE: 1, FROM: 1, ASPECT: 1,
-        RICHNESS: 1, BLEACH: 1, FADE: 1,
+        RICHNESS: 1, SKIN: 1, BLEACH: 1, FADE: 1,
         // Signal of black and of mid grey.
         BLACK: 1, PIVOT: 1,
         SHADOWS: 3, HIGHLIGHTS: 3,

@@ -3495,6 +3495,7 @@ impl<'a> Builder<'a> {
                 f.vignette_size.clamp(0.0, 0.95),
                 w / h,
                 f.richness,
+                f.skin,
                 f.bleach_bypass,
                 f.fade,
                 signal(0.0),
