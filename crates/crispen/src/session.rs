@@ -1321,6 +1321,8 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("contrast pop", c.contrast_pop.amount != 0.0);
     drop("texture", c.texture.is_active());
     drop("screen key", c.screen.enabled);
+    drop("camera blur", c.camera_blur.is_active());
+    drop("mosaic", c.mosaic.size > 0.0);
     drop("lens blur", c.lens_blur.radius > 0.0);
     drop("mist", c.mist.amount > 0.0);
     drop("motion blur", c.motion_blur.shutter > 0.0);
@@ -1350,6 +1352,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.repair, c.mist, c.motion_blur) = (d.repair, d.mist, d.motion_blur);
     (c.rays, c.starburst, c.flare) = (d.rays, d.starburst, d.flare);
     c.reflections = d.reflections;
+    (c.camera_blur, c.mosaic) = (d.camera_blur, d.mosaic);
     (c.skin, c.dehaze, c.lens_blur) = (d.skin, d.dehaze, d.lens_blur);
     (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);
     c.qualifier.finesse.strip_spatial();

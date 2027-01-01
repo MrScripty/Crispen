@@ -545,6 +545,24 @@ fn every_tool_matches_the_reference() {
             (c.reflections.amount, c.reflections.blades) = (2.0, 0);
             c.reflections.center = [0.3, 0.6];
         }),
+        Case::new("camera blur, all at once", |c| {
+            c.camera_blur = CameraBlur {
+                length: 0.3,
+                angle: 30.0,
+                zoom: 0.2,
+                roll: 15.0,
+                center: [0.3, 0.4],
+                ..CameraBlur::default()
+            };
+        }),
+        Case::new("a soft straight camera blur from here", |c| {
+            (c.camera_blur.length, c.camera_blur.angle) = (0.5, 120.0);
+            (c.camera_blur.soft, c.camera_blur.from_here) = (true, true);
+        }),
+        Case::new("mosaic", |c| c.mosaic.size = 0.11),
+        Case::new("mosaic of hexagons", |c| {
+            (c.mosaic.size, c.mosaic.cells) = (0.2, MosaicCells::Hexagons);
+        }),
         Case::new("lens flare", |c| c.flare.amount = 1.0),
         Case::new("flare of an old lens in the light of the picture", |c| {
             c.flare = Flare::looks()[3].1.clone();

@@ -537,6 +537,18 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 };
                 with_alpha(o, own[3])
             }
+            Op::Sweep => sweep(src[0], p, site),
+            Op::MosaicCells => mosaic_cell(src[0], p, [x, y], [w, h]),
+            Op::Mosaic => {
+                let mut sum = [0.0; 4];
+                for [dx, dy] in [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]] {
+                    let [i, j] =
+                        cell_at(p, [src[0].width, src[0].height], [site.x + dx, site.y + dy]);
+                    let v = src[0].clamped(i, j);
+                    sum = std::array::from_fn(|c| sum[c] + v[c] / 4.0);
+                }
+                sum
+            }
             Op::Reflect => {
                 let [cx, cy, size, wide, rainbow, radius, ..] = p.f;
                 let from = src[0];
@@ -1298,6 +1310,100 @@ fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
         }
     }
     [sum[0] / total[0], sum[1] / total[1], sum[2] / total[2], 1.0]
+}
+
+fn sweep(src: &Image, p: &Pass, site: Site) -> [f32; 4] {
+    let [cx, cy, dx, dy, grow, turn, start, step] = p.f;
+    let [w, h] = [src.width as f32, src.height as f32];
+    let (x, y) = (site.x - cx, site.y - cy);
+    let rate = grow * grow + turn * turn;
+    let mut sum = [0.0f32; 4];
+    for i in 0..p.u[0] {
+        // Where this was before: turned back, and moved back on the way.
+        let t = -(start + i as f32 * step);
+        let size = (grow * t).exp();
+        let (s, c) = (turn * t).sin_cos();
+        let (re, im) = (size * c, size * s);
+        // The integral of turning and growing until then.
+        let (a, b) = if rate > 1e-8 {
+            let (re, im) = (re - 1.0, im);
+            (
+                (re * grow + im * turn) / rate,
+                (im * grow - re * turn) / rate,
+            )
+        } else {
+            (t, 0.0)
+        };
+        let at = [
+            cx + x * re - y * im + dx * a - dy * b,
+            cy + x * im + y * re + dx * b + dy * a,
+        ];
+        // Beyond its edges is the mirror image of the picture.
+        let mirror = |v: f32, size: f32| {
+            let v = v.abs() % (2.0 * size);
+            size - (size - v).abs()
+        };
+        let v = src.bilinear(mirror(at[0], w), mirror(at[1], h));
+        sum = std::array::from_fn(|c| sum[c] + v[c]);
+    }
+    sum.map(|v| v / p.u[0] as f32)
+}
+
+/// The cell of a mosaic at a place, as a pixel of the picture of all cells.
+fn cell_at(p: &Pass, grid: [u32; 2], at: [f32; 2]) -> [i32; 2] {
+    let [width, row, w, h, ..] = p.f;
+    let middle = grid.map(|n| (n / 2) as i32);
+    let (x, y) = ((at[0] - w / 2.0) / width, (at[1] - h / 2.0) / row);
+    if p.u[0] == 0 {
+        return [
+            (x + 0.5).floor() as i32 + middle[0],
+            (y + 0.5).floor() as i32 + middle[1],
+        ];
+    }
+    // The nearest center in the rows above and below.
+    let mut best = ([0; 2], f32::MAX);
+    for j in [y.floor() as i32, y.floor() as i32 + 1] {
+        let aside = 0.5 * (j & 1) as f32;
+        let i = (x - aside + 0.5).floor();
+        let (dx, dy) = ((x - aside - i) * width, (y - j as f32) * row);
+        let far = dx * dx + dy * dy;
+        if far < best.1 {
+            best = ([i as i32 + middle[0], j + middle[1]], far);
+        }
+    }
+    best.0
+}
+
+fn mosaic_cell(src: &Image, p: &Pass, cell: [u32; 2], grid: [u32; 2]) -> [f32; 4] {
+    const SAMPLES: i32 = 20;
+    let [width, row, w, h, ..] = p.f;
+    let [i, j] = [0, 1].map(|k| cell[k] as i32 - (grid[k] / 2) as i32);
+    let aside = if p.u[0] == 0 {
+        0.0
+    } else {
+        0.5 * (j & 1) as f32
+    };
+    let center = [
+        w / 2.0 + (i as f32 + aside) * width,
+        h / 2.0 + j as f32 * row,
+    ];
+    // Hexagons reach above and below their rows.
+    let tall = if p.u[0] == 0 { row } else { row * 4.0 / 3.0 };
+    let (mut sum, mut total) = ([0.0f32; 3], 0.0);
+    for (b, a) in (0..SAMPLES).flat_map(|b| (0..SAMPLES).map(move |a| (b, a))) {
+        let part = |v: i32| (v as f32 + 0.5) / SAMPLES as f32 - 0.5;
+        let at = [center[0] + part(a) * width, center[1] + part(b) * tall];
+        let inside = at[0] >= 0.0 && at[0] < w && at[1] >= 0.0 && at[1] < h;
+        if !inside || cell_at(p, grid, at) != cell.map(|c| c as i32) {
+            continue;
+        }
+        let x = (at[0] / w * src.width as f32) as i32;
+        let y = (at[1] / h * src.height as f32) as i32;
+        let v = src.clamped(x, y);
+        sum = std::array::from_fn(|c| sum[c] + v[c]);
+        total += 1.0;
+    }
+    with_alpha(sum.map(|v| v / f32::max(total, 1.0)), 1.0)
 }
 
 fn fourier(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {

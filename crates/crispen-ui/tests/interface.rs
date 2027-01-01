@@ -739,7 +739,7 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     d.drag([755.0, 891.0], [766.0, 891.0]);
     let bands = d.grade().repair.bands;
     assert!((0.002..0.01).contains(&bands), "{bands}");
-    d.click(1130.0, 669.0);
+    d.click(1068.0, 669.0);
     d.drag([1094.5, 841.0], [1120.0, 841.0]);
     let coarse = d.grade().texture.coarse;
     assert!((0.4..0.6).contains(&coarse), "{coarse}");
@@ -752,9 +752,25 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     // The arrow resets it, and the blur is back behind its name.
     d.click(1206.0, 669.0);
     assert_eq!(d.grade().texture, Default::default());
-    d.click(1006.0, 669.0);
+    d.click(985.0, 669.0);
     d.drag([1044.0, 697.0], [1070.0, 697.0]);
     assert!(d.grade().blur.blur[0] > 0.0);
+}
+
+#[test]
+fn the_camera_blurs_and_cells_hide() {
+    let Some(mut d) = Desk::new("camera-blur") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(995.0, 635.0);
+    d.click(1150.0, 669.0);
+    d.drag([1100.0, 751.0], [1130.0, 751.0]);
+    let m = d.grade().camera_blur;
+    assert!(m.zoom > 0.1, "{m:?}");
+    d.settle();
+    d.shot("36-camera-blur");
 }
 
 #[test]
