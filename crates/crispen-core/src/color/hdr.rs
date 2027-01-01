@@ -82,8 +82,8 @@ impl Mastering {
             return None;
         }
         let gamut: Gamut = match output.tone_map {
-            ToneMap::Aces2 { limit } => limit.gamut(output.space.gamut),
-            _ => output.space.gamut,
+            ToneMap::Aces2 { limit } => limit.gamut(output.used_gamut()),
+            _ => output.used_gamut(),
         };
         Some(Self {
             primaries: gamut.primaries(),
@@ -137,5 +137,8 @@ mod tests {
             Mastering::of(&o, None).unwrap().primaries,
             Gamut::P3D65.primaries()
         );
+        (o.tone_map, o.gamut_limit) = (ToneMap::Auto, Some(Gamut::P3D65));
+        let limited = Mastering::of(&o, None).unwrap();
+        assert_eq!(limited.primaries, Gamut::P3D65.primaries());
     }
 }

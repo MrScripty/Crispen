@@ -278,6 +278,7 @@ impl Engine {
             space: SPACE,
             tone_map: ToneMap::None,
             gamut_compress: false,
+            gamut_limit: None,
             ..Default::default()
         };
         self.render_image(

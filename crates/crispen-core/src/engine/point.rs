@@ -1688,6 +1688,10 @@ pub fn output_transform(q: Params, b: usize, c: Rgb) -> Rgb {
     if q.f(b + output::CLAMP) != 0.0 {
         v = v.map(|x| x.clamp(0.0, q.f(b + output::PEAK)));
     }
+    if q.f(b + output::LIMIT) != 0.0 {
+        // Unclamped pictures may still hold less than nothing of a color.
+        v = apply(q.m3(b + output::FROM_LIMIT), v.map(|x| x.max(0.0))).map(|x| x.max(0.0));
+    }
     encode_rgb(&q.tf(b + output::TF), v)
 }
 

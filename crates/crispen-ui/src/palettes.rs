@@ -310,20 +310,25 @@ fn spaces(ui: &mut Ui, s: &Session, r: Rect, c: &mut Corrector) {
     if let Some(m) = App::tone_menu(ui, right.take_top(48.0), t.tone_map) {
         t.tone_map = m;
     }
-    if t.to.is_some_and(|s| s.transfer.is_hdr_display()) {
-        ui.field(
-            right.take_top(28.0),
-            "Display peak (nits)",
-            "transform.peak_nits",
-            &mut t.peak_nits,
-            &number(100.0, 10000.0, 1000.0).decimals(0),
-        );
-    }
     ui.check(
         right.take_top(26.0),
         "Compress out-of-gamut colors",
         &mut t.gamut_compress,
     );
+    if let Some(to) = t.to.filter(|s| App::holds_more(*s)) {
+        let row = right.take_top(44.0);
+        App::limit_menu(ui, row.column(0, 2, 12.0), &mut t.gamut_limit);
+        if to.transfer.is_hdr_display() {
+            let peak = row.column(1, 2, 12.0);
+            ui.field(
+                rect(peak.x, peak.y + 18.0, peak.w, 24.0),
+                "Peak (nits)",
+                "transform.peak_nits",
+                &mut t.peak_nits,
+                &number(100.0, 10000.0, 1000.0).decimals(0),
+            );
+        }
+    }
     if c.transform.is_some() || t != SpaceTransform::default() {
         c.transform = Some(t);
     }

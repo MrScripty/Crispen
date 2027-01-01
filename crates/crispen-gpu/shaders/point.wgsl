@@ -1270,5 +1270,8 @@ fn output_transform(b: u32, c: vec3<f32>) -> vec3<f32> {
     v = apply(b + O_TO_DISPLAY, v);
     if P[b + O_COMPRESS] > 0.0 { v = gamut_compress(v, P[b + O_COMPRESS]); }
     if P[b + O_CLAMP] != 0.0 { v = clamp(v, vec3<f32>(0.0), vec3<f32>(P[b + O_PEAK])); }
+    if P[b + O_LIMIT] != 0.0 {
+        v = max(apply(b + O_FROM_LIMIT, max(v, vec3<f32>(0.0))), vec3<f32>(0.0));
+    }
     return encode(tf(b + O_TF), v);
 }

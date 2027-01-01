@@ -78,6 +78,11 @@ pub struct OutputTransform {
     pub peak_nits: f32,
     /// Bring out-of-gamut colors back inside instead of clipping channels.
     pub gamut_compress: bool,
+    /// Use only colors of this smaller gamut, which the display encoding then carries.
+    /// HDR is delivered as Rec.2020 with the colors of P3, for example. Has no effect if
+    /// the gamut is not inside that of `space`, or on camera and working spaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gamut_limit: Option<Gamut>,
 }
 
 impl Default for OutputTransform {
@@ -87,6 +92,7 @@ impl Default for OutputTransform {
             tone_map: ToneMap::Auto,
             peak_nits: 1000.0,
             gamut_compress: true,
+            gamut_limit: None,
         }
     }
 }
@@ -99,6 +105,18 @@ impl OutputTransform {
         } else {
             100.0
         }
+    }
+
+    /// The gamut of the colors that come out.
+    pub fn used_gamut(&self) -> Gamut {
+        let out = self.space.gamut;
+        let inside = |g: &Gamut| {
+            // The red of P3 lies a hair outside of Rec.2020.
+            g.convert_to(out).as_flattened().iter().all(|v| *v > -0.003)
+        };
+        let limit = self.gamut_limit.filter(inside);
+        let limit = limit.filter(|_| !self.space.transfer.is_scene_referred());
+        limit.unwrap_or(out)
     }
 
     /// Replace [`ToneMap::Auto`] with the behavior for this kind of source.

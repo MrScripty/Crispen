@@ -280,6 +280,18 @@ fn an_agent_can_load_view_adjust_and_export() {
         json!({"clip": clip, "range": [], "lens": {"distortion": 0}}),
     );
 
+    // The output can be limited to a smaller gamut, by the name of one.
+    let limit = |g: &str| json!({"output": "rec2100-pq", "gamut_limit": g});
+    let color = r.ok("set_color_management", limit("p3-d65"));
+    assert_eq!(color["output"]["gamut_limit"], "p3-d65");
+    let seen = r.ok("measure_frame", json!({"clip": clip}));
+    assert!(seen["outside"]["p3-d65"].as_f64().unwrap() < 0.01, "{seen}");
+    r.err("set_color_management", limit("p4"));
+    let color = r.ok("set_color_management", limit(""));
+    assert_eq!(color["output"]["gamut_limit"], json!(null));
+    r.ok("undo", json!({}));
+    r.ok("undo", json!({}));
+
     // Dead pixels have to lie in the picture.
     for wrong in [
         json!([[100_000, 1, 1]]),

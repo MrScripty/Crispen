@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::gamut::Gamut;
 use crate::color::space::ColorSpace;
 use crate::color::transfer::decode_rgb;
 use crate::image::Image;
@@ -142,6 +143,28 @@ pub struct Statistics {
 }
 
 impl Scopes {
+    /// How many of all pixels, 0..1, have a color that a gamut does not hold. Those right
+    /// at its edge do not count.
+    pub fn outside(&self, gamut: Gamut) -> f32 {
+        /// In steps of the plot, whose places are rounded.
+        const EDGE: f64 = 1.5;
+        let [r, g, b, _] = gamut.primaries();
+        let step = f64::from(CIE_EXTENT) / (CIE_SIZE - 1) as f64;
+        let beyond = |p: [f64; 2]| {
+            [(r, g), (g, b), (b, r)].iter().any(|(a, b)| {
+                let (dx, dy): (f64, f64) = (b[0] - a[0], b[1] - a[1]);
+                let side = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
+                side < -EDGE * step * dx.hypot(dy)
+            })
+        };
+        let counted = self.cie.iter().enumerate().filter(|(_, n)| **n > 0);
+        let out =
+            counted.filter(|(i, _)| beyond([i % CIE_SIZE, i / CIE_SIZE].map(|v| v as f64 * step)));
+        let out: u64 = out.map(|(_, n)| u64::from(*n)).sum();
+        let all: u64 = self.histogram.iter().map(|b| u64::from(b[3])).sum();
+        out as f32 / all.max(1) as f32
+    }
+
     pub fn statistics(&self) -> Statistics {
         let total: u64 = self
             .histogram
@@ -198,7 +221,28 @@ impl Scopes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::Gamut;
+
+    #[test]
+    fn colors_that_a_gamut_lacks_are_counted() {
+        // The three colors of P3 and of Rec.2020, and grey.
+        let space: ColorSpace = "rec2020/linear".parse().unwrap();
+        let p3 = to_f32(&Gamut::P3D65.convert_to(Gamut::Rec2020));
+        let img = Image::from_fn(8, 1, |x, _| {
+            let mut v = [0.0; 3];
+            match x {
+                0..=5 => v[x as usize % 3] = 0.5,
+                _ => v = [0.2; 3],
+            }
+            if x < 3 {
+                v = apply(&p3, v).map(|c| c.max(0.0));
+            }
+            [v[0], v[1], v[2], 1.0]
+        });
+        let s = measure(&img, space);
+        let out = [Gamut::Rec2020, Gamut::P3D65, Gamut::Rec709].map(|g| s.outside(g));
+        // The blue of P3 is that of Rec.709.
+        assert_eq!(out, [0.0, 3.0 / 8.0, 5.0 / 8.0]);
+    }
 
     #[test]
     fn neutral_ramp_measures_as_neutral() {

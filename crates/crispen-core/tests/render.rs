@@ -1,6 +1,7 @@
 //! Behavior of the reference renderer through the public API.
 
 use crispen_core::color::perceptual::{describe, describe_key};
+use crispen_core::color::transfer::decode_rgb;
 use crispen_core::color::{Aces1Peak, Aces2Limit, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{
@@ -2544,6 +2545,122 @@ fn a_node_leaves_the_picture_in_another_space() {
     // One without settings does nothing.
     let same = working(&changed(SpaceTransform::default()), &src);
     assert_eq!(same, working(&NodeGraph::default(), &src));
+}
+
+/// CIE x and y of light in Rec.2020, by the matrix that ITU-R BT.2020 gives.
+fn chromaticity([r, g, b, _]: [f32; 4]) -> [f32; 2] {
+    let x = 0.636958 * r + 0.144617 * g + 0.168881 * b;
+    let y = 0.262700 * r + 0.677998 * g + 0.059302 * b;
+    let z = 0.028073 * g + 1.060985 * b;
+    [x, y].map(|v| v / (x + y + z))
+}
+
+/// How far a chromaticity lies outside of P3.
+fn beyond_p3([x, y]: [f32; 2]) -> f32 {
+    let p = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06]];
+    let side = |a: [f32; 2], b: [f32; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        (dy * (x - a[0]) - dx * (y - a[1])) / dx.hypot(dy)
+    };
+    let all = [side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0])];
+    all.into_iter().fold(0.0, f32::max)
+}
+
+#[test]
+fn a_display_can_be_limited_to_the_colors_of_a_smaller_one() {
+    // All hues, from grey to beyond Rec.2020, and from dark to bright.
+    let wide = ColorSpace::ACESCG;
+    let src = Image::from_fn(72, 40, |x, y| {
+        let hue = x as f32 / 72.0 * std::f32::consts::TAU;
+        let (strong, light) = (
+            (y % 8) as f32 / 7.0,
+            [0.02, 0.18, 0.6, 2.0, 8.0][y as usize / 8],
+        );
+        let part = |turn: f32| light * (1.0 + 1.1 * strong * ((hue - turn).cos() - 0.3));
+        [part(0.0), part(2.1), part(4.2), 1.0]
+    });
+    let pq: ColorSpace = "rec2100-pq".parse().unwrap();
+    let light = |i: &Image| {
+        let tf = pq.transfer.params();
+        let all = i.pixels.iter().map(|p| {
+            let v = decode_rgb(&tf, [p[0], p[1], p[2]]);
+            [v[0], v[1], v[2], 1.0]
+        });
+        all.collect::<Vec<_>>()
+    };
+    let aces = ToneMap::Aces2 {
+        limit: Aces2Limit::Output,
+    };
+    let film = ToneMap::Aces1 {
+        peak: Aces1Peak::Nits1000,
+    };
+    for tone_map in [ToneMap::Neutral, ToneMap::None, aces, film] {
+        for gamut_compress in [true, false] {
+            let all = OutputTransform {
+                space: pq,
+                tone_map,
+                gamut_compress,
+                ..Default::default()
+            };
+            let limited = OutputTransform {
+                gamut_limit: Some(Gamut::P3D65),
+                ..all.clone()
+            };
+            let plain = NodeGraph::default();
+            let [free, kept] =
+                [&all, &limited].map(|o| light(&render_with(&plain, &src, wide, o, View::Final)));
+            let worst = |v: &[[f32; 4]]| {
+                let seen = v.iter().filter(|p| p[0] + p[1] + p[2] > 1e-3);
+                seen.map(|p| beyond_p3(chromaticity(*p)))
+                    .fold(0.0, f32::max)
+            };
+            assert!(worst(&free) > 0.03, "{tone_map:?}: {}", worst(&free));
+            assert!(worst(&kept) < 1e-3, "{tone_map:?}: {}", worst(&kept));
+            // Greys stay as they are.
+            for y in (0..40).step_by(8) {
+                let (a, b) = (free[y * 72], kept[y * 72]);
+                let far = (0..3)
+                    .map(|c| (a[c] / b[c] - 1.0).abs())
+                    .fold(0.0, f32::max);
+                assert!(far < 2e-3, "{tone_map:?}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    // A larger gamut is no limit, and neither is any on a working space.
+    for (space, limit) in [("p3-d65", Gamut::Rec2020), ("acescg", Gamut::Rec709)] {
+        let all = OutputTransform {
+            space: space.parse().unwrap(),
+            ..Default::default()
+        };
+        let limited = OutputTransform {
+            gamut_limit: Some(limit),
+            ..all.clone()
+        };
+        let plain = NodeGraph::default();
+        let [a, b] = [&all, &limited].map(|o| render_with(&plain, &src, wide, o, View::Final));
+        assert_eq!(a, b, "{space}");
+    }
+}
+
+#[test]
+fn a_node_can_limit_colors() {
+    let pq: ColorSpace = "rec2100-pq".parse().unwrap();
+    let green = Image::from_pixels(1, 1, vec![[0.1, 0.6, 0.1, 1.0]]).unwrap();
+    let g = edited(|c| {
+        c.transform = Some(SpaceTransform {
+            from: Some(pq),
+            to: Some(pq),
+            gamut_limit: Some(Gamut::P3D65),
+            ..Default::default()
+        });
+    });
+    let [before, after] = [&NodeGraph::default(), &g].map(|g| {
+        let p = render_to(g, &green, pq, None, View::Final).at(0, 0);
+        let v = decode_rgb(&pq.transfer.params(), [p[0], p[1], p[2]]);
+        beyond_p3(chromaticity([v[0], v[1], v[2], 1.0]))
+    });
+    assert!(before > 0.05 && after < 1e-3, "{before} {after}");
 }
 
 #[test]
