@@ -4,11 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crispen::core::bands::FalseColor;
+use crispen::core::engine::distort::{pulled, sheet};
 use crispen::core::engine::point::segment_distance;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
 use crispen::core::grade::{
-    Corrector, Curve, PatchFill, Placed, QualifierMode, StrokeUse, Window, WindowShape, curve_lines,
+    Corrector, Curve, Distort, DistortKind, DistortPin, PatchFill, Placed, QualifierMode,
+    StrokeUse, Window, WindowShape, curve_lines,
 };
 use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
@@ -716,6 +718,7 @@ impl App {
         }
         if self.viewer.picker == Picker::None {
             self.suns(ui, s, p, image);
+            self.distort_pins(ui, s, p, image);
         }
         if self.secondary == crate::palettes::KEY && self.viewer.picker == Picker::None {
             self.patch_place(ui, s, p, image);
@@ -759,6 +762,62 @@ impl App {
                 false => &mut next.flare.position,
             };
             drag_sun(ui, "rays", image, place, [-4.0, 5.0]);
+        }
+        if next != shown {
+            let merge = App::merge_key(ui);
+            self.commit(s, &shown, next, merge);
+        }
+    }
+
+    /// The middle and the pins of the node's distortion. A drag from anywhere else adds a
+    /// pin there and pulls it.
+    fn distort_pins(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, image: Rect) {
+        let open = self.secondary == crate::palettes::SIZING && self.framing == 5;
+        let Some(shown) = self.shown(p).filter(|_| open) else {
+            return;
+        };
+        let mut next = shown.clone();
+        let d = &mut next.distort;
+        let round = !matches!(d.kind, DistortKind::None | DistortKind::Waves);
+        if round && !d.follow_window {
+            drag_sun(ui, "distort", image, &mut d.center, [-1.0, 2.0]);
+        }
+        let screen = |q: [f32; 2]| [image.x + q[0] * image.w, image.y + q[1] * image.h];
+        let mut remove = None;
+        for (i, pin) in d.pins.iter_mut().enumerate() {
+            let (from, to) = (screen(pin.from), screen(pin.to));
+            let hit = rect(to[0] - 9.0, to[1] - 9.0, 18.0, 18.0);
+            let res = ui.interact(id(("distort pin", i)), hit);
+            if res.held && res.drag != [0.0; 2] {
+                pin.to = [
+                    (pin.to[0] + res.drag[0] / image.w).clamp(-1.0, 2.0),
+                    (pin.to[1] + res.drag[1] / image.h).clamp(-1.0, 2.0),
+                ];
+            }
+            if res.hover || res.held {
+                ui.s.cursor = Cursor::Move;
+            }
+            remove = remove.or(res.right.then_some(i));
+            ui.d.line(from, to, 3.0, [0.0, 0.0, 0.0, 0.35]);
+            ui.d.line(from, to, 1.4, ACCENT);
+            ui.d.circle(from, 4.0, 1.2, ACCENT);
+            ui.dot(to, ACCENT, res.hover || res.held);
+        }
+        if let Some(i) = remove {
+            d.pins.remove(i);
+        } else if d.pins.len() < Distort::MAX_PINS && !ui.i.mods.alt {
+            // The new pin is the one that the rest of this drag moves.
+            let new = id(("distort pin", d.pins.len()));
+            let m = ui.i.mouse;
+            let res = ui.interact(new, image);
+            if res.pressed {
+                let to = [(m[0] - image.x) / image.w, (m[1] - image.y) / image.h];
+                // It takes hold of what is there now, which other pins may have moved.
+                let wide = image.w / image.h;
+                let [x, y] = pulled(&sheet(d, wide), [to[0] * wide, to[1]]);
+                let from = [x / wide, y].map(|v| v.clamp(-1.0, 2.0));
+                d.pins.push(DistortPin { from, to });
+            }
         }
         if next != shown {
             let merge = App::merge_key(ui);

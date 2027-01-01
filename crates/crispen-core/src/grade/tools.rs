@@ -2491,6 +2491,113 @@ impl CameraShake {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum DistortKind {
+    /// Only the pins.
+    #[default]
+    None,
+    /// Enlarges what is in a circle, or makes it smaller.
+    Bulge,
+    /// Turns what is in a circle, most in its middle.
+    Twirl,
+    /// Rings as on water.
+    Ripples,
+    /// Straight waves as in a flag.
+    Waves,
+    /// Shows one side also on the other.
+    Mirror,
+    Kaleidoscope,
+}
+
+impl DistortKind {
+    pub const ALL: [DistortKind; 7] = [
+        DistortKind::None,
+        DistortKind::Bulge,
+        DistortKind::Twirl,
+        DistortKind::Ripples,
+        DistortKind::Waves,
+        DistortKind::Mirror,
+        DistortKind::Kaleidoscope,
+    ];
+}
+
+/// What the distorted picture shows from beyond the edges of the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistortEdge {
+    #[default]
+    Mirror,
+    Repeat,
+    /// The outermost pixels.
+    Stretch,
+    Black,
+}
+
+impl DistortEdge {
+    pub const ALL: [DistortEdge; 4] = [
+        DistortEdge::Mirror,
+        DistortEdge::Repeat,
+        DistortEdge::Stretch,
+        DistortEdge::Black,
+    ];
+}
+
+params! {
+    /// A place in the picture that is pulled to another one. Where both are the same, the
+    /// picture stays.
+    DistortPin {
+        /// Fractions of the picture's width and height.
+        from: [f32; 2] = [0.5; 2],
+        to: [f32; 2] = [0.5; 2],
+    }
+}
+
+params! {
+    /// Bends the picture. Pins pull it like a sheet of rubber that is fixed at the corners;
+    /// add pins that stay to keep a part as it is. The other kinds are ready-made.
+    Distort {
+        kind: DistortKind = DistortKind::None,
+        /// -1..1 enlarges or shrinks the middle of a bulge. Full turns for a twirl. For
+        /// ripples and waves, 1 is almost steep enough to fold the picture over; straight
+        /// waves can be higher. A mirror and a kaleidoscope do not use it.
+        amount: f32 = 0.5,
+        /// Middle of the bulge, the twirl and the rings; a place on the mirror.
+        center: [f32; 2] = [0.5; 2],
+        /// The middle is that of the node's first window, and follows its track.
+        follow_window: bool = false,
+        /// Radius of what is changed, in picture heights.
+        size: f32 = 0.5,
+        /// Degrees: which way waves run, how the mirror or the kaleidoscope is turned. At 0
+        /// a mirror shows the upper half below as well, at 90 the right half on the left.
+        angle: f32 = 0.0,
+        /// From one wave to the next, in picture heights.
+        length: f32 = 0.1,
+        /// 0..1, moves the waves by up to one of them.
+        phase: f32 = 0.0,
+        /// How many waves pass in 100 frames.
+        speed: f32 = 0.0,
+        /// Parts of the kaleidoscope.
+        parts: u32 = 6,
+        edge: DistortEdge = DistortEdge::Mirror,
+        pins: Vec<DistortPin> = Vec::new(),
+    }
+}
+
+impl Distort {
+    pub const MAX_PINS: usize = 32;
+
+    pub fn is_active(&self) -> bool {
+        let moved = self.pins.iter().any(|p| p.from != p.to);
+        moved
+            || match self.kind {
+                DistortKind::None => false,
+                DistortKind::Mirror | DistortKind::Kaleidoscope => true,
+                _ => self.amount != 0.0,
+            }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MosaicCells {
     #[default]
     Squares,
@@ -2694,6 +2801,7 @@ params! {
         lens_blur: LensBlur = LensBlur::default(),
         camera_blur: CameraBlur = CameraBlur::default(),
         camera_shake: CameraShake = CameraShake::default(),
+        distort: Distort = Distort::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -2825,6 +2933,11 @@ impl Corrector {
             self.reflections.elements.len(),
             Reflections::MAX_ELEMENTS,
         )?;
+        check(
+            "the list of pins",
+            self.distort.pins.len(),
+            Distort::MAX_PINS,
+        )?;
         check("the window list", self.windows.len(), MAX_WINDOWS)?;
         for w in &mut self.windows {
             for shape in w.poses.iter().map(|p| &p.shape).chain([&w.shape]) {
@@ -2897,6 +3010,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "lens_blur": LensBlur,
         "camera_blur": CameraBlur,
         "camera_shake": CameraShake,
+        "distort": Distort,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,

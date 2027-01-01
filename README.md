@@ -108,7 +108,8 @@ and everything runs on the CPU.
 - **Framing** finding and covering dead pixels of the camera; lens correction (distortion,
   color fringes, vignette); stabilizer
   (smooth or locked); pan, zoom and rotation for a clip or inside one node;
-  blanking
+  blanking; pins that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
+  and kaleidoscope
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
@@ -471,6 +472,9 @@ Crispen differs from Resolve on purpose here:
   no others. For colors of middle brightness and saturation the two agree within about 0.1
   stops. In dark colors Crispen does up to twice as much or more, and it changes the blue of
   strong ones further. Resolve's five named looks have no counterpart.
+- Pins pull the picture as in point mode of Resolve's Warper, which can also be pulled along
+  drawn curves. Ripples have one round shape and no shine, where Resolve has seven shapes.
+  The results were not compared.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp
@@ -679,6 +683,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Reflections, the classic look | 3.0 ms | 6.7 ms | 21 ms |
 | Reflections, the streaks | 17 ms | 22 ms | 35 ms |
 | Band removal | 1.8 ms | 8.4 ms | 44 ms |
+| Distort, 8 pins | 0.7 ms | 3.6 ms | 15 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |

@@ -602,6 +602,33 @@ fn every_tool_matches_the_reference() {
             (s.pan, s.tilt, s.roll, s.zoom) = (0.03, 0.02, 2.0, 0.05);
             (s.period, s.shutter, s.seed) = (6.0, 1.0, 3);
         }),
+        Case::new("distort, pins and a bulge", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.size) = (DistortKind::Bulge, -0.9, 0.6);
+            t.pins = [([0.4, 0.5], [0.45, 0.4]), ([0.7, 0.6], [0.7, 0.6])]
+                .map(|(from, to)| DistortPin { from, to })
+                .to_vec();
+        }),
+        Case::new("distort, twirl", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.edge) = (DistortKind::Twirl, 0.4, DistortEdge::Repeat);
+        }),
+        Case::new("distort, ripples", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.speed) = (DistortKind::Ripples, 0.8, 7.0);
+        }),
+        Case::new("distort, waves", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.angle) = (DistortKind::Waves, 1.5, 30.0);
+            (t.edge, t.length) = (DistortEdge::Black, 0.3);
+        }),
+        Case::new("distort, mirror", |c| {
+            (c.distort.kind, c.distort.angle) = (DistortKind::Mirror, 70.0);
+        }),
+        Case::new("distort, kaleidoscope", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.angle, t.edge) = (DistortKind::Kaleidoscope, 20.0, DistortEdge::Stretch);
+        }),
         Case::new("film damage", |c| {
             let d = &mut c.damage;
             (d.dirt, d.size, d.scratches, d.bright) = (1.0, 0.012, 1.0, 0.5);

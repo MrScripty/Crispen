@@ -123,6 +123,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
         ("bands", |c| c.repair.bands = 0.004),
+        ("distort, ripples", |c| {
+            c.distort.kind = DistortKind::Ripples
+        }),
+        ("distort, 8 pins", |c| {
+            c.distort.pins = (0..8)
+                .map(|i| {
+                    let at = [0.1 + 0.1 * i as f32, 0.5];
+                    DistortPin {
+                        from: [at[0], 0.45],
+                        to: at,
+                    }
+                })
+                .collect();
+        }),
         ("texture, one size", |c| c.texture.small = -0.5),
         ("texture, all sizes, color apart", |c| {
             let t = &mut c.texture;

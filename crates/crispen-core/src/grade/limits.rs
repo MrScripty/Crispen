@@ -222,6 +222,15 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("damage.size", 0.0, 0.02),
     ("damage.scratches", 0.0, 1.0),
     ("damage.bright", 0.0, 1.0),
+    ("distort.amount", -4.0, 4.0),
+    ("distort.center", -1.0, 2.0),
+    ("distort.size", 0.01, 4.0),
+    ("distort.angle", -360.0, 360.0),
+    ("distort.length", 0.005, 2.0),
+    ("distort.phase", -1000.0, 1000.0),
+    ("distort.speed", -100.0, 100.0),
+    ("distort.parts", 2.0, 64.0),
+    ("distort.pins.*", -1.0, 2.0),
     ("camera_shake.pan", 0.0, 0.5),
     ("camera_shake.tilt", 0.0, 0.5),
     ("camera_shake.roll", 0.0, 45.0),
@@ -380,6 +389,7 @@ mod tests {
                 "warper.points",
                 "warper.pins",
                 "warper.chroma_luma",
+                "distort.pins",
             ];
             if list.iter().any(|l| p.starts_with(l)) {
                 continue;

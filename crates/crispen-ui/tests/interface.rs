@@ -937,6 +937,38 @@ fn a_film_look_is_chosen_and_changed() {
 }
 
 #[test]
+fn a_picture_is_pulled_by_pins_in_the_viewer() {
+    let Some(mut d) = Desk::new("distort") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    (d.shell.app.secondary, d.shell.app.framing) = (9, 5);
+    d.settle();
+    // A click holds a place, and a drag pulls another one.
+    d.click(900.0, 250.0);
+    d.drag([600.0, 290.0], [640.0, 240.0]);
+    let pins = d.grade().distort.pins;
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins[0].from, pins[0].to);
+    let by = [0, 1].map(|k| pins[1].to[k] - pins[1].from[k]);
+    assert!(by[0] > 0.04 && by[1] < -0.08, "{pins:?}");
+    d.settle();
+    d.shot("38-distort");
+    // The next one takes hold of what the others moved there, so nothing jumps.
+    d.click(700.0, 250.0);
+    let pins = d.grade().distort.pins;
+    assert!(pins.len() == 3 && pins[2].from != pins[2].to, "{pins:?}");
+    d.input.mouse = [640.0, 240.0];
+    d.frame();
+    d.button(1, true);
+    d.button(1, false);
+    d.frame();
+    let pins = d.grade().distort.pins;
+    assert!(pins.len() == 2 && pins[0].from == pins[0].to, "{pins:?}");
+}
+
+#[test]
 fn nodes_are_folded_into_a_compound() {
     let Some(mut d) = Desk::new("compound") else {
         return;
