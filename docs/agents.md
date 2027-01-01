@@ -76,6 +76,9 @@ crispen-rpc call get_exports
   the `lut`; in the next one `{"from": "rec709"}`, or what the LUT gives, returns to the
   timeline's space. The print has its own highlights, so call `set_color_management`
   with `tone_map` `none`.
+- `repair.bands` turns bands in skies and on walls back into gradients. It is the height of
+  the steps: about 0.004 for 8-bit material in a display space, 0.002 in a log one, more
+  when it was compressed. Put it into the first node, before anything raises contrast.
 - `repair.flicker` evens out light that changes from frame to frame, and `repair.dirt`
   removes what appears in a single frame.
 - `adaptation` in `adjust_node` is for known lights: a scene in the light of bulbs is

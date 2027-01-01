@@ -2747,3 +2747,57 @@ fn texture_changes_by_its_size_and_leaves_edges() {
     let there = |x: u32| small.at(x / 2, 400)[0];
     assert!((broad(&flat, 64) - (there(80) - there(112)).abs() / 0.024).abs() < 0.1);
 }
+
+#[test]
+fn bands_become_gradients_and_grain_stays() {
+    // A sky from one brightness to another, smooth on the left, with faint grain on the
+    // right, above an edge; all rounded to 8 bits.
+    let exact = |x: u32, y: u32| {
+        let t = y as f32 / 540.0;
+        let mut v = [0.32 - 0.1 * t, 0.42 - 0.13 * t, 0.56 - 0.15 * t];
+        if x >= 240 {
+            let n = (x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B))
+                .wrapping_mul(0xC2B2_AE35);
+            let n = ((n >> 16) as f32 / 65535.0 - 0.5) * 0.012;
+            v = v.map(|v| v + n);
+        }
+        if y >= 480 { [0.2; 3] } else { v }
+    };
+    let src = Image::from_fn(480, 540, |x, y| {
+        let [r, g, b] = exact(x, y).map(|v| (v * 255.0).round() / 255.0);
+        [r, g, b, 1.0]
+    });
+    let render = |bands: f32| {
+        let c = edited(|c| {
+            c.color_space = Some(ColorSpace::SRGB);
+            c.repair.bands = bands;
+        });
+        srgb(&c, &src)
+    };
+    // In steps of 8 bits, for columns from x on.
+    let error = |i: &Image, x: u32| {
+        let (mut sum, mut n) = (0.0f64, 0.0);
+        for y in 20..460 {
+            for x in x..x + 180 {
+                let (got, want) = (i.at(x, y), exact(x, y));
+                for c in 0..3 {
+                    sum += f64::from((got[c] - want[c]) * 255.0).powi(2);
+                    n += 1.0;
+                }
+            }
+        }
+        (sum / n).sqrt()
+    };
+    for step in [0.8, 1.0, 2.0] {
+        let out = render(step / 255.0);
+        assert!(error(&src, 20) > 0.27);
+        assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
+        assert!(error(&out, 20) < 0.1, "{step}: {}", error(&out, 20));
+        // Grain is not farther from the truth than it was, and the edge stays.
+        if step <= 1.0 {
+            assert!(error(&out, 280) < error(&src, 280) + 0.01, "{step}");
+        }
+        assert!((out.at(120, 479)[2] - src.at(120, 479)[2]).abs() < 0.005);
+        assert!((out.at(120, 480)[2] - 0.2).abs() < 0.005);
+    }
+}

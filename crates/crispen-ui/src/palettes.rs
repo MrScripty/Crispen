@@ -3441,7 +3441,7 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<R
     let has_ai = n.ai > 0.0;
     let ai_over_time = has_ai && n.ai_fast;
     let over_time = n.temporal_frames > 0 && !ai_over_time;
-    let mut height = 22.0 + 6.0 * 28.0 + 8.0 + 22.0 + 2.0 * 28.0;
+    let mut height = 22.0 + 7.0 * 28.0 + 8.0 + 22.0 + 2.0 * 28.0;
     height += if ai_over_time { 0.0 } else { 28.0 };
     height += if over_time { 80.0 } else { 0.0 };
     height += if has_ai { 24.0 } else { 0.0 };
@@ -3530,6 +3530,13 @@ fn detail(ui: &mut Ui, r: Rect, c: &mut Corrector, sizes: &mut bool) -> Option<R
         "repair.dirt",
         &mut c.repair.dirt,
         &number(0.0, 1.0, 0.0),
+    );
+    ui.slider(
+        left.take_top(28.0),
+        "Remove bands",
+        "repair.bands",
+        &mut c.repair.bands,
+        &number(0.0, 0.05, 0.0).decimals(4).speed(0.00005),
     );
     left.take_top(8.0);
     if heading(ui, left.take_top(22.0), "Skin smoothing", "skin") {

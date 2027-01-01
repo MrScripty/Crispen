@@ -14,6 +14,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("sizing.tilt", -4.0, 4.0),
     ("sizing.zoom", 0.05, 16.0),
     ("sizing.rotation", -360.0, 360.0),
+    ("repair.bands", 0.0, 0.05),
     ("repair.dirt", 0.0, 1.0),
     ("repair.flicker", 0.0, 1.0),
     ("steady.exposure", 0.0, 1.0),

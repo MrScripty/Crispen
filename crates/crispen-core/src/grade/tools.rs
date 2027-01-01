@@ -1741,9 +1741,16 @@ params! {
 }
 
 params! {
-    /// Removes dirt, scratches and dropouts that appear in a single frame, by
-    /// comparing it with its neighbours along the motion in the picture.
+    /// Repairs what went wrong before grading.
     Repair {
+        /// 0..0.05. Turns the bands that rounding left in skies and on walls back into
+        /// gradients: the height of the steps between them, in the node's color space.
+        /// One step of 8 bits is 0.004 in a display space and about half of that in a
+        /// log one; compression needs two or three times as much. No pixel moves by
+        /// more than half a step, and grain and texture are left alone.
+        bands: f32 = 0.0,
+        /// Removes dirt, scratches and dropouts that appear in a single frame, by
+        /// comparing it with its neighbours along the motion in the picture.
         /// 0..1. Higher finds fainter dirt, and at some point fine detail.
         dirt: f32 = 0.0,
         /// 0..1. Evens out light that changes from frame to frame, in the whole

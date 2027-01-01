@@ -191,6 +191,55 @@ fn contrast_pop(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(g + more, 1.0));
 }
 
+@compute @workgroup_size(8, 8)
+fn band_share(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let c = textureLoad(t0, p, 0).rgb;
+    var equal = -1.0;
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            let d = abs(load(t0, p + vec2<i32>(i, j)).rgb - c);
+            equal += clamp(1.5 - max(d.r, max(d.g, d.b)) / (0.3 * A.f0.x), 0.0, 1.0);
+        }
+    }
+    put(id, vec4<f32>(equal / 24.0, 0.0, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn band_smooth(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var taps = array<f32, 3>(0.375, 0.25, 0.0625);
+    let p = vec2<i32>(id.xy);
+    let first = textureLoad(t1, p, 0);
+    let half = 0.5 * A.f0.x;
+    let c = clamp(textureLoad(t0, p, 0).rgb, first.rgb - half, first.rgb + half);
+    var sum = vec3<f32>(0.0);
+    var total = vec3<f32>(0.0);
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
+            var v = load(t0, p + vec2<i32>(i, j) * i32(A.u0.x)).rgb;
+            // Always near, whatever a small picture made of it.
+            if i == 0 && j == 0 { v = c; }
+            let d = (v - c) / (2.0 * A.f0.x);
+            let near = max(1.0 - d * d, vec3<f32>(0.0));
+            let w = taps[abs(i)] * taps[abs(j)] * near * near;
+            sum += w * v;
+            total += w;
+        }
+    }
+    put(id, vec4<f32>(clamp(sum / total, first.rgb - half, first.rgb + half), first.a));
+}
+
+@compute @workgroup_size(8, 8)
+fn band_mix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let c = textureLoad(t0, p, 0);
+    let t = clamp(textureLoad(t2, p, 0).x * 4.0 - 1.0, 0.0, 1.0);
+    put(id, vec4<f32>(mix(c.rgb, textureLoad(t1, p, 0).rgb, t * t * (3.0 - 2.0 * t)), c.a));
+}
+
 // The next coarser level of a pyramid.
 @compute @workgroup_size(8, 8)
 fn halve(@builtin(global_invocation_id) id: vec3<u32>) {
