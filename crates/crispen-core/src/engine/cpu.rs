@@ -5,7 +5,9 @@
 use rayon::prelude::*;
 
 use super::block::{light, output};
-use super::plan::{EffectError, EffectHost, EffectInput, EffectKind, NoEffects, Op, Pass, Plan};
+use super::plan::{
+    self, EffectError, EffectHost, EffectInput, EffectKind, NoEffects, Op, Pass, Plan,
+};
 use super::point::{self, LUMA, Params, Site};
 use super::texture;
 use crate::color::transfer::{decode_rgb, encode_rgb};
@@ -534,6 +536,47 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                     point::node_encode(q, b, add(point::node_decode(q, b, rgb(own))))
                 };
                 with_alpha(o, own[3])
+            }
+            Op::Reflect => {
+                let [cx, cy, size, wide, rainbow, radius, ..] = p.f;
+                let from = src[0];
+                let mut o = [0.0, 0.0, 0.0, -radius];
+                for (c, o) in o.iter_mut().take(3).enumerate() {
+                    // Red is the largest.
+                    let size = size * (1.0 + 0.05 * rainbow * (1.0 - c as f32));
+                    let x = cx - (site.x / w as f32 - cx) / (size * wide);
+                    let y = cy - (site.y / h as f32 - cy) / size;
+                    if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                        let at = [x * from.width as f32, y * from.height as f32];
+                        *o = from.bilinear(at[0], at[1])[c];
+                    }
+                }
+                o
+            }
+            Op::AddLight => {
+                let (light, before) = (soft(0), at(1));
+                let before = if p.u[0] != 0 { rgb(before) } else { [0.0; 3] };
+                let sum = std::array::from_fn(|c| before[c] + light[c] * p.f[c]);
+                with_alpha(sum, 1.0)
+            }
+            Op::Fourier => fourier(q, src[0], p, x, y),
+            Op::StarPattern => star_pattern(q, p, [x, y], [w, h]),
+            Op::StarTimes => {
+                let i = (y * w + x) as usize;
+                // A real picture's transform at the opposite place is conjugate.
+                let there = (h - y) % h * w + (w - x) % w;
+                let (a, b) = (src[0].pixels[i], src[0].pixels[there as usize]);
+                let (k, sum) = (src[1].pixels[i], src[1].pixels[0]);
+                let all = 1.0 / (w * h) as f32;
+                let [kr, kg, kb] = [0, 1, 2].map(|c| k[c] / sum[c].max(1e-20) * all);
+                let red = [(a[0] + b[0]) / 2.0, (a[1] - b[1]) / 2.0];
+                let green = [(a[0] - b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                [
+                    red[0] * kr + green[0] * kg,
+                    red[1] * kr + green[1] * kg,
+                    a[2] * kb,
+                    a[3] * kb,
+                ]
             }
             Op::Finish => {
                 let matte = (p.u[1] != 0).then(|| at(2)[0]);
@@ -1255,6 +1298,90 @@ fn blur(src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
         }
     }
     [sum[0] / total[0], sum[1] / total[1], sum[2] / total[2], 1.0]
+}
+
+fn fourier(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let [axis, radix, before, length, back, real, turns, _] = p.u;
+    let to = if axis == 0 { x } else { y };
+    let together = before * radix;
+    let first = to / together * before + to % before;
+    let way = if back != 0 { 1.0 } else { -1.0 };
+    let mut sum = [0.0f32; 4];
+    for j in 0..radix {
+        let from = first + j * (length / radix);
+        let [x, y] = if axis == 0 { [from, y] } else { [x, from] };
+        if x >= src.width || y >= src.height {
+            continue;
+        }
+        let mut v = src.pixels[(y * src.width + x) as usize];
+        if real != 0 {
+            v[3] = 0.0;
+        }
+        let turn = turns + to * j % together * (length / together) * 2;
+        let (c, s) = (q.f(turn as usize), way * q.f(turn as usize + 1));
+        for i in [0, 2] {
+            sum[i] += v[i] * c - v[i + 1] * s;
+            sum[i + 1] += v[i] * s + v[i + 1] * c;
+        }
+    }
+    sum
+}
+
+/// The Fourier transform of an iris is a sum over its edges. Its square is the light.
+fn star_pattern(q: Params, p: &Pass, at: [u32; 2], size: [u32; 2]) -> [f32; 4] {
+    let [edges, count, waves, n, ..] = p.u.map(|v| v as usize);
+    let [rate, area, power, radius, ..] = p.f;
+    let away = [0, 1].map(|i| {
+        let far = if 2 * at[i] >= size[i] { size[i] } else { 0 };
+        at[i] as f32 - far as f32
+    });
+    let distance = (away[0] * away[0] + away[1] * away[1]).sqrt();
+    if distance >= radius {
+        return [0.0; 4];
+    }
+    // In the middle all waves meet, which the sum could not tell.
+    let k = if distance == 0.0 {
+        [1e-2, 0.0]
+    } else {
+        away.map(|v| v * rate)
+    };
+    let [start, step] = [q.f(waves), q.f(waves + 4) - q.f(waves)];
+    let mut sums = [[0.0f32; 2]; plan::WAVES];
+    for e in 0..count {
+        let [x, y, dx, dy] = [0, 1, 2, 3].map(|i| q.f(edges + 4 * e + i));
+        let along = (k[0] * dx + k[1] * dy).abs();
+        let size = 2.0 * (k[0] * dy - k[1] * dx);
+        let middle = -(k[0] * x + k[1] * y);
+        // For each wavelength the angles are one step further.
+        let turned = |a: f32| (a.cos(), a.sin());
+        let (mut a, mut b) = (turned(along * start), turned(middle * start));
+        let (da, db) = (turned(along * step), turned(middle * step));
+        let times = |u: (f32, f32), v: (f32, f32)| (u.0 * v.0 - u.1 * v.1, u.0 * v.1 + u.1 * v.0);
+        for (i, sum) in sums[..n].iter_mut().enumerate() {
+            // The sine by its angle, which is not exact for small angles.
+            let wave = start + step * i as f32;
+            let square = (along * wave).powi(2);
+            let part = if along < 0.25 {
+                wave * (1.0 - square / 6.0 * (1.0 - square / 20.0))
+            } else {
+                a.1 / along
+            };
+            sum[0] += size * part * b.0;
+            sum[1] += size * part * b.1;
+            (a, b) = (times(a, da), times(b, db));
+        }
+    }
+    let all = area * (k[0] * k[0] + k[1] * k[1]);
+    let mut light = [0.0f32; 3];
+    for (i, [re, im]) in sums[..n].iter().enumerate() {
+        let wave = |j| q.f(waves + 4 * i + j);
+        let here = (re * re + im * im) / (all * wave(0)).powi(2);
+        for (c, light) in light.iter_mut().enumerate() {
+            *light += here * wave(c + 1);
+        }
+    }
+    let edge = 1.0 - (distance / radius).powi(2);
+    with_alpha(light.map(|l| l.powf(power) * edge * edge), 0.0)
 }
 
 fn flicker_level(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4] {

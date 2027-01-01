@@ -684,7 +684,10 @@ impl App {
             drag_sun(ui, "light", image, &mut next.relight.position, [0.0, 1.0]);
         }
         let (r, f) = (&shown.rays, &shown.flare);
-        let (rays, flare) = (self.light_tool == 0, self.light_tool == 1);
+        let (rays, flare) = (
+            self.light_tool == 0,
+            self.light_tool == crate::palettes::FLARE,
+        );
         let rays = rays && r.amount > 0.0 && !r.parallel && !r.follow_window;
         let flare = flare && f.amount > 0.0 && !f.follow_window;
         if self.primary == crate::palettes::LIGHT && (rays || flare) {

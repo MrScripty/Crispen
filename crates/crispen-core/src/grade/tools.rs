@@ -1961,6 +1961,149 @@ params! {
     }
 }
 
+params! {
+    /// Stars around bright lights, as light makes them that bends around the blades of a
+    /// small iris. They are worked out from the shape of the iris and the wavelengths of
+    /// light, and added in linear light. Each straight blade makes an arm to both
+    /// sides, so an odd number of blades makes twice as many arms.
+    Starburst {
+        /// Light in a star, as a multiple of what its source sends out. A star is spread
+        /// over a wide area, so small lights need a lot.
+        amount: f32 = 0.0,
+        /// Stops above mid grey from which on something makes a star.
+        threshold: f32 = 2.0,
+        /// From the middle to where the arms end, in picture heights.
+        length: f32 = 0.45,
+        /// Width of the arms, as a fraction of the picture's height. A smaller iris makes
+        /// them wider.
+        width: f32 = 0.006,
+        /// 0..1, how much the faint parts far from the light are lifted. At 0 they are as
+        /// faint as in nature, which takes lights that are not clipped.
+        faint: f32 = 0.5,
+        /// Blades of the iris.
+        blades: u32 = 6,
+        /// -1..1; above 0 the blades are curved outward, and at 1 the iris is round.
+        /// Below 0 they are curved inward.
+        curvature: f32 = 0.0,
+        /// Turns the iris clockwise, in degrees.
+        rotation: f32 = 0.0,
+        /// Height of the iris relative to its width. A tall one makes a wide star.
+        oval: f32 = 1.0,
+        /// 0..1, how much the colors of light are bent by their own amounts, red the
+        /// most.
+        rainbow: f32 = 1.0,
+        tint: [f32; 3] = [1.0, 1.0, 1.0],
+        /// Only what the node's key selects gets stars, and these fall on the whole
+        /// picture. Without it, stars end where the key does.
+        from_key: bool = false,
+    }
+}
+
+params! {
+    /// One pair of surfaces in the lens that the picture is reflected by.
+    Reflection {
+        /// Size of the reflection relative to the picture, around the middle of the
+        /// lens. Above 0 it is upside down: at 1 it lies opposite of its light, and
+        /// towards 0 it shrinks into the middle. At -1 it lies on its light.
+        position: f32 = 1.0,
+        brightness: f32 = 0.5,
+        /// Radius of the discs that lights turn into, as a fraction of the picture's
+        /// height.
+        blur: f32 = 0.02,
+        /// Blurred evenly, without the shape of the iris.
+        soft: bool = false,
+        /// How far it is drawn out to both sides, in picture heights.
+        stretch: f32 = 0.0,
+        /// 0..1, the part of `stretch` over which it fades out.
+        fade: f32 = 1.0,
+        /// What the coating of the lens leaves of the light.
+        color: [f32; 3] = [1.0, 1.0, 1.0],
+        /// -1..1, how far its colors lie apart.
+        rainbow: f32 = 0.0,
+    }
+}
+
+params! {
+    /// Bright parts of the picture once more, as the lenses reflect them: scaled around
+    /// the middle of the lens, out of focus, and added in linear light. A lens flare
+    /// belongs to one light, while these follow everything that is bright.
+    Reflections {
+        amount: f32 = 0.0,
+        /// Stops above mid grey from which on something is reflected.
+        threshold: f32 = 2.0,
+        /// Middle of the lens, as fractions of the picture.
+        center: [f32; 2] = [0.5, 0.5],
+        /// Blurs all of them more or less.
+        defocus: f32 = 1.0,
+        /// Their width against their height, such as 2 for an anamorphic lens.
+        anamorphic: f32 = 1.0,
+        /// Blades of the iris, which give the discs corners. Below 3 it is round.
+        blades: u32 = 6,
+        /// Turns the corners clockwise, in degrees.
+        rotation: f32 = 0.0,
+        tint: [f32; 3] = [1.0, 1.0, 1.0],
+        /// Only what the node's key selects is reflected, and that over the whole
+        /// picture. Without it, reflections end where the key does.
+        from_key: bool = false,
+        /// Up to 8.
+        elements: Vec<Reflection> = Reflections::looks()[0].1.clone(),
+    }
+}
+
+impl Reflections {
+    pub const MAX_ELEMENTS: usize = 8;
+
+    /// Elements to start from.
+    pub fn looks() -> [(&'static str, Vec<Reflection>); 5] {
+        let at = |position, brightness, blur, color| Reflection {
+            position,
+            brightness,
+            blur,
+            color,
+            ..Reflection::default()
+        };
+        let soft = |r: Reflection| Reflection { soft: true, ..r };
+        let long = |stretch, r: Reflection| Reflection { stretch, ..r };
+        let split = |rainbow, r: Reflection| Reflection { rainbow, ..r };
+        [
+            (
+                "Classic",
+                vec![
+                    at(1.0, 0.35, 0.02, [0.8, 0.9, 1.0]),
+                    at(0.45, 0.5, 0.035, [1.0, 0.75, 0.5]),
+                    at(-0.4, 0.3, 0.015, [0.6, 1.0, 0.75]),
+                    soft(at(1.7, 0.3, 0.1, [0.7, 0.5, 1.0])),
+                ],
+            ),
+            ("Mirror", vec![at(1.0, 0.5, 0.0, [1.0; 3])]),
+            (
+                "Discs",
+                vec![
+                    at(0.7, 0.5, 0.06, [1.0, 0.8, 0.6]),
+                    at(1.25, 0.4, 0.09, [0.6, 0.8, 1.0]),
+                    at(-0.6, 0.4, 0.045, [0.8, 1.0, 0.8]),
+                ],
+            ),
+            (
+                "Streaks",
+                vec![
+                    long(1.2, at(-1.0, 3.0, 0.002, [0.25, 0.5, 1.0])),
+                    long(0.5, at(1.0, 1.0, 0.006, [0.4, 0.6, 1.0])),
+                    at(0.5, 0.3, 0.02, [0.6, 0.8, 1.0]),
+                ],
+            ),
+            (
+                "Prism",
+                vec![
+                    split(1.0, at(1.15, 0.5, 0.008, [1.0; 3])),
+                    split(-0.8, at(0.6, 0.5, 0.012, [1.0; 3])),
+                    split(1.0, soft(at(-1.6, 0.4, 0.02, [1.0; 3]))),
+                ],
+            ),
+        ]
+    }
+}
+
 /// The outline of a reflection between the lenses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -2416,6 +2559,8 @@ params! {
         lens_blur: LensBlur = LensBlur::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
+        starburst: Starburst = Starburst::default(),
+        reflections: Reflections = Reflections::default(),
         flare: Flare = Flare::default(),
         mist: Mist = Mist::default(),
         film: FilmLook = FilmLook::default(),
@@ -2536,6 +2681,11 @@ impl Corrector {
             self.flare.ghosts.len(),
             Flare::MAX_GHOSTS,
         )?;
+        check(
+            "the list of reflections",
+            self.reflections.elements.len(),
+            Reflections::MAX_ELEMENTS,
+        )?;
         check("the window list", self.windows.len(), MAX_WINDOWS)?;
         for w in &mut self.windows {
             for shape in w.poses.iter().map(|p| &p.shape).chain([&w.shape]) {
@@ -2608,6 +2758,9 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "lens_blur": LensBlur,
         "glow": Glow,
         "rays": Rays,
+        "starburst": Starburst,
+        "reflections": Reflections,
+        "reflections.elements[]": Reflection,
         "flare": Flare,
         "mist": Mist,
         "film": FilmLook,

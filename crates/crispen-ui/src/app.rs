@@ -148,7 +148,7 @@ pub struct App {
     pub secondary: usize,
     /// Which of the sizing tools is shown: clip, node or stabilizer.
     pub framing: usize,
-    /// Light rays or lens flare, and the reflection of the flare that is edited.
+    /// Which tool of the light palette is shown, and the reflection that is edited.
     pub light_tool: usize,
     /// Texture instead of blur in the Detail tab.
     pub texture: bool,

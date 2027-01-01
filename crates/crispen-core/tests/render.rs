@@ -2605,6 +2605,188 @@ fn light_rays_carry_the_light_of_their_source() {
 }
 
 #[test]
+fn stars_follow_from_the_shape_of_the_iris() {
+    let at = [201, 131];
+    let src = Image::from_fn(480, 270, |x, y| {
+        let v = if [x, y] == at { 100.0 } else { 0.0 };
+        [v, v * 0.5, 0.0, 1.0]
+    });
+    let render = |change: &dyn Fn(&mut Corrector)| {
+        linear_light(&src, |c| {
+            (c.starburst.amount, c.starburst.threshold) = (1.0, 0.0);
+            (c.starburst.length, c.starburst.width) = (0.35, 0.02);
+            change(c);
+        })
+    };
+    let own = |i: &Image, p: usize, c: usize| i.pixels[p][c] - src.pixels[p][c];
+    let all = |i: &Image, c: usize| (0..i.pixels.len()).map(|p| own(i, p, c)).sum::<f32>();
+    // Brightness so far from the light, clockwise from above.
+    let there = |i: &Image, degrees: f32, far: f32| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let x = at[0] as f32 + 0.5 + s * far;
+        i.bilinear(x, at[1] as f32 + 0.5 - c * far)[0]
+    };
+
+    // All light arrives, in its own color, and none beyond the arms.
+    let star = render(&|_| ());
+    for (c, light) in [(0, 99.82), (1, 49.91), (2, 0.0)] {
+        assert!((all(&star, c) - light).abs() < 0.002 * 100.0, "{c}");
+    }
+    assert!(there(&star, 0.0, 97.0).abs() < 1e-5);
+    // Arms at right angles to the six blades, and the same on both sides.
+    for degrees in [0.0, 60.0, 120.0, 180.0, 240.0, 300.0] {
+        let (arm, gap) = (
+            there(&star, degrees, 50.0),
+            there(&star, degrees + 30.0, 50.0),
+        );
+        assert!(arm > 2.0 * gap && gap > 0.0, "{degrees}: {arm} {gap}");
+        let same = there(&star, 0.0, 50.0);
+        assert!((arm / same - 1.0).abs() < 0.1, "{degrees}: {arm} {same}");
+    }
+    // Five blades make ten arms, and turning the iris turns them.
+    let five = render(&|c| (c.starburst.blades, c.starburst.rotation) = (5, 10.0));
+    for i in 0..10 {
+        let degrees = 10.0 + 36.0 * i as f32;
+        let (arm, gap) = (
+            there(&five, degrees, 60.0),
+            there(&five, degrees + 18.0, 60.0),
+        );
+        assert!(arm > 1.5 * gap, "{degrees}: {arm} {gap}");
+    }
+
+    // Behind a round iris there is Airy's disc, whose first dark ring is at 1.22 times
+    // the wavelength by the width of the iris, and whose first bright one has 1.75 % of
+    // the light in the middle. All waves together fill the dark ring a little.
+    let round = render(&|c| {
+        let s = &mut c.starburst;
+        (s.curvature, s.faint, s.rainbow, s.width) = (1.0, 0.0, 1.0, 0.1);
+        s.length = 1.0;
+    });
+    let ring = |c: usize| {
+        let light = |far: usize| own(&round, at[1] as usize * 480 + at[0] as usize + far, c);
+        let dark = (20..50).min_by(|&a, &b| light(a).total_cmp(&light(b)));
+        let dark = dark.expect("not empty");
+        let bright = (dark..70).map(light).fold(0.0, f32::max);
+        (
+            dark as f32 / 27.0,
+            light(dark) / light(0),
+            bright / light(0),
+        )
+    };
+    let ((red, empty, bright), (green, ..)) = (ring(0), ring(1));
+    assert!((red / (1.22 * 605.0 / 550.0) - 1.0).abs() < 0.04, "{red}");
+    assert!(
+        (green / (1.22 * 545.0 / 550.0) - 1.0).abs() < 0.04,
+        "{green}"
+    );
+    assert!(
+        empty < 0.003 && (0.012..0.0175).contains(&bright),
+        "{empty} {bright}"
+    );
+}
+
+#[test]
+fn reflections_are_scaled_around_the_lens() {
+    // A light to the upper left of the middle, 60 and 30 pixels away.
+    let src = Image::from_fn(480, 270, |x, y| {
+        let lit = (176..184).contains(&x) && (101..109).contains(&y);
+        let v = if lit { 4.0 } else { 0.0 };
+        [v, v, v * 0.5, 1.0]
+    });
+    let render = |e: Reflection, change: &dyn Fn(&mut Corrector)| {
+        linear_light(&src, |c| {
+            (c.reflections.amount, c.reflections.threshold) = (1.0, 0.0);
+            c.reflections.elements = vec![e];
+            change(c);
+        })
+    };
+    // Sum, middle and standard deviations of what was added to one channel.
+    let found = |i: &Image, c: usize| {
+        let (mut sum, mut at, mut square) = (0.0f64, [0.0f64; 2], [0.0f64; 2]);
+        for (p, (a, b)) in i.pixels.iter().zip(&src.pixels).enumerate() {
+            let v = f64::from(a[c] - b[c]);
+            let place = [p as u32 % 480, p as u32 / 480].map(|v| f64::from(v) + 0.5);
+            sum += v;
+            for k in 0..2 {
+                at[k] += v * place[k];
+                square[k] += v * place[k] * place[k];
+            }
+        }
+        let at = at.map(|a| a / sum);
+        let wide = [0, 1].map(|k| (square[k] / sum - at[k] * at[k]).max(0.0).sqrt());
+        (sum, at, wide)
+    };
+    let near = |a: [f64; 2], b: [f64; 2], most: f64| {
+        assert!(
+            (a[0] - b[0]).abs() < most && (a[1] - b[1]).abs() < most,
+            "{a:?} {b:?}"
+        );
+    };
+    let plain = |position| Reflection {
+        position,
+        blur: 0.0,
+        brightness: 1.0,
+        ..Reflection::default()
+    };
+    let light = 64.0 * (4.0 - 0.18);
+
+    // Opposite, as large as the light and half as large, and twice as large around it.
+    for (position, place) in [
+        (1.0, [300.0, 165.0]),
+        (0.5, [270.0, 150.0]),
+        (-2.0, [120.0, 75.0]),
+    ] {
+        let (sum, at, _) = found(&render(plain(position), &|_| ()), 0);
+        near(at, place, 0.1);
+        let size = f64::from(position * position);
+        assert!(
+            (sum / (light * size) - 1.0).abs() < 0.02,
+            "{position}: {sum}"
+        );
+    }
+    // Blur keeps the light and its place. A disc with a radius of 13.5 pixels has a
+    // standard deviation of half of that, and so has the soft one.
+    for soft in [false, true] {
+        let blurred = Reflection {
+            blur: 0.05,
+            soft,
+            ..plain(1.0)
+        };
+        let round = |c: &mut Corrector| c.reflections.blades = 0;
+        let (sum, at, wide) = found(&render(blurred, &round), 1);
+        near(at, [300.0, 165.0], 0.3);
+        near(wide, [7.1, 7.1], 0.5);
+        assert!((sum / light - 1.0).abs() < 0.03, "{soft}: {sum}");
+    }
+    // Stretched to both sides only.
+    let long = Reflection {
+        stretch: 0.4,
+        fade: 0.0,
+        ..plain(1.0)
+    };
+    let (sum, at, wide) = found(&render(long, &|_| ()), 0);
+    near(at, [300.0, 165.0], 0.6);
+    near(wide, [108.0 / 3f64.sqrt(), 2.3], 1.5);
+    assert!((sum / light - 1.0).abs() < 0.02, "{sum}");
+    // An anamorphic lens has them further out to the sides, and wider.
+    let squeeze = |c: &mut Corrector| c.reflections.anamorphic = 2.0;
+    let (_, at, wide) = found(&render(plain(1.0), &squeeze), 0);
+    near(at, [360.0, 165.0], 0.1);
+    near(wide, [4.6, 2.3], 0.3);
+    // Red is larger than blue.
+    let rainbow = Reflection {
+        rainbow: 1.0,
+        ..plain(1.0)
+    };
+    let split = render(rainbow, &|_| ());
+    let [red, blue] = [0, 2].map(|c| found(&split, c).1[0]);
+    assert!(
+        (red - 303.0).abs() < 0.2 && (blue - 297.0).abs() < 0.2,
+        "{red} {blue}"
+    );
+}
+
+#[test]
 fn a_lens_flare_follows_its_light() {
     let src = Image::from_fn(480, 270, |x, y| {
         let lit = (110..130).contains(&x) && (90..110).contains(&y);

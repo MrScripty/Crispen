@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
-use crispen::core::grade::{Corrector, Flare, GhostShape, KeyShape, QualifierMode, WindowShape};
+use crispen::core::grade::{
+    Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, WindowShape,
+};
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
 use crispen::{Engine, Keeper, Session, Target};
@@ -687,6 +689,46 @@ fn light_rays_come_from_where_they_are_dragged() {
 }
 
 #[test]
+fn lights_get_stars() {
+    let Some(mut d) = Desk::new("starburst") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(415.0, 635.0);
+    d.click(215.0, 668.0);
+    d.drag([122.0, 700.0], [150.0, 700.0]);
+    let s = d.grade().starburst;
+    assert!(s.amount > 5.0, "{s:?}");
+    d.settle();
+    d.shot("34-starburst");
+}
+
+#[test]
+fn reflections_are_chosen_and_edited() {
+    let Some(mut d) = Desk::new("reflections") else {
+        return;
+    };
+    let a = exr(&d.dir, "sunset.exr", 0.0);
+    d.import(&[a]);
+    d.click(415.0, 635.0);
+    d.click(350.0, 668.0);
+    // The third look.
+    d.click(320.0, 697.0);
+    let l = d.grade().reflections;
+    assert_eq!((l.amount, &l.elements), (1.0, &Reflections::looks()[2].1));
+    d.settle();
+    d.shot("35-reflections");
+    // One more, and then without the first.
+    d.click(538.0, 852.0);
+    d.click(90.0, 852.0);
+    d.click(606.0, 852.0);
+    let e = d.grade().reflections.elements;
+    assert_eq!(e.len(), 3);
+    assert_eq!((&e[0], &e[2]), (&l.elements[1], &Reflection::default()));
+}
+
+#[test]
 fn sizes_of_texture_are_softened_together_and_alone() {
     let Some(mut d) = Desk::new("texture") else {
         return;
@@ -723,7 +765,7 @@ fn a_lens_flare_and_its_reflections_are_edited() {
     let a = exr(&d.dir, "sunset.exr", 0.0);
     d.import(&[a]);
     d.click(415.0, 635.0);
-    d.click(400.0, 669.0);
+    d.click(480.0, 669.0);
     // The second look, then its place in the picture.
     d.click(245.0, 697.0);
     let clean = Flare::looks()[1].1.clone();

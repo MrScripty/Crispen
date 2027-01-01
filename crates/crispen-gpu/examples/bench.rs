@@ -102,6 +102,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("light rays", |c| {
             (c.rays.amount, c.rays.threshold) = (1.0, 0.0)
         }),
+        ("starburst", |c| {
+            (c.starburst.amount, c.starburst.threshold) = (20.0, 0.0)
+        }),
+        ("starburst, curved", |c| {
+            (c.starburst.amount, c.starburst.curvature) = (20.0, 0.5)
+        }),
+        ("reflections", |c| c.reflections.amount = 1.0),
+        ("reflections, streaks", |c| {
+            c.reflections.amount = 1.0;
+            c.reflections.elements = Reflections::looks()[3].1.clone();
+        }),
         ("lens flare", |c| c.flare.amount = 1.0),
         ("despill", |c| c.despill.amount = 1.0),
         ("contrast pop", |c| c.contrast_pop.amount = 0.3),
