@@ -146,6 +146,7 @@ pub(crate) struct Pipelines {
     from_yuv: wgpu::ComputePipeline,
     to_yuv: wgpu::ComputePipeline,
     prores: OnceLock<ProRes>,
+    lay_over: OnceLock<wgpu::ComputePipeline>,
     edges: Mutex<Option<Arc<EdgeNetwork>>>,
 }
 
@@ -256,6 +257,7 @@ impl Pipelines {
             from_yuv,
             to_yuv,
             prores: OnceLock::new(),
+            lay_over: OnceLock::new(),
             edges: Mutex::default(),
             image_layout,
             scope_layout,
@@ -1296,6 +1298,89 @@ impl Renderer {
     /// Wait for a frame and copy it back as 16-bit RGBA.
     pub fn read_rgba16(&self, frame: &Frame) -> Result<Vec<u16>, GpuError> {
         self.watched(|| self.quantized(frame, 16, |b| copied(bytemuck::cast_slice(b))))
+    }
+
+    /// The frame with small pictures over it, each with the place of its upper left corner.
+    /// Their colors are already multiplied by their opacity. With `limited` the frame ends
+    /// at black and white below them. `frame` stays as it is.
+    pub fn lay_over(
+        &self,
+        frame: &Frame,
+        pictures: &[(&Source, [u32; 2])],
+        limited: bool,
+    ) -> Result<Frame, GpuError> {
+        self.watched(|| {
+            let fits = |(p, at): &(&Source, [u32; 2])| {
+                at[0] + p.width <= frame.width && at[1] + p.height <= frame.height
+            };
+            if !pictures.iter().all(fits) {
+                return Err(GpuError::BadPixels);
+            }
+            let device = &self.ctx.device;
+            let pipeline = self.ctx.pipelines.lay_over.get_or_init(|| {
+                let source = include_str!("../shaders/lay_over.wgsl");
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: None,
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            });
+            let out = self.target([frame.width, frame.height]);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let size = |width, height| wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                frame.target.texture.as_image_copy(),
+                out.texture.as_image_copy(),
+                size(frame.width, frame.height),
+            );
+            for (picture, [x, y]) in pictures {
+                let [w, h] = [picture.width, picture.height];
+                // What is there so far, also of the pictures before.
+                let under = self.target([w, h]);
+                let from = wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x: *x, y: *y, z: 0 },
+                    ..out.texture.as_image_copy()
+                };
+                encoder.copy_texture_to_texture(from, under.texture.as_image_copy(), size(w, h));
+                let place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&[*x, *y, w, h, limited as u32, 0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+                let view = wgpu::BindingResource::TextureView;
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        entry(0, place.as_entire_binding()),
+                        entry(1, view(&picture.view)),
+                        entry(2, view(&under.view)),
+                        entry(3, view(&out.view)),
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            self.ctx.queue.submit([encoder.finish()]);
+            Ok(Frame {
+                target: out,
+                ..*frame
+            })
+        })
     }
 
     /// Block until everything submitted so far has finished.

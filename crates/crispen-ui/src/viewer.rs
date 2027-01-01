@@ -416,6 +416,7 @@ impl App {
         if let Some(scale) = self.viewer.false_color() {
             legend(ui, r, scale);
         }
+        self.show_burn_in(ui, &p, image, &info);
         self.hint(ui, foot);
         if self.viewer.unfinished {
             let text = "Working on an effect";

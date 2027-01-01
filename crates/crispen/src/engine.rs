@@ -18,6 +18,8 @@ use crispen_scene::Scene;
 #[cfg(all(feature = "objects", feature = "gpu"))]
 use crispen_segment::View as Seen;
 
+#[cfg(feature = "gpu")]
+use crate::burn::Patch;
 use crate::live::{Live, LiveColor, is_live};
 use crate::masks::ClipMasks;
 use crate::project::{Clip, ColorSettings, Grade, Group, Scope};
@@ -923,6 +925,29 @@ impl Engine {
             #[cfg(feature = "gpu")]
             _ => Err(foreign()),
         }
+    }
+
+    /// The frame with `patches` over it, or nothing if it is not on the graphics card.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn lay_over(
+        &self,
+        frame: &Rendered,
+        patches: &mut dyn Iterator<Item = &mut Patch>,
+        limited: bool,
+    ) -> Result<Option<Rendered>> {
+        let (Backend::Gpu(r), Rendered::Gpu(f)) = (&self.backend, frame) else {
+            return Ok(None);
+        };
+        let mut all = Vec::new();
+        for p in patches {
+            if p.ready.is_none() {
+                let pixels = crispen_gpu::Pixels::F32(&p.pixels);
+                let [w, h] = p.size.map(|v| v as u32);
+                p.ready = Some(r.upload(w, h, pixels)?);
+            }
+            all.extend(p.ready.as_ref().map(|s| (s, p.at.map(|v| v as u32))));
+        }
+        Ok(Some(Rendered::Gpu(r.lay_over(f, &all, limited)?)))
     }
 
     /// A frame as planes for a video encoder. `None` for sizes that the GPU does

@@ -17,6 +17,7 @@
 //! ```
 
 mod analysis;
+mod burn;
 mod conform;
 mod cuts;
 mod dead_pixels;
@@ -42,6 +43,7 @@ mod stabilize;
 mod timeline;
 
 pub use analysis::{ChartMatch, Level, Sample, TrackMotions, WindowTracker};
+pub use burn::{BurnIn, BurnPicture, BurnText, FIELDS, FONT, Facts, Place};
 pub use conform::{Conformed, Traced};
 pub use crispen_core as core;
 pub use crispen_core::engine::plan::Eyes;

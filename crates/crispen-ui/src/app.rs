@@ -12,11 +12,12 @@ use crispen::core::color::{
 use crispen::core::grade::animate::{at_frame, get_param, set_param};
 use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SCRIPT};
 use crispen::gpu::{Context, wgpu};
-use crispen::io::{StillFormat, VideoFormat};
+use crispen::io::{MediaInfo, StillFormat, VideoFormat};
 use crispen::{
-    CUT_THRESHOLD, Clip, ClipFilter, ClipId, DeadPixelSearch, ExportFormat, ExportRequest, Eyes,
-    GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost, MarkColor, Marker, NodePlacement,
-    Project, Scope, Session, Stereo, StillId, Target, TrackMotions, WindowTracker,
+    BurnIn, BurnText, CUT_THRESHOLD, Clip, ClipFilter, ClipId, DeadPixelSearch, ExportFormat,
+    ExportRequest, Eyes, Facts, GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost,
+    MarkColor, Marker, NodePlacement, Place, Project, Scope, Session, Stereo, StillId, Target,
+    TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -29,6 +30,9 @@ use crate::viewer::{Picker, Viewer};
 
 /// The tab on the left that only 3D scenes have.
 const SCENE_TAB: usize = 4;
+
+/// The one where clips are exported.
+const EXPORT_TAB: usize = 3;
 
 /// The tab of control surfaces beside the scopes.
 pub(crate) const SURFACE: usize = 3;
@@ -227,6 +231,8 @@ pub struct App {
     export_range: [f32; 2],
     export_size: usize,
     export_eyes: usize,
+    /// What exports show on top of their pictures.
+    pub burn: Burn,
     /// Fingerprint of the parts of the project every clip shares.
     pub(crate) look: (u64, u64),
     pub quit: bool,
@@ -234,6 +240,58 @@ pub struct App {
     /// Knobs and buttons outside of the computer.
     pub surface: Surface,
     pub(crate) now: f64,
+}
+
+/// Text on exported pictures, as the Export tab offers it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Burn {
+    pub timecode: bool,
+    pub name: bool,
+    /// Across the middle, for instance whose copy it is.
+    pub text: String,
+    pub size: f32,
+}
+
+impl Default for Burn {
+    fn default() -> Self {
+        Self {
+            timecode: false,
+            name: false,
+            text: String::new(),
+            size: 3.5,
+        }
+    }
+}
+
+impl Burn {
+    fn request(&self) -> BurnIn {
+        let size = self.size / 100.0;
+        let line = |text: &str, place| BurnText {
+            text: text.into(),
+            place,
+            size,
+            ..BurnText::default()
+        };
+        let mut texts = Vec::new();
+        if self.timecode {
+            texts.push(line("{timecode}", Place::Bottom));
+        }
+        if self.name {
+            texts.push(line("{clip}", Place::TopLeft));
+        }
+        if !self.text.is_empty() {
+            texts.push(BurnText {
+                size: (size * 2.5).min(0.5),
+                opacity: 0.3,
+                backing: 0.0,
+                ..line(&self.text, Place::Center)
+            });
+        }
+        BurnIn {
+            texts,
+            picture: None,
+        }
+    }
 }
 
 /// Showing pictures brighter than SDR white.
@@ -363,6 +421,7 @@ impl App {
             export_range: [0.0, 0.0],
             export_size: 0,
             export_eyes: 0,
+            burn: Burn::default(),
             look: (u64::MAX, 0),
             quit: false,
             hdr: Hdr::default(),
@@ -711,6 +770,7 @@ impl App {
                     fit,
                     eyes: EYES[self.export_eyes].1,
                     light,
+                    burn_in: self.burn.request(),
                     // Only asking for a file name also asks before replacing it.
                     overwrite: !each,
                 };
@@ -1595,6 +1655,7 @@ impl App {
                 &n,
             );
         }
+        self.burn_settings(ui, &mut r);
         if carries_light(s, all[self.export_format].1) {
             let row = r.take_top(ROW);
             ui.check(row, "Measure HDR10 light", &mut self.export_light);
@@ -1673,6 +1734,56 @@ impl App {
             };
             ui.note(line, &text, Align::Left);
             r.take_top(6.0);
+        }
+    }
+
+    fn burn_settings(&mut self, ui: &mut Ui, r: &mut Rect) {
+        let row = r.take_top(ROW);
+        let b = &mut self.burn;
+        ui.check(row.column(0, 2, 6.0), "Timecode", &mut b.timecode);
+        ui.check(row.column(1, 2, 6.0), "Clip name", &mut b.name);
+        let mut row = r.take_top(ROW);
+        ui.label(row.take_left(74.0), "Watermark");
+        if let Some(t) = ui.text_field(row.inset(1.0), "watermark", &b.text, Align::Left) {
+            b.text = t;
+        }
+        if b.request() != BurnIn::default() {
+            let n = number(1.0, 20.0, 3.5).decimals(1).speed(0.02);
+            ui.field(
+                r.take_top(ROW),
+                "Text size in %",
+                "burn size",
+                &mut b.size,
+                &n,
+            );
+        }
+    }
+
+    /// Where the text of an export will be, while its settings are open.
+    pub(crate) fn show_burn_in(&self, ui: &mut Ui, p: &Project, image: Rect, info: &MediaInfo) {
+        let Some(c) = self.clip.and_then(|c| p.clip(c).ok()) else {
+            return;
+        };
+        if self.left_tab != EXPORT_TAB || self.lightbox {
+            return;
+        }
+        let facts = Facts {
+            clip: &c.name,
+            frame: self.frame,
+            start: info.timecode.as_deref(),
+            fps: info.fps,
+            film: (self.frame, info.fps),
+        };
+        for t in self.burn.request().texts {
+            let text = t.fill(&facts);
+            let size = t.size * image.h;
+            let pad = if t.backing > 0.0 { size * 0.25 } else { 0.0 };
+            let whole = [ui.d.text_width(&text, size) + pad * 2.0, size + pad];
+            let [x, y] = t.place.corner(whole, [image.w, image.h]);
+            let at = rect(image.x + x, image.y + y, whole[0], whole[1]);
+            ui.d.fill(at, 0.0, [0.0, 0.0, 0.0, t.backing]);
+            let color = alpha([1.0; 4], t.opacity);
+            ui.d.text(at, &text, size, color, Align::Center);
         }
     }
 

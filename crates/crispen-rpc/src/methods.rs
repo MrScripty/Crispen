@@ -758,7 +758,9 @@ methods! {
     edit start_export(StartExport) = |s, p| {
         let format = parse::<VideoFormat>(p.format.clone().into()).map(ExportFormat::Video)
             .or_else(|_| parse::<StillFormat>(p.format.into()).map(ExportFormat::Still))?;
+        let burn_in = p.burn_in.map(|b| parse(b.into())).transpose()?.unwrap_or_default();
         let job = s.start_export(ExportRequest {
+            burn_in,
             clip: p.clip, followed_by: p.followed_by, path: p.path, format, range: p.range, output: None,
             fit: p.max_size.map(|m| [m, m]), eyes: eyes(p.eyes)?, overwrite: p.overwrite,
             light: match (p.light_level, p.measure_light) {
@@ -1316,6 +1318,15 @@ params! {
         measure_light: bool,
         /// MaxCLL and MaxFALL in cd/m², if they are known already.
         light_level: Option<[u16; 2]>,
+        /// Text and a picture on top of every frame, for copies to review or to edit with:
+        /// `{"texts": [{"text": "{clip} {timecode}", "place": "bottom", "size": 0.035,
+        /// "opacity": 1, "backing": 0.5}], "picture": {"path": "/logo.png", "place":
+        /// "top-right", "size": 0.1, "opacity": 0.6}}`. All but `text` and `path` may be left
+        /// out. In texts, `{timecode}` is the file's, `{film}` that of the export from
+        /// 01:00:00:00, `{clip}` the clip's name and `{frame}` the frame's number in the file.
+        /// Places are `top-left`, `top`, `top-right`, `left`, `center`, `right`,
+        /// `bottom-left`, `bottom` and `bottom-right`; sizes are parts of the picture's height.
+        burn_in: Option<Map<String, Value>>,
         #[serde(default)] overwrite: bool,
     }
     CancelExport { export: u32, }

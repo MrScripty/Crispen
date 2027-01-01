@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crispen::core::cdl::Cdl;
 use crispen::core::grade::*;
-use crispen::core::{ColorSpace, Image, Lut, Steadiness};
+use crispen::core::{ColorSpace, Image, Lut, OutputTransform, Steadiness};
 use crispen::io::{Media, PixelBuffer, RawSettings, StillFormat, VideoFormat, save};
 use crispen::*;
 use serde_json::json;
@@ -64,6 +64,185 @@ fn difference(a: &Image, b: &Image) -> f32 {
         .zip(b.pixels.iter().flatten())
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max)
+}
+
+/// Rows and columns of a greyscale picture where `f` holds: first and last of each.
+fn extent(p: &Image, f: impl Fn(f32) -> bool) -> Option<[usize; 4]> {
+    let w = p.width as usize;
+    let hits = p.pixels.iter().enumerate().filter(|(_, v)| f(v[1]));
+    hits.map(|(i, _)| (i % w, i / w)).fold(None, |e, (x, y)| {
+        let [a, b, c, d] = e.unwrap_or([x, x, y, y]);
+        Some([a.min(x), b.max(x), c.min(y), d.max(y)])
+    })
+}
+
+#[test]
+fn exports_show_text_and_a_logo() {
+    let dir = Dir::new("burn");
+    let (w, h) = (640, 360);
+    let grey = PixelBuffer::U16(vec![[20_000, 20_000, 20_000, 65_535]; w * h]);
+    for n in 0..3 {
+        let file = dir.0.join(format!("shot.{n:04}.png"));
+        save(
+            &file,
+            StillFormat::Png16,
+            w as u32,
+            h as u32,
+            &grey,
+            ColorSpace::SRGB,
+        )
+        .unwrap();
+    }
+    // Half of the logo is clear.
+    let logo = dir.0.join("logo.png");
+    let px = (0..40 * 40).map(|i| [0, 255, 0, if i % 40 < 20 { 255 } else { 0 }]);
+    save(
+        &logo,
+        StillFormat::Png8,
+        40,
+        40,
+        &PixelBuffer::U8(px.collect()),
+        ColorSpace::SRGB,
+    )
+    .unwrap();
+
+    let mut s = Session::new();
+    let clip = s.import(&dir.0.join("shot.####.png"), None).unwrap();
+    let burn_in = BurnIn {
+        texts: vec![BurnText {
+            text: "{frame}".into(),
+            place: Place::BottomLeft,
+            size: 0.1,
+            ..BurnText::default()
+        }],
+        picture: Some(BurnPicture {
+            path: logo,
+            ..BurnPicture::default()
+        }),
+    };
+    let request = |name: &str, format, burn_in, output| ExportRequest {
+        clip,
+        followed_by: Vec::new(),
+        path: dir.0.join(name),
+        format,
+        range: None,
+        output,
+        fit: None,
+        eyes: Eyes::default(),
+        light: LightInfo::Unknown,
+        burn_in,
+        overwrite: false,
+    };
+    let finish = |job: std::sync::Arc<ExportJob>| {
+        while job.status().state == JobState::Running {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(job.status().state, JobState::Done);
+    };
+    let png = ExportFormat::Still(StillFormat::Png16);
+    let look = |name: &str| {
+        Media::open(&dir.0.join(name))
+            .unwrap()
+            .read(0)
+            .unwrap()
+            .to_image()
+    };
+    finish(
+        s.start_export(request("p.####.png", png, BurnIn::default(), None))
+            .unwrap(),
+    );
+    finish(
+        s.start_export(request("b.####.png", png, burn_in.clone(), None))
+            .unwrap(),
+    );
+    let (plain, drawn) = (look("p.0000.png"), look("b.0000.png"));
+    let level = plain.pixels[0][1];
+
+    // White letters in a darker box, at the lower left and clear of the edges.
+    let low = (w * h / 2)..(w * h);
+    let part = |p: &Image, r: std::ops::Range<usize>| Image {
+        width: w as u32,
+        height: (r.len() / w) as u32,
+        pixels: p.pixels[r].to_vec(),
+    };
+    let text = part(&drawn, low.clone());
+    let box_at = extent(&text, |v| v < level * 0.6).unwrap();
+    let white = extent(&text, |v| v > 0.99).unwrap();
+    assert!(
+        box_at[0] >= 8 && box_at[1] < 80 && box_at[3] < 180 - 8,
+        "{box_at:?}"
+    );
+    assert!(
+        white[0] > box_at[0]
+            && white[1] < box_at[1]
+            && white[2] > box_at[2]
+            && white[3] < box_at[3]
+    );
+    let tall = white[3] - white[2];
+    assert!((18..36).contains(&tall), "{tall} of 36");
+
+    // The logo is green on its left half and lets the picture through on its right.
+    let at = |x: usize, y: usize| drawn.pixels[y * w + x];
+    let [x, y] = [640 - 11 - 36, 11];
+    assert!(
+        at(x + 6, y + 18)[1] > 0.95 && at(x + 6, y + 18)[0] < 0.05,
+        "{:?}",
+        at(x + 6, y + 18)
+    );
+    assert_eq!(at(x + 30, y + 18), plain.pixels[0]);
+    // Nothing else has changed, and another frame has another number.
+    let changed = drawn
+        .pixels
+        .iter()
+        .zip(&plain.pixels)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(changed < 5000, "{changed}");
+    assert_ne!(look("b.0000.png").pixels, look("b.0002.png").pixels);
+
+    // In HDR the letters are as bright as paper, 203 cd/m², not as the display can be.
+    let pq = OutputTransform {
+        space: "rec2100-pq".parse().unwrap(),
+        ..OutputTransform::default()
+    };
+    finish(
+        s.start_export(request("h.####.png", png, burn_in.clone(), Some(pq)))
+            .unwrap(),
+    );
+    let most = look("h.0000.png").pixels[low]
+        .iter()
+        .map(|p| p[1])
+        .fold(0.0, f32::max);
+    assert!((most - 0.5807).abs() < 0.002, "{most}");
+
+    // The box is as dark over what is brighter than white as over white.
+    let sun = PixelBuffer::F32(vec![[40.0, 40.0, 40.0, 1.0]; w * h]);
+    let file = dir.0.join("sun.exr");
+    let exr = StillFormat::Exr16;
+    save(
+        &file,
+        exr,
+        w as u32,
+        h as u32,
+        &sun,
+        ColorSpace::LINEAR_SRGB,
+    )
+    .unwrap();
+    let sun = s.import(&file, None).unwrap();
+    for (name, burn_in) in [("s.png", BurnIn::default()), ("t.png", burn_in.clone())] {
+        let r = request(name, png, burn_in, None);
+        finish(s.start_export(ExportRequest { clip: sun, ..r }).unwrap());
+    }
+    let at = (h / 2 + box_at[2] + 1) * w + box_at[0] + 1;
+    let (plain, drawn) = (look("s.png").pixels[at][1], look("t.png").pixels[at][1]);
+    assert!((drawn - plain * 0.5).abs() < 0.001, "{drawn} {plain}");
+
+    let mut wrong = burn_in;
+    wrong.texts[0].text = "{tiemcode}".into();
+    assert!(
+        s.start_export(request("w.####.png", png, wrong, None))
+            .is_err()
+    );
 }
 
 #[test]
@@ -608,6 +787,7 @@ fn every_clip_gets_a_file_of_its_own_in_turn() {
         fit: None,
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
+        burn_in: BurnIn::default(),
         overwrite: false,
     };
     let jobs = s.export_each(&clips, &request).unwrap();
@@ -670,6 +850,7 @@ fn exports_match_the_viewer_and_protect_files() {
         fit: None,
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
+        burn_in: BurnIn::default(),
         overwrite,
     };
     let png = ExportFormat::Still(StillFormat::Png16);
@@ -992,6 +1173,7 @@ fn hdr10_videos_name_their_display_and_light() {
         fit: None,
         eyes: Eyes::default(),
         light,
+        burn_in: BurnIn::default(),
         overwrite: false,
     };
     let nits = |v: f32| (crispen::core::Transfer::Pq.decode(v) * 100.0).round();
@@ -1262,6 +1444,7 @@ fn ai_noise_reduction_over_time_is_the_same_in_exports() {
             fit: None,
             eyes: Eyes::default(),
             light: LightInfo::Unknown,
+            burn_in: BurnIn::default(),
             overwrite: false,
         };
         assert_eq!(wait(&s.start_export(request).unwrap()), JobState::Done);
@@ -1631,6 +1814,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         fit: None,
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
+        burn_in: BurnIn::default(),
         overwrite: false,
     };
     let job = s.start_export(request).unwrap();
@@ -1662,6 +1846,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         fit: None,
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
+        burn_in: BurnIn::default(),
         overwrite: false,
     };
     let trimmed = ExportRequest {
@@ -1940,6 +2125,7 @@ fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
             fit: None,
             eyes: Eyes::default(),
             light: LightInfo::Unknown,
+            burn_in: BurnIn::default(),
             overwrite: false,
         })
         .unwrap();

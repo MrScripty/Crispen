@@ -21,6 +21,7 @@ ofx = ["dep:crispen-ofx"]
 objects = ["dep:crispen-segment"]
 
 [dependencies]
+ab_glyph = "0.2"
 base64.workspace = true
 bytemuck.workspace = true
 crispen-core.workspace = true
