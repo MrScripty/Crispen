@@ -7,6 +7,7 @@
 //! scene told, on average, of the camera.
 
 use crate::analyze::{channel, percentile};
+use crate::color::space::ColorSpace;
 use crate::engine::point::LUMA;
 use crate::grade::tools::Primaries;
 use crate::image::Image;
@@ -132,9 +133,16 @@ fn meaning_of_color(colors: &[[f32; 3]], half: f32) -> f32 {
     1.0 / (1.0 + (of(0).hypot(of(1)) / half).powi(2))
 }
 
-/// The same for a whole picture.
-pub(crate) fn meaning_of(image: &Image, half: f32) -> f32 {
-    meaning_of_color(&colors(&image.fit_within(SMALL, SMALL)), half)
+/// The same for a whole picture, in the log signal of the default timeline, where the
+/// limits were measured.
+pub(crate) fn meaning_of(image: &Image, space: ColorSpace, half: f32) -> f32 {
+    let mut colors = colors(&image.fit_within(SMALL, SMALL));
+    for v in colors.as_flattened_mut() {
+        *v = ColorSpace::DAVINCI
+            .transfer
+            .encode(space.transfer.decode(*v));
+    }
+    meaning_of_color(&colors, half)
 }
 
 /// How much to trust [`by_levels`]. Measured on shots with a known answer.
