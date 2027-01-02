@@ -889,6 +889,14 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     d.input.mouse = [1080.0, 800.0];
     d.input.wheel = 121.0 / 48.0;
     d.settle();
+    // It is saved badly.
+    d.click(955.0, 885.0);
+    d.settle();
+    d.shot("37d-jpeg");
+    assert!(d.grade().compression.enabled);
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = 73.0 / 48.0;
+    d.settle();
     // The picture comes from an old tape.
     d.click(1077.0, 908.0);
     d.shot("37d-sets");

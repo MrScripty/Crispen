@@ -124,7 +124,8 @@ and everything runs on the CPU.
 - **Styles** paint in pools of color with outlines, edges alone, a relief, a pencil sketch,
   watercolor and the lines of an old screen
 - **Old television** soft and shifted color, snow, ghosts, a tape that wobbles, tears and has
-  lost its coating in places, a rolling picture, and the lines and bulge of a tube
+  lost its coating in places, a rolling picture, and the lines and bulge of a tube;
+  and the squares and ripples of strong JPEG compression
 - **Across time** trails of earlier frames, which can move, grow and turn, smears over several
   frames, lights that draw lines, and the uneven steps of stop motion
 - **Frame** the gates of film formats with round corners, black bars filled with the blurred
@@ -536,7 +537,10 @@ Crispen differs from Resolve on purpose here:
 - The old television covers the signal, rolling, scan lines and tube of Resolve's Analog
   Damage. It adds the faults of tape, and leaves brightness, tint, vignette and weave to the
   other tools. It has no glow of a tube that is off, no colored lines and no mask of its own
-  shape. The results were not compared. JPEG Damage has no counterpart.
+  shape. The results were not compared.
+- JPEG damage uses the transform and the tables of the standard. On a photo it is on average
+  within 1 of 255 levels of a file that libjpeg saved with the same quality. It has no setting
+  for the frequencies, as Resolve's JPEG Damage has.
 - Sky replacement follows the settings of Resolve's; the results were not compared. Ours
   takes the new sky from a file without extra nodes, and the old sky's light out of edges. It
   has no automatic size for a moving sky, which is mirrored at its edges instead, and matches

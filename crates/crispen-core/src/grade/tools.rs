@@ -3070,6 +3070,20 @@ impl FilmDamage {
 }
 
 params! {
+    /// What strong JPEG compression leaves of a picture: squares, and ripples in them.
+    Compression {
+        enabled: bool = false,
+        /// 1..100, as encoders count it. Damage is plain below about 20.
+        quality: f32 = 10.0,
+        /// Height of a square in picture heights. A file as large as the picture has squares
+        /// of 8 pixels; larger ones are those of a small file that was enlarged.
+        size: f32 = 0.0075,
+        /// How many times as wide as high a square is.
+        width: f32 = 1.0,
+    }
+}
+
+params! {
     /// A picture that was broadcast, recorded on tape and shown on an old tube. Lengths are
     /// in picture heights.
     Television {
@@ -3215,6 +3229,7 @@ params! {
         film: FilmLook = FilmLook::default(),
         damage: FilmDamage = FilmDamage::default(),
         tv: Television = Television::default(),
+        compression: Compression = Compression::default(),
         grain: Grain = Grain::default(),
         transform: Option<SpaceTransform> = None,
         lut: Option<LutRef> = None,
@@ -3433,6 +3448,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "film": FilmLook,
         "damage": FilmDamage,
         "tv": Television,
+        "compression": Compression,
         "grain": Grain,
         "transform": SpaceTransform,
         "lut": LutRef,

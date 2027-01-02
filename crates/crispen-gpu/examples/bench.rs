@@ -127,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
         ("original detail", |c| c.original_detail.amount = 1.0),
         ("halos", |c| c.halos.purple = 1.0),
+        ("compression", |c| c.compression.enabled = true),
         ("old television", |c| c.tv.enabled = true),
         ("stylize, watercolor", |c| {
             c.stylize.kind = StylizeKind::Watercolor

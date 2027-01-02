@@ -6,14 +6,14 @@ use crispen::core::color::{CatMethod, Gamut, LightSource};
 use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, CameraBlur, CameraShake, ColorSlice, ColorWarper,
-    ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, Distort, DistortEdge, DistortKind,
-    EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, Gate, GateFill, GhostShape,
-    Glow, Grain, Halos, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels,
-    LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
-    NoiseReduction, OriginalDetail, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode,
-    Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
-    SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Television, Texture, TrailBlend,
-    TrailKind, Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    Compression, ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, Distort, DistortEdge,
+    DistortKind, EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, Gate, GateFill,
+    GhostShape, Glow, Grain, Halos, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur,
+    LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur,
+    NodeSizing, NoiseReduction, OriginalDetail, Patch, PatchFill, Primaries, Prism, Qualifier,
+    QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind,
+    SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Television, Texture,
+    TrailBlend, TrailKind, Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2271,6 +2271,7 @@ impl App {
             + PRISM_HEIGHT
             + GATE_HEIGHT
             + tv_height(&c.tv)
+            + COMPRESSION_HEIGHT
             + HALOS_HEIGHT
             + sky_height(&c.sky);
         let offset = ui.scroll("effects", right, height);
@@ -2443,6 +2444,7 @@ impl App {
         gate(ui, right.take_top(GATE_HEIGHT), &mut c.gate);
         right.take_top(3.0);
         television(ui, right.take_top(tv_height(&c.tv)), &mut c.tv);
+        compression(ui, right.take_top(COMPRESSION_HEIGHT), &mut c.compression);
         halos(ui, right.take_top(HALOS_HEIGHT), &mut c.halos);
         right.take_top(3.0);
         self.sky(ui, right, &mut c.sky);
@@ -4607,6 +4609,27 @@ fn television(ui: &mut Ui, mut r: Rect, t: &mut Television) {
     }
     t.line_count = count.round().max(1.0) as u32;
     t.seed = seed.round().max(0.0) as u32;
+}
+
+/// A heading and two rows. A little room follows.
+const COMPRESSION_HEIGHT: f32 = 22.0 + 2.0 * 24.0 + 3.0;
+
+fn compression(ui: &mut Ui, mut r: Rect, t: &mut Compression) {
+    if heading(ui, r.take_top(22.0), "JPEG damage", "compression") {
+        *t = Compression::default();
+    }
+    let row = r.take_top(24.0);
+    ui.check(row.column(0, 2, 8.0), "Compressed", &mut t.enabled);
+    let n = number(1.0, 100.0, 10.0).decimals(0).speed(0.2);
+    let path = "compression.quality";
+    ui.field(row.column(1, 2, 8.0), "Quality", path, &mut t.quality, &n);
+    let row = r.take_top(24.0);
+    let n = number(0.0, 0.5, 0.0075).decimals(4).speed(0.0002);
+    let path = "compression.size";
+    ui.field(row.column(0, 2, 8.0), "Squares", path, &mut t.size, &n);
+    let path = "compression.width";
+    let n = number(0.1, 10.0, 1.0);
+    ui.field(row.column(1, 2, 8.0), "Width", path, &mut t.width, &n);
 }
 
 /// A heading and four rows.
