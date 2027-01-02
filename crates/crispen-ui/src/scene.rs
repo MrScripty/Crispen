@@ -10,6 +10,9 @@ use crate::gfx::{Align, Rect, rect};
 use crate::theme::*;
 use crate::ui::{Cursor, Ui, id, number};
 
+/// From one object in the list to the next.
+const OBJECT_ROW: f32 = 22.0;
+
 /// The object in use and where it is seen, for the state it was measured in.
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -189,11 +192,14 @@ impl App {
     }
 
     pub(crate) fn scene_panel(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, r: Rect) {
-        let mut r = r.inset(10.0);
         let Some((clip, now)) = self.scene_settings(p) else {
             return;
         };
         let Ok(scene) = s.scene(clip) else { return };
+        let whole = r.inset(10.0);
+        // The settings stay and the objects scroll, if that leaves some of them in sight.
+        let low = whole.h < 400.0;
+        let mut r = if low { ui.list("scene", whole) } else { whole };
         let mut next = now.clone();
 
         let mut row = r.take_top(24.0);
@@ -309,21 +315,34 @@ impl App {
             self.ask(Ask::Textures, String::new());
         }
         r.take_top(8.0);
-        self.objects(ui, p, clip, &scene.objects, r);
+        let all = scene.objects.len() as f32 * OBJECT_ROW;
+        if low {
+            self.objects(ui, p, clip, &scene.objects, r.take_top(all));
+            ui.end_list("scene", whole, r);
+            return;
+        }
+        let offset = ui.scroll(("objects", clip), r, all);
+        ui.d.push_clip(r);
+        let list = rect(r.x, r.y - offset, r.w, all);
+        self.objects(ui, p, clip, &scene.objects, list);
+        ui.d.pop_clip();
     }
 
     fn objects(&mut self, ui: &mut Ui, p: &Project, clip: ClipId, objects: &[Object], r: Rect) {
-        const ROW: f32 = 22.0;
         let Ok(c) = p.clip(clip) else { return };
         let path = c.path.to_string_lossy();
         let graded = &c.versions[c.active_version];
-        let offset = ui.scroll(("objects", clip), r, objects.len() as f32 * ROW);
-        ui.d.push_clip(r);
         // Large scenes have thousands; only those in sight are drawn.
-        let first = (offset / ROW) as usize;
-        let count = (r.h / ROW) as usize + 2;
+        let seen = ui.d.clip_rect();
+        let first = ((seen.y - r.y) / OBJECT_ROW).max(0.0) as usize;
+        let count = (seen.h / OBJECT_ROW) as usize + 2;
         for (i, o) in objects.iter().enumerate().skip(first).take(count) {
-            let row = rect(r.x, r.y + i as f32 * ROW - offset, r.w - 6.0, ROW - 1.0);
+            let row = rect(
+                r.x,
+                r.y + i as f32 * OBJECT_ROW,
+                r.w - 6.0,
+                OBJECT_ROW - 1.0,
+            );
             let res = ui.interact(id(("object", o.id)), row);
             let on = self.selection.object == Some(o.id);
             if on || res.hover {
@@ -363,7 +382,6 @@ impl App {
                 });
             }
         }
-        ui.d.pop_clip();
     }
 
     /// Use a file or folder that was chosen for the scene.

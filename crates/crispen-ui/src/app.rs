@@ -1448,7 +1448,8 @@ impl App {
     }
 
     fn color(&mut self, ui: &mut Ui, s: &mut Session, p: &Project, r: Rect) {
-        let mut r = r.inset(10.0);
+        let all = r.inset(10.0);
+        let mut r = ui.list("color", all);
         let mut color = p.color.clone();
         if let Some(c) = self.clip.and_then(|c| p.clip(c).ok()) {
             let mut next = c.clone();
@@ -1558,6 +1559,7 @@ impl App {
                 Align::Left,
             );
         }
+        ui.end_list("color", all, r);
         if color != p.color {
             let merge = Self::merge_key(ui);
             let done = s.edit(merge.as_deref(), |p| {
@@ -1597,7 +1599,8 @@ impl App {
     }
 
     fn export(&mut self, ui: &mut Ui, s: &mut Session, r: Rect) {
-        let mut r = r.inset(10.0);
+        let whole = r.inset(10.0);
+        let mut r = ui.list("export", whole);
         let all = formats();
         let name = self
             .clip
@@ -1732,9 +1735,6 @@ impl App {
             r.take_top(6.0);
         }
         for (job, st) in open.into_iter().chain(over) {
-            if r.h < 40.0 {
-                break;
-            }
             let line = r.take_top(20.0);
             let name = st
                 .path
@@ -1780,6 +1780,7 @@ impl App {
             ui.note(line, &text, Align::Left);
             r.take_top(6.0);
         }
+        ui.end_list("export", whole, r);
     }
 
     fn burn_settings(&mut self, ui: &mut Ui, r: &mut Rect) {

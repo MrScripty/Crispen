@@ -106,6 +106,8 @@ pub struct State {
     menu: Option<Menu>,
     choice: Option<(Id, usize)>,
     scroll: HashMap<Id, f32>,
+    /// How high the lists of [`Ui::list`] were when last drawn.
+    lists: HashMap<Id, f32>,
     screen: [f32; 2],
     pub cursor: Cursor,
     /// Which part of a widget the mouse holds, such as a curve point.
@@ -835,6 +837,24 @@ impl Ui<'_> {
         let offset = self.scroll(("room", id(key)), r, least);
         self.d.push_clip(r);
         rect(r.x, r.y - offset, r.w - 8.0, least)
+    }
+
+    /// A place without an end for controls below each other. What is beyond `r` is scrolled
+    /// to. Call `end_list` with what they leave of it.
+    pub fn list(&mut self, key: &str, r: Rect) -> Rect {
+        const LONG: f32 = 1e5;
+        let content = *self.s.lists.get(&id(("list", key))).unwrap_or(&0.0);
+        let offset = self.scroll(("list", key), r, content);
+        self.d.push_clip(r);
+        let bar = if content > r.h { 8.0 } else { 0.0 };
+        rect(r.x, r.y - offset, r.w - bar, LONG)
+    }
+
+    pub fn end_list(&mut self, key: &str, r: Rect, left: Rect) {
+        self.d.pop_clip();
+        let offset = self.s.scroll.get(&id(("scroll", id(("list", key)))));
+        let content = left.y - r.y + offset.copied().unwrap_or(0.0);
+        self.s.lists.insert(id(("list", key)), content);
     }
 
     /// Bring a part of what scrolls within `r` into view.

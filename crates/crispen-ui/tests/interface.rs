@@ -2633,3 +2633,33 @@ fn every_control_is_reached_in_a_small_window() {
     d.click(green[0], green[1]);
     assert_eq!(d.grade().despill.amount, 1.0);
 }
+
+#[test]
+fn the_left_lists_scroll_in_a_small_window() {
+    let Some(mut d) = Desk::new("left") else {
+        return;
+    };
+    let path = boxes(&d.dir);
+    d.import(&[path]);
+    d.scale = 1.36;
+    for (tab, name) in [(2, "color"), (3, "export"), (4, "scene")] {
+        d.shell.app.left_tab = tab;
+        d.settle();
+        d.input.mouse = [100.0, 200.0];
+        d.input.wheel = -20.0;
+        d.settle();
+        d.shot(&format!("40-left-{name}"));
+    }
+    // The last object of the scene is chosen and graded.
+    d.click(60.0, 312.0);
+    d.click(60.0, 187.0);
+    d.settle();
+    assert_eq!(d.grade().matte.layer, "Blue box");
+    // The switch for colors that the output cannot show.
+    d.shell.app.left_tab = 2;
+    d.settle();
+    let compress = |d: &Desk| lock(&d.session).project().color.output.gamut_compress;
+    let before = compress(&d);
+    d.click(18.0, 270.0);
+    assert_ne!(compress(&d), before);
+}
