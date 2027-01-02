@@ -12,6 +12,9 @@ const LUMA: Rgb = point::LUMA;
 /// Each finer layer of clouds is turned, which hides the grid they are made on.
 const TURN: [f32; 2] = [0.8, 0.6];
 const LAYERS: i32 = 6;
+/// Differences in light of what has the sky's color, and of what has surely another one.
+const SAME: f32 = 0.06;
+const OTHER: f32 = 0.3;
 
 fn rgb(v: [f32; 4]) -> Rgb {
     [v[0], v[1], v[2]]
@@ -142,6 +145,30 @@ pub(super) fn share(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f
         light[2] * weight,
         weight,
     ]
+}
+
+/// Around the key's edge, what has the old sky's color is sky, too. Inputs: picture, graded
+/// sky with the key in alpha, the old sky's light times its weight, the key of an area.
+/// `u = [params block of the node]`.
+pub(super) fn gaps(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let sky = src[1].at(x, y);
+    let soft = |i: &Image| {
+        i.bilinear(
+            (x as f32 + 0.5) * i.width as f32 / src[1].width as f32,
+            (y as f32 + 0.5) * i.height as f32 / src[1].height as f32,
+        )
+    };
+    let (old, around) = (soft(src[2]), soft(src[3])[3]);
+    if old[3] < 1e-6 {
+        return sky;
+    }
+    let light = point::timeline_decode(q, p.u[0] as usize, rgb(src[0].at(x, y)));
+    let apart = (0..3)
+        .map(|c| (light[c] / (old[c] / old[3]).max(1e-4) - 1.0).abs())
+        .fold(0.0, f32::max);
+    let same = 1.0 - ramp(SAME, OTHER, apart);
+    let k = sky[3].max(same * ramp(0.02, 0.1, around));
+    [sky[0], sky[1], sky[2], k]
 }
 
 /// How much more light than the old sky the new one sends. Inputs: the mean of each, and

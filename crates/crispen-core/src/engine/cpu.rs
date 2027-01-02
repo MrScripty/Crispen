@@ -605,6 +605,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::SkyPicture => super::sky::picture(q, src[0], p, x, y),
             Op::SkyDraw => super::sky::draw(q, p, x, y),
             Op::SkyShare => super::sky::share(q, src, p, x, y),
+            Op::SkyGaps => super::sky::gaps(q, src, p, x, y),
             Op::SkyGain => super::sky::gain(src, p, x, y),
             Op::SkyJoin => super::sky::join(q, src, p, x, y),
             Op::GateFill => super::gate::behind(src[0], p, x, y),
