@@ -37,7 +37,7 @@ pub(crate) struct Step {
     pub scores: u32,
     pub head: u32,
     pub together: u32,
-    pub unused: u32,
+    pub list: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,6 +63,7 @@ pub(crate) enum Kind {
     AroundEach,
     ShareKeys,
     Place,
+    Pick,
     WriteDown,
     // Those of `matrices.wgsl`.
     WideLinear,
@@ -72,20 +73,49 @@ pub(crate) enum Kind {
 }
 
 impl Step {
-    /// The grid of keys that attention looks at in this step, if it is one of several.
-    fn grid(&self, kind: Kind) -> Option<u32> {
+    /// The keys of the grid that attention looks at in this step, if it is one of several.
+    fn keys_here(&self, kind: Kind, keys: u32) -> Option<u32> {
         let looks = matches!(
             kind,
             Kind::Weigh | Kind::Collect | Kind::FitKeys | Kind::ShareKeys | Kind::MixKeys
         );
-        (looks && self.offsets != NOTHING).then_some(self.count)
+        let before = self.count * MANY;
+        (looks && self.offsets != NOTHING).then(|| keys.saturating_sub(before).min(MANY))
     }
+}
+
+/// How many keys there are this time, and how many there is room for.
+#[derive(Clone, Copy)]
+pub(crate) struct Keys {
+    pub count: u32,
+    pub room: u32,
+}
+
+/// Workgroups of a step that leave out the keys that are not there.
+fn groups_for(kind: Kind, s: &Step, head: u32, keys: Option<Keys>) -> [u32; 3] {
+    let Some(Keys { count, room }) = keys else {
+        return groups(kind, s, head);
+    };
+    if let Some(here) = s.keys_here(kind, count) {
+        let [x, y, z] = groups(kind, s, head);
+        return match kind {
+            _ if here == 0 => [0; 3],
+            Kind::Weigh | Kind::FitKeys => [x, here.div_ceil(64), z],
+            Kind::ShareKeys => [x, here.div_ceil(MANY / PARTS), z],
+            _ => [x, y, here.div_ceil(MANY / PARTS)],
+        };
+    }
+    if tokens(s) == room {
+        let size = [count, 1];
+        return groups(kind, &Step { size, ..*s }, head);
+    }
+    groups(kind, s, head)
 }
 
 /// The first of `matrices.wgsl`.
 const MATRICES: usize = Kind::WideLinear as usize;
 
-const ENTRIES: [&str; 26] = [
+const ENTRIES: [&str; 27] = [
     "patches",
     "norm",
     "linear",
@@ -107,6 +137,7 @@ const ENTRIES: [&str; 26] = [
     "around_each",
     "share_keys",
     "place",
+    "pick",
     "write_down",
     "wide_linear",
     "short_linear",
@@ -169,7 +200,7 @@ fn groups(kind: Kind, s: &Step, head: u32) -> [u32; 3] {
             (head / 4).div_ceil(8),
             1,
         ],
-        Kind::Turn | Kind::Place => [
+        Kind::Turn | Kind::Place | Kind::Pick => [
             (s.size[0] * s.size[1]).div_ceil(8),
             s.groups_out.div_ceil(8),
             1,
@@ -411,7 +442,7 @@ impl Machine {
         kept: &[(u32, &wgpu::Buffer)],
         result: Range<u32>,
     ) -> Result<Vec<[f32; 4]>, GpuError> {
-        let alone = self.start(inputs, kept, NOTHING)?;
+        let alone = self.start(inputs, kept, None)?;
         let (first, count) = (result.start as usize, result.len());
         let copied = self.numbers.copy(&self.ctx, &self.values, first, count);
         // The next picture can start while this one is fetched.
@@ -427,18 +458,18 @@ impl Machine {
         kept: &[(u32, &wgpu::Buffer)],
         results: [(u32, u32); N],
     ) -> Result<[wgpu::Buffer; N], GpuError> {
-        self.run_grids(inputs, kept, results, NOTHING)
+        self.run_keys(inputs, kept, results, None)
     }
 
-    /// The same with attention that looks at only this many grids of keys.
-    pub fn run_grids<const N: usize>(
+    /// The same with attention to only so many keys.
+    pub fn run_keys<const N: usize>(
         &self,
         inputs: &[(u32, &[[f32; 4]])],
         kept: &[(u32, &wgpu::Buffer)],
         results: [(u32, u32); N],
-        grids: u32,
+        keys: Option<Keys>,
     ) -> Result<[wgpu::Buffer; N], GpuError> {
-        let _alone = self.start(inputs, kept, grids)?;
+        let _alone = self.start(inputs, kept, keys)?;
         let Context { device, queue, .. } = &self.ctx;
         let mut encoder = device.create_command_encoder(&Default::default());
         let results = results.map(|(at, groups)| {
@@ -457,7 +488,7 @@ impl Machine {
         &self,
         inputs: &[(u32, &[[f32; 4]])],
         kept: &[(u32, &wgpu::Buffer)],
-        grids: u32,
+        keys: Option<Keys>,
     ) -> Result<MutexGuard<'_, ()>, GpuError> {
         let Context { device, queue, .. } = &self.ctx;
         let packed = inputs.iter().map(|(at, values)| {
@@ -482,13 +513,13 @@ impl Machine {
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_compute_pass(&Default::default());
             for (i, (kind, s)) in steps.iter().enumerate() {
-                if s.grid(*kind).is_some_and(|g| g >= grids) {
+                let [x, y, z] = groups_for(*kind, s, self.head, keys);
+                if x * y * z == 0 {
                     continue;
                 }
                 let number = n * STEPS_AT_ONCE + i;
                 pass.set_pipeline(&self.pipelines[self.ways[number]]);
                 pass.set_bind_group(0, &self.group, &[number as u32 * self.stride]);
-                let [x, y, z] = groups(*kind, s, self.head);
                 pass.dispatch_workgroups(x, y, z);
             }
             drop(pass);

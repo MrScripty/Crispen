@@ -28,6 +28,8 @@ struct Step {
     scores: u32,
     head: u32,
     together: u32,
+    // Which keys are looked at, and how many others each stands for.
+    list: u32,
 }
 
 const NOTHING: u32 = 0xffffffffu;

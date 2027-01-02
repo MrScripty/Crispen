@@ -10,7 +10,7 @@ use std::f32::consts::TAU;
 
 use crate::context::{Context, GpuError};
 use crate::encoder::{PICTURE_SIDE, Studied};
-use crate::layers::{Kind, Layers, Machine, NOTHING, PART, PARTS, Step};
+use crate::layers::{Keys, Kind, Layers, Machine, NOTHING, PART, PARTS, Step};
 use crate::network::Numbers;
 use crate::outline::OUTLINE_SIDE;
 
@@ -51,7 +51,11 @@ const AGES: u32 = COUNT + 4;
 const FITS: u32 = AGES + GRIDS * KEPT / 4;
 /// What was found in each part of the grids, of which the last holds pointers.
 const FOUND_IN: u32 = FITS + PLACES * PLACES / 4;
-const BACK_TOTAL: u32 = FOUND_IN + PLACES * GRIDS * PARTS * PART;
+/// What is remembered of whole pictures, and which places of them are looked at: column, row,
+/// picture, and the logarithm of how many places it stands for.
+const WHOLE_PICTURES: u32 = FOUND_IN + PLACES * GRIDS * PARTS * PART;
+const LIST: u32 = WHOLE_PICTURES + MOST_PICTURES as u32 * PLACES * KEPT / 4;
+const BACK_TOTAL: u32 = LIST + KEYS;
 
 /// Places for values when a picture is remembered.
 const COARSE_AT: u32 = 0;
@@ -105,6 +109,78 @@ pub struct Remembered {
     /// Place by place, on the GPU.
     places: wgpu::Buffer,
     pointer: Vec<f32>,
+    looked_at: Vec<Look>,
+}
+
+/// A place that is looked at, and how many it stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    at: [u8; 2],
+    places: u8,
+}
+
+/// How far around an object every place is looked at, and how far one of four. Beyond that,
+/// one of sixteen is.
+const REACH: [usize; 2] = [4, 10];
+
+/// The places of a picture that are looked at, whose number is a whole four. Next to the
+/// object that is all of them. Farther away, one stands for the block around it, which takes
+/// far less time. `outline` is positive on the object.
+fn looks(outline: &[f32], reach: Option<[usize; 2]>) -> Vec<Look> {
+    let side = SIDE as usize;
+    let step = OUTLINE_SIDE / side;
+    let mut on = vec![reach.is_none(); side * side];
+    for (i, v) in outline.iter().enumerate() {
+        on[i / OUTLINE_SIDE / step * side + i % OUTLINE_SIDE / step] |= *v > 0.0;
+    }
+    let [near, close] = reach.unwrap_or_default().map(|reach| grown(&on, reach));
+    let mut out = Vec::new();
+    let mut open = Vec::new();
+    for y in (0..side).step_by(4) {
+        open.extend((0..side).step_by(4).map(|x| (x, y, 4)));
+    }
+    // Blocks that are too large for where they are fall apart into four.
+    let parts = |(x, y, size): (usize, usize, usize)| {
+        let half = size / 2;
+        [(0, 0), (half, 0), (0, half), (half, half)].map(|(i, j)| (x + i, y + j, half))
+    };
+    while let Some(block) = open.pop() {
+        let (x, y, size) = block;
+        let holds =
+            |grid: &[bool]| (y..y + size).any(|j| grid[j * side + x..][..size].contains(&true));
+        if size == 4 && holds(&close) || size == 2 && holds(&near) {
+            open.extend(parts(block));
+        } else {
+            out.push(block);
+        }
+    }
+    while !out.len().is_multiple_of(4)
+        && let Some(large) = out.iter().position(|b| b.2 > 1)
+    {
+        let block = out.swap_remove(large);
+        out.extend(parts(block));
+    }
+    let look = |(x, y, size): (usize, usize, usize)| Look {
+        at: [x as u8, y as u8],
+        places: (size * size) as u8,
+    };
+    out.into_iter().map(look).collect()
+}
+
+/// All places that are at most `reach` rows and columns away from those that are marked.
+fn grown(on: &[bool], reach: usize) -> Vec<bool> {
+    let side = SIDE as usize;
+    let mut out = on.to_vec();
+    for stride in [1, side] {
+        let before = out.clone();
+        for (i, o) in out.iter_mut().enumerate() {
+            let at = i / stride % side;
+            let start = i - at * stride;
+            let around = at.saturating_sub(reach)..=(at + reach).min(side - 1);
+            *o = around.into_iter().any(|a| before[start + a * stride]);
+        }
+    }
+    out
 }
 
 pub struct ObjectMemory {
@@ -121,6 +197,8 @@ pub struct ObjectMemory {
     ages: Vec<f32>,
     /// Takes the age of a pointer to the channels that are kept.
     pointer_ages: (Vec<f32>, Vec<f32>),
+    /// `None` looks at every place.
+    reach: Option<[usize; 2]>,
 }
 
 impl ObjectMemory {
@@ -168,6 +246,7 @@ impl ObjectMemory {
             no_pointer,
             ages,
             pointer_ages,
+            reach: Some(REACH),
         })
     }
 
@@ -209,7 +288,11 @@ impl ObjectMemory {
         let results = [(NOTE, PLACES * KEPT / 4)];
         let [places] = self.note.run_to_keep(&inputs, &kept, results)?;
         let pointer = note.map_or_else(|| self.no_pointer.clone(), |n| self.pointer.of(n));
-        Ok(Remembered { places, pointer })
+        Ok(Remembered {
+            places,
+            pointer,
+            looked_at: looks(outline, self.reach),
+        })
     }
 
     /// `view` in the light of what is remembered: the picture and pointer of `given`, where
@@ -229,14 +312,22 @@ impl ObjectMemory {
             return Err(GpuError::BadPixels);
         }
         let kept = KEPT as usize;
-        let grids = pictures.len() + 1;
         let mut ages = self.ages[(MOST_PICTURES - 1) * kept..].to_vec();
         for age in (0..pictures.len()).rev() {
             ages.extend(&self.ages[age * kept..][..kept]);
         }
         let remembered = std::iter::once(given.0).chain(pictures.iter().copied());
+        let list = remembered.clone().enumerate().flat_map(|(n, r)| {
+            let looks = r.looked_at.iter();
+            looks.map(move |l| {
+                let [x, y] = l.at.map(f32::from);
+                [x, y, n as f32, f32::from(l.places).ln()]
+            })
+        });
+        let mut list: Vec<[f32; 4]> = list.collect();
+        let listed = list.len();
         let remembered = (0..)
-            .map(|i| MEMORY + i * PLACES * KEPT / 4)
+            .map(|i| WHOLE_PICTURES + i * PLACES * KEPT / 4)
             .zip(remembered.map(|r| &r.places));
         let kept: Vec<_> = remembered.chain([(NOW, &view.coarse)]).collect();
         let (mut memory, mut placed) = (Vec::new(), Vec::new());
@@ -246,19 +337,25 @@ impl ObjectMemory {
             let tokens = r.pointer.iter().zip(age.iter().cycle());
             placed.extend(tokens.map(|(v, a)| v + a));
         }
-        let behind = grids as u32 * PLACES * KEPT / 4;
-        let tokens = (pointers.len() + 1) * TOKENS_EACH;
-        let count = [[grids as f32, tokens as f32, 0.0, 0.0]];
+        // Pointers come after the pictures, and stand for themselves.
+        let behind = listed as u32 * KEPT / 4;
+        list.resize(listed + (pointers.len() + 1) * TOKENS_EACH, [0.0; 4]);
+        let all = list.len();
+        let whole = PLACES as usize;
+        let count = [[all / whole, all % whole, listed / 1024, listed % 1024].map(|v| v as f32)];
         let inputs = [
             (MEMORY + behind, memory.as_chunks().0),
             (PLACED + behind, placed.as_chunks().0),
             (AGES, ages.as_chunks().0),
             (COUNT, &count),
+            (LIST, &list),
         ];
         let results = [(NOW, PLACES * GROUPS)];
-        // Pointers come after the pictures.
-        let parts = grids as u32 + 1;
-        let [coarse] = self.back.run_grids(&inputs, &kept, results, parts)?;
+        let keys = Keys {
+            count: all as u32,
+            room: KEYS,
+        };
+        let [coarse] = self.back.run_keys(&inputs, &kept, results, Some(keys))?;
         let fine = view.fine.clone();
         Ok(Studied { fine, coarse })
     }
@@ -328,13 +425,16 @@ fn look_back(l: &mut Layers, added: &[f32]) -> Option<()> {
         groups_out: KEPT / 4,
         weights: l.vectors(&places(KEPT as usize)),
         offsets: COUNT,
-        src: MEMORY,
+        src: WHOLE_PICTURES,
         plus: AGES,
-        dst: PLACED,
+        dst: MEMORY,
+        scores: PLACED,
         keys: PLACES,
+        from: WHOLE,
+        list: LIST,
         ..Step::default()
     };
-    l.steps.push((Kind::Place, s));
+    l.steps.push((Kind::Pick, s));
     for i in 0..4 {
         let name = format!("memory_attention.layers.{i}");
         let part = |p: &str| format!("{name}.{p}");
@@ -357,6 +457,8 @@ fn look_back(l: &mut Layers, added: &[f32]) -> Option<()> {
                     groups_out: GROUPS,
                     weights: turns,
                     keys: PLACES,
+                    from: WHOLE,
+                    list: LIST,
                     offsets,
                     dst,
                     ..Step::default()
@@ -374,6 +476,7 @@ fn look_back(l: &mut Layers, added: &[f32]) -> Option<()> {
                 offsets: count,
                 head: FITS,
                 together: grids * PARTS,
+                list: LIST,
                 dst: FOUND,
                 ..Step::default()
             };
@@ -489,6 +592,60 @@ mod tests {
         assert!(ObjectMemory::new(&ctx, b"\x02\0\0\0\0\0\0\0{}").is_none());
     }
 
+    #[test]
+    fn places_far_from_an_object_stand_for_others() {
+        let side = SIDE as usize;
+        // The first and last place that the object covers, along rows and columns.
+        for (object, most) in [
+            (Some([[20, 30], [25, 44]]), 1700),
+            (Some([[0, 0], [0, 0]]), 400),
+            (Some([[63, 63], [7, 9]]), 500),
+            (Some([[0, 0], [63, 63]]), 4096),
+            (None, 256),
+        ] {
+            let covers = |x: usize, y: usize| {
+                object
+                    .is_some_and(|[a, b]| (a[0]..=b[0]).contains(&x) && (a[1]..=b[1]).contains(&y))
+            };
+            let outline = (0..OUTLINE_SIDE * OUTLINE_SIDE).map(|i| {
+                let [x, y] = [i % OUTLINE_SIDE, i / OUTLINE_SIDE];
+                // Only one corner of each place is on the object.
+                let on = x % 4 == 3 && y % 4 == 0 && covers(x / 4, y / 4);
+                if on { 0.5 } else { -3.0 }
+            });
+            let looked_at = looks(&outline.collect::<Vec<_>>(), Some([4, 10]));
+            assert!(looked_at.len() <= most, "{}", looked_at.len());
+            assert!(looked_at.len().is_multiple_of(4));
+            let mut seen = vec![0; side * side];
+            for l in &looked_at {
+                let size = [(1, 1), (4, 2), (16, 4)]
+                    .into_iter()
+                    .find(|s| s.0 == l.places);
+                let size = size.unwrap().1;
+                let [x, y] = l.at.map(usize::from);
+                for (i, j) in (0..size * size).map(|n| (x + n % size, y + n / size)) {
+                    seen[j * side + i] += 1;
+                    let near = (0..side * side).filter(|n| covers(n % side, n / side));
+                    let away = near.map(|n| (n % side).abs_diff(i).max((n / side).abs_diff(j)));
+                    let away = away.min().unwrap_or(side);
+                    let largest = if away <= 4 {
+                        1
+                    } else if away <= 10 {
+                        2
+                    } else {
+                        4
+                    };
+                    assert!(size <= largest, "{x} {y}: {size}, {away} away");
+                }
+            }
+            assert!(seen.iter().all(|n| *n == 1));
+        }
+        assert_eq!(
+            looks(&[-1.0; OUTLINE_SIDE * OUTLINE_SIDE], None).len(),
+            side * side
+        );
+    }
+
     /// The numbers to compare with come from a separate program in double precision.
     #[test]
     fn it_remembers_as_the_network_was_trained_to() {
@@ -518,7 +675,8 @@ mod tests {
         let half: Vec<f32> = note.iter().map(|v| v * 0.5).collect();
         let ctx = Context::headless().unwrap();
         for (numbers, limit) in [(Numbers::of(&ctx.device), 0.03), (Numbers::Single, 0.002)] {
-            let m = ObjectMemory::with_numbers(&ctx, numbers, &file).unwrap();
+            let mut m = ObjectMemory::with_numbers(&ctx, numbers, &file).unwrap();
+            let usual = m.reach.take();
             let view = |t| Studied::of(&ctx, numbers, &fine, &view(t));
             let a = m.remember(&view(0.0), &disc(0.0), Some(&note), true);
             let b = m.remember(&view(0.2), &disc(0.0), None, false);
@@ -565,6 +723,26 @@ mod tests {
                 check("pointer", a.pointer[c], want);
             }
             check("presence", m.presence(&note), 0.61429);
+            // Places that stand for others find nearly the same.
+            m.reach = usual;
+            let a = m
+                .remember(&view(0.0), &disc(0.0), Some(&note), true)
+                .unwrap();
+            let c = m
+                .remember(&view(0.3), &disc(1.7), Some(&half), false)
+                .unwrap();
+            assert!(a.looked_at.len() < PLACES as usize / 2);
+            let few = m.recall(&view(0.5), (&a, 3), &[&b, &c], &[(&c, 1), (&b, 2)]);
+            let few = &few.unwrap().read(&ctx, numbers)[fine.len()..];
+            let off = out
+                .iter()
+                .zip(few)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>();
+            let all = out.iter().map(|v| v * v).sum::<f32>();
+            let off = (off / all).sqrt();
+            // Without their weights it would be 0.44.
+            assert!(off < 0.12, "{off}");
             let short = Studied::of(&ctx, numbers, &fine, &[0.0; 4]);
             let short = m.remember(&short, &disc(0.0), None, false);
             assert!(matches!(short, Err(GpuError::BadPixels)));
