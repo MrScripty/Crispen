@@ -653,6 +653,13 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.prism;
             (t.distance, t.smear, t.blur, t.center) = (0.06, 0.6, 0.004, [0.3, 0.6]);
         }),
+        Case::new("halos", |c| {
+            (c.halos.purple, c.halos.green) = (1.0, 0.6);
+            (c.halos.step, c.halos.keep) = (0.05, 0.3);
+        }),
+        Case::new("wide halos", |c| {
+            (c.halos.purple, c.halos.size, c.halos.step) = (0.8, 0.02, 0.0);
+        }),
         Case::new("gate", |c| {
             let t = &mut c.gate;
             (t.enabled, t.ratio, t.scale, t.round) = (true, 1.1, 0.8, 0.3);

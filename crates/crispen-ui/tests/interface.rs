@@ -871,6 +871,15 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     d.input.mouse = [1080.0, 800.0];
     d.input.wheel = -20.0;
     d.settle();
+    // Purple beside bright things goes.
+    d.drag([1060.0, 837.0], [1138.0, 837.0]);
+    d.settle();
+    d.shot("37d-halos");
+    let h = d.grade().halos;
+    assert!(h.is_active() && h.green == 0.0, "{h:?}");
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = 121.0 / 48.0;
+    d.settle();
     d.click(1144.0, 765.0);
     d.shot("37d-shapes");
     d.click(1144.0, 543.0);
@@ -879,6 +888,9 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     let g = d.grade().gate;
     assert!(g.enabled && g.ratio == 4.0 / 3.0, "{g:?}");
     // And a drawn sky, with more settings than fit at once.
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -20.0;
+    d.settle();
     d.click(1077.0, 958.0);
     d.click(1077.0, 928.0);
     d.settle();

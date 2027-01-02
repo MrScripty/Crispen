@@ -598,6 +598,9 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::SkyJoin => super::sky::join(q, src, p, x, y),
             Op::GateFill => super::gate::behind(src[0], p, x, y),
             Op::Gate => super::gate::gate(q, src, p, x, y),
+            Op::HaloPack => super::halos::pack(src[0], p, x, y),
+            Op::HaloEdge => super::halos::edge(src, x, y),
+            Op::HaloMend => super::halos::mend(src, p, x, y),
             Op::Prism => super::gate::prism(q, src[0], p, x, y),
             Op::Distort => {
                 let sheet = &plan.params[p.u[3] as usize..][..p.u[4] as usize];

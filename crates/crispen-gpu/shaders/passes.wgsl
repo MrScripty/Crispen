@@ -2439,6 +2439,47 @@ fn sky_join(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(timeline, front * (1.0 - shares) + over * shares), sky.a));
 }
 
+// Purple and green halos beside bright things. See `halos.rs`.
+fn halo_like(chroma: vec2<f32>, amounts: vec2<f32>) -> f32 {
+    let strong = length(chroma);
+    let way = chroma / max(strong, 1e-6);
+    let purple = ramp(0.643, 0.906, dot(way, vec2<f32>(0.8660254, 0.5))) * amounts.x;
+    let green = ramp(0.643, 0.906, dot(way, vec2<f32>(-0.70710678))) * amounts.y;
+    return max(purple, green) * ramp(0.01, 0.05, strong);
+}
+
+@compute @workgroup_size(8, 8)
+fn halo_pack(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let c = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    let y = dot(LUMA, c);
+    let clean = 1.0 - halo_like(c.br - y, A.f0.xy);
+    put(id, vec4<f32>((c.br - y) * clean, clean, y));
+}
+
+@compute @workgroup_size(8, 8)
+fn halo_edge(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let y = dot(LUMA, textureLoad(t0, vec2<i32>(id.xy), 0).rgb);
+    put(id, vec4<f32>(vec3<f32>(abs(y - soft(t1, id).a)), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn halo_mend(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let y = dot(LUMA, own.rgb);
+    let chroma = own.br - y;
+    let near = soft(t1, id);
+    let by_edge = ramp(0.125 * A.f0.z, 0.25 * A.f0.z, soft(t2, id).r);
+    let area = A.f0.w * ramp(0.4, 0.65, 1.0 - near.z);
+    let k = halo_like(chroma, A.f0.xy) * by_edge * (1.0 - area);
+    let mean = near.xy / max(near.z, 1e-3);
+    let less = min(length(chroma) / max(length(mean), 1e-6), 1.0);
+    let o = y + chroma + (mean * less - chroma) * k;
+    put(id, vec4<f32>(o.y, (y - LUMA.r * o.y - LUMA.b * o.x) / LUMA.g, o.x, own.a));
+}
+
 // Whether a value is over the least one. 0 takes everything.
 fn over_least(value: f32, least: f32) -> f32 {
     return select(1.0, clamp((value - least) * 10.0 + 0.5, 0.0, 1.0), least > 0.0);

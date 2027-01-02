@@ -3981,6 +3981,72 @@ fn only_edges_are_sharpened() {
 }
 
 #[test]
+fn purple_halos_go_and_purple_things_stay() {
+    // Bright sky behind a dark mast from x = 40 to 60, both grey-blue or brown, with a halo
+    // on the mast's side; and a violet wall with bright trim on the right.
+    const SKY: [f32; 3] = [0.72, 0.76, 0.84];
+    const MAST: [f32; 3] = [0.2, 0.17, 0.14];
+    const WALL: [f32; 3] = [0.45, 0.2, 0.6];
+    let scene = |halo: [f32; 3], x: u32| match x {
+        40..=42 | 58..=60 => std::array::from_fn(|c| MAST[c] + halo[c]),
+        43..=57 => MAST,
+        100..=139 => WALL,
+        _ => SKY,
+    };
+    let image = |halo| {
+        Image::from_fn(160, 90, |x, _| {
+            let [r, g, b] = scene(halo, x);
+            [r, g, b, 1.0]
+        })
+    };
+    let (purple, green) = ([0.2, 0.02, 0.3], [0.0, 0.2, 0.0]);
+    let luma = |p: [f32; 4]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    // How strong the color is that was not there.
+    let color = |p: [f32; 4], like: [f32; 3]| {
+        let y = [luma(p), luma([like[0], like[1], like[2], 1.0])];
+        (p[2] - y[0] - like[2] + y[1]).hypot(p[0] - y[0] - like[0] + y[1])
+    };
+    let set = |c: &mut Corrector| (c.halos.purple, c.halos.size) = (1.0, 0.045);
+    let src = image(purple);
+    let out = working(&edited(set), &src);
+    for x in [40, 41, 42, 58, 59, 60] {
+        let (before, after) = (src.at(x, 45), out.at(x, 45));
+        let left = color(after, MAST) / color(before, MAST);
+        assert!(left < 0.35, "{x}: {left} of the halo stays: {after:?}");
+        assert!((luma(after) - luma(before)).abs() < 1e-4);
+    }
+    for x in (0..38).chain(44..57).chain(63..97).chain(104..136) {
+        assert!(color(out.at(x, 45), scene([0.0; 3], x)) < 0.01, "{x}");
+    }
+    // The wall's rim is wider than a halo, until it is said that areas do not count.
+    let rim = |i: &Image| color(i.at(101, 45), WALL);
+    assert!(rim(&out) < 0.08, "{}", rim(&out));
+    let all = working(
+        &edited(|c| {
+            set(c);
+            c.halos.keep = 0.0;
+        }),
+        &src,
+    );
+    assert!(rim(&all) > 0.2, "{}", rim(&all));
+    // Each of the two colors on its own, and only beside strong edges.
+    let src = image(green);
+    assert_eq!(working(&edited(set), &src).at(41, 45), src.at(41, 45));
+    let set = |c: &mut Corrector| (c.halos.green, c.halos.size) = (1.0, 0.045);
+    let out = working(&edited(set), &src);
+    assert!(color(out.at(41, 45), MAST) < 0.35 * color(src.at(41, 45), MAST));
+    assert_eq!(out.at(120, 45), src.at(120, 45));
+    let weak = working(
+        &edited(|c| {
+            set(c);
+            c.halos.step = 1.0;
+        }),
+        &src,
+    );
+    assert_eq!(weak.at(41, 45), src.at(41, 45));
+}
+
+#[test]
 fn light_stays_the_same_in_a_node_with_its_own_color_space() {
     // Tools that mix light must read it with the curve of the node's space. The picture is
     // smooth, as signals between two pixels do depend on the curve.

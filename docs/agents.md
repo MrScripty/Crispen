@@ -151,6 +151,9 @@ crispen-rpc call get_exports
   `{"enabled": true, "ratio": 1.333, "fill": "picture"}`. Above a background: `{"enabled":
   true, "scale": 0.8, "color": [0.2, 0.2, 0.2], "shadow": 0.6}`.
 - `prism` spreads red and blue away from a `center`, and blurs: `{"distance": 0.02}`.
+- `halos` takes away the purple that lenses leave beside bright things: `{"purple": 1.0}`,
+  and `green` likewise. `size` is at least the width of the halos in picture heights. Areas of
+  such colors that are wider stay; set `keep` to 0 where halos meet, as between twigs.
 - `sky` puts another sky where the node's key is. Select the sky first: `select_object` for
   any sky, or `pick_qualifier` with `3d` for an even one, and look at the `matte`. Then
   either `{"kind": "picture", "path": "/skies/evening.exr"}` or a drawn one: `{"kind":
