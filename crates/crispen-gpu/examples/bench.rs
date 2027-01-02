@@ -147,6 +147,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("distort, ripples", |c| {
             c.distort.kind = DistortKind::Ripples
         }),
+        ("distort, a line", |c| {
+            c.distort.pins = [0.1, 0.9]
+                .map(|x| DistortPin {
+                    from: [x, 0.5],
+                    to: [x, 0.4],
+                    joined: x > 0.5,
+                })
+                .to_vec();
+        }),
         ("distort, 8 pins", |c| {
             c.distort.pins = (0..8)
                 .map(|i| {
@@ -154,6 +163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     DistortPin {
                         from: [at[0], 0.45],
                         to: at,
+                        joined: false,
                     }
                 })
                 .collect();

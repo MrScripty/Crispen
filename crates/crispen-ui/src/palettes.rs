@@ -4978,9 +4978,13 @@ fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
     if ui.button_if(row.column(1, 2, 6.0), "Remove all pins", !d.pins.is_empty()) {
         d.pins.clear();
     }
+    if d.pins.iter().any(|p| p.joined) {
+        ui.check(r.take_top(24.0), "Round lines", &mut d.round);
+    }
     for line in [
         "Drag in the picture to pull it. A click holds a place,",
-        "and a right click removes a pin.",
+        "Shift joins it to the last one by a line, and a right",
+        "click removes it.",
     ] {
         ui.note(r.take_top(18.0), line, Align::Left);
     }

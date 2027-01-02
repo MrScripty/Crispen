@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crispen::core::bands::FalseColor;
-use crispen::core::engine::distort::{pulled, sheet};
+use crispen::core::engine::distort::{between, pulled, sheet};
 use crispen::core::engine::point::segment_distance;
 #[cfg(feature = "objects")]
 use crispen::core::grade::ObjectPoint;
@@ -845,6 +845,18 @@ impl App {
             drag_sun(ui, "distort", image, &mut d.center, [-1.0, 2.0]);
         }
         let screen = |q: [f32; 2]| [image.x + q[0] * image.w, image.y + q[1] * image.h];
+        for i in (1..d.pins.len()).filter(|&i| d.pins[i].joined) {
+            let mut part = between(&d.pins, i, d.round, 16);
+            part.insert(0, d.pins[i - 1].clone());
+            part.push(d.pins[i].clone());
+            let places = |of: fn(&DistortPin) -> [f32; 2]| -> Vec<_> {
+                part.iter().map(|p| screen(of(p))).collect()
+            };
+            let (from, to) = (places(|p| p.from), places(|p| p.to));
+            ui.d.polyline(&from, 1.0, [ACCENT[0], ACCENT[1], ACCENT[2], 0.5]);
+            ui.d.polyline(&to, 3.0, [0.0, 0.0, 0.0, 0.35]);
+            ui.d.polyline(&to, 1.6, ACCENT);
+        }
         let mut remove = None;
         for (i, pin) in d.pins.iter_mut().enumerate() {
             let (from, to) = (screen(pin.from), screen(pin.to));
@@ -866,7 +878,11 @@ impl App {
             ui.dot(to, ACCENT, res.hover || res.held);
         }
         if let Some(i) = remove {
-            d.pins.remove(i);
+            let gone = d.pins.remove(i);
+            // What followed the first pin of a line begins it now.
+            if let Some(next) = d.pins.get_mut(i).filter(|_| !gone.joined) {
+                next.joined = false;
+            }
         } else if d.pins.len() < Distort::MAX_PINS && !ui.i.mods.alt {
             // The new pin is the one that the rest of this drag moves.
             let new = id(("distort pin", d.pins.len()));
@@ -878,7 +894,8 @@ impl App {
                 let wide = image.w / image.h;
                 let [x, y] = pulled(&sheet(d, wide), [to[0] * wide, to[1]]);
                 let from = [x / wide, y].map(|v| v.clamp(-1.0, 2.0));
-                d.pins.push(DistortPin { from, to });
+                let joined = ui.i.mods.shift && !d.pins.is_empty();
+                d.pins.push(DistortPin { from, to, joined });
             }
         }
         if next != shown {

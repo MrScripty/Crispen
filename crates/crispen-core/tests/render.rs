@@ -3560,7 +3560,11 @@ fn a_warp_pulls_the_picture_by_its_pins() {
         [v, v, v, 1.0]
     });
     let render = |f: &dyn Fn(&mut Distort)| srgb(&edited(|c| f(&mut c.distort)), &src);
-    let pin = |from, to| DistortPin { from, to };
+    let pin = |from, to| DistortPin {
+        from,
+        to,
+        joined: false,
+    };
     let out = render(&|w| {
         w.pins = vec![pin([0.4, 0.5], [0.45, 0.3]), pin([0.75, 0.5], [0.75, 0.5])];
     });
@@ -3576,6 +3580,64 @@ fn a_warp_pulls_the_picture_by_its_pins() {
     let mut many = edited(|c| c.distort.pins = vec![DistortPin::default(); Distort::MAX_PINS + 1]);
     let refused = many.corrector_mut(1).unwrap().normalize().unwrap_err();
     assert!(refused.to_string().contains("pins"), "{refused}");
+}
+
+#[test]
+fn a_warp_pulls_the_picture_along_lines() {
+    // Dark above y = 90 and bright below, with a vertical step at x = 250.
+    let src = Image::from_fn(320, 180, |x, y| {
+        let v = if y < 90 { 0.2 } else { 0.7 };
+        [v, if x < 250 { 0.2 } else { 0.7 }, 0.0, 1.0]
+    });
+    let pin = |from, to, joined| DistortPin { from, to, joined };
+    let edge = |i: &Image, x: u32| (0..180).position(|y| i.at(x, y)[0] > 0.45).unwrap();
+    let render = |f: &dyn Fn(&mut Distort)| srgb(&edited(|c| f(&mut c.distort)), &src);
+    // The edge goes up by a tenth between x = 64 and 192.
+    let ends = |joined| {
+        vec![
+            pin([0.2, 0.5], [0.2, 0.4], false),
+            pin([0.6, 0.5], [0.6, 0.4], joined),
+        ]
+    };
+    let line = render(&|w| w.pins = ends(true));
+    for x in (66..190).step_by(4) {
+        assert!(
+            (71..=73).contains(&edge(&line, x)),
+            "{x}: {}",
+            edge(&line, x)
+        );
+    }
+    // A line that stays holds what is on it all the way.
+    let hold = |joined| {
+        let mut pins = ends(true);
+        pins.push(pin([0.78, 0.1], [0.78, 0.1], false));
+        pins.push(pin([0.78, 0.9], [0.78, 0.9], joined));
+        render(&move |w| w.pins = pins.clone())
+    };
+    let step = |i: &Image, y: u32| (200..320).position(|x| i.at(x, y)[1] > 0.45).unwrap() + 200;
+    let held = hold(true);
+    for y in (20..160).step_by(5) {
+        assert!(
+            (249..=251).contains(&step(&held, y)),
+            "{y}: {}",
+            step(&held, y)
+        );
+    }
+    assert!((edge(&held, 249) as i32 - 90).abs() <= 1);
+    assert!((edge(&hold(false), 249) as i32 - 90).abs() > 1);
+    // A round line bends through its pins; one with corners is straight between them.
+    let bow = |round| {
+        render(&move |w| {
+            w.round = round;
+            w.pins = [(0.2, 0.5), (0.5, 0.35), (0.8, 0.5)]
+                .map(|(x, y)| pin([x, 0.5], [x, y], x > 0.3))
+                .to_vec();
+        })
+    };
+    let (round, corners) = (bow(true), bow(false));
+    assert!(edge(&round, 160).abs_diff(63) <= 1 && edge(&corners, 160).abs_diff(63) <= 1);
+    assert!(edge(&corners, 112).abs_diff(76) <= 2);
+    assert!(edge(&round, 112) + 1 < edge(&corners, 112));
 }
 
 #[test]

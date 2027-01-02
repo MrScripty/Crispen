@@ -607,7 +607,11 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.distort;
             (t.kind, t.amount, t.size) = (DistortKind::Bulge, -0.9, 0.6);
             t.pins = [([0.4, 0.5], [0.45, 0.4]), ([0.7, 0.6], [0.7, 0.6])]
-                .map(|(from, to)| DistortPin { from, to })
+                .map(|(from, to)| DistortPin {
+                    from,
+                    to,
+                    joined: false,
+                })
                 .to_vec();
         }),
         Case::new("distort, twirl", |c| {
@@ -1102,6 +1106,21 @@ fn every_tool_matches_the_reference() {
             })
             .to_vec();
     }));
+    let mut line = Case::new("distort, a round line", |c| {
+        let t = &mut c.distort;
+        t.round = true;
+        t.pins = [0.2, 0.5, 0.8]
+            .map(|x| DistortPin {
+                from: [x, 0.5],
+                to: [x, 0.6 - 0.3 * x],
+                joined: x > 0.3,
+            })
+            .to_vec();
+    });
+    // Logarithms of graphics cards are less exact, and it adds up dozens of them. A few
+    // thousandths of a pixel show at hard edges.
+    line.tolerance = 4e-3;
+    cases.push(line);
     let mut patch = Case::new("node sizing", |c| {
         (c.sizing.pan, c.sizing.zoom, c.sizing.flip_x) = (0.2, 1.2, true);
         c.primaries.gain.master = 1.1;

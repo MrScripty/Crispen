@@ -1071,6 +1071,29 @@ fn a_picture_is_pulled_by_pins_in_the_viewer() {
     d.frame();
     let pins = d.grade().distort.pins;
     assert!(pins.len() == 2 && pins[0].from == pins[0].to, "{pins:?}");
+    // Shift draws lines on from the last pin.
+    d.input.mods.shift = true;
+    d.click(700.0, 380.0);
+    d.click(820.0, 330.0);
+    d.input.mods.shift = false;
+    d.settle();
+    d.shot("38b-lines");
+    let pins = d.grade().distort.pins;
+    assert_eq!(
+        pins.iter().map(|p| p.joined).collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+    // Without its first pin the rest stays a line.
+    d.input.mouse = [700.0, 250.0];
+    d.frame();
+    d.button(1, true);
+    d.button(1, false);
+    d.frame();
+    let pins = d.grade().distort.pins;
+    assert_eq!(
+        pins.iter().map(|p| p.joined).collect::<Vec<_>>(),
+        [false, false, true]
+    );
 }
 
 #[test]
