@@ -230,6 +230,7 @@ pub enum Op {
     SkyDraw,
     SkyShare,
     SkyGain,
+    SkyGaps,
     SkyJoin,
     /// What lies behind the opening of a gate, and the picture in it. See `gate.rs`.
     GateFill,
@@ -2530,14 +2531,14 @@ impl<'a> Builder<'a> {
     }
 
     /// Put a graded sky, with the key in alpha, behind what stands before it.
-    fn join_sky(&mut self, s: &Sky, node: u32, picture: TexId, sky: TexId) -> TexId {
+    fn join_sky(&mut self, s: &Sky, node: u32, picture: TexId, mut sky: TexId) -> TexId {
         let size = self.size();
         let clean = s.clean.clamp(0.0, 1.0);
         let adapts = s.match_color > 0.0 || s.match_light > 0.0;
         let (mut old, mut gain) = (picture, None);
-        if clean > 0.0 || adapts {
+        if clean > 0.0 || adapts || s.gaps > 0.0 {
             let light = self.pass(Op::SkyShare, &[picture, sky], size, &[node], &[]);
-            if clean > 0.0 {
+            if clean > 0.0 || s.gaps > 0.0 {
                 // The sky close by, or what there is farther away.
                 let (small, sigma) = self.reduced(light, self.pixels(0.02).max(1.0));
                 let near = self.mean_of(small, sigma, 0);
@@ -2545,6 +2546,12 @@ impl<'a> Builder<'a> {
                 let far = self.mean_of(small, sigma, 0);
                 let size = self.textures[near];
                 old = self.pass(Op::Lerp, &[near, far], size, &[], &[0.02]);
+            }
+            if s.gaps > 0.0 {
+                let (small, sigma) = self.reduced(sky, self.pixels(0.5 * s.gaps).max(1.0));
+                let around = self.mean_of(small, sigma, 0);
+                let inputs = [picture, sky, old, around];
+                sky = self.pass(Op::SkyGaps, &inputs, self.size(), &[node], &[]);
             }
             if adapts {
                 let new = self.pass(Op::SkyShare, &[sky, sky], size, &[node], &[]);

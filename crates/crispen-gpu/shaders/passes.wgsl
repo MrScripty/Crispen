@@ -2411,6 +2411,21 @@ fn sky_share(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(light, 1.0) * weight);
 }
 
+@compute @workgroup_size(8, 8)
+fn sky_gaps(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    var sky = textureLoad(t1, p, 0);
+    let old = soft(t2, id);
+    if old.a >= 1e-6 {
+        let light = decode(tf(A.u0.x + N_TL_TF), textureLoad(t0, p, 0).rgb);
+        let apart = abs(light / max(old.rgb / old.a, vec3<f32>(1e-4)) - 1.0);
+        let same = 1.0 - ramp(0.06, 0.3, max(max(apart.r, apart.g), apart.b));
+        sky.a = max(sky.a, same * ramp(0.02, 0.1, soft(t3, id).a));
+    }
+    put(id, sky);
+}
+
 fn sky_change(before: vec4<f32>, after: vec4<f32>) -> vec3<f32> {
     if before.a < 1e-6 || after.a < 1e-6 { return vec3<f32>(1.0); }
     let old = max(before.rgb / before.a, vec3<f32>(1e-4));

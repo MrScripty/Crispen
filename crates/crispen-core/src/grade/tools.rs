@@ -2893,6 +2893,10 @@ params! {
         /// 0..1, how much of the old sky's light is taken out of edges that it shines
         /// through, such as hair and leaves.
         clean: f32 = 1.0,
+        /// How far from the key's edge, in picture heights, things count as sky that have
+        /// its color, such as gaps between leaves. Far from it, water may have that color
+        /// as well. 0 takes the key as it is.
+        gaps: f32 = 0.02,
         /// 0..1, how much the color and the brightness of what stands before the sky change
         /// as the sky does.
         match_color: f32 = 0.0,

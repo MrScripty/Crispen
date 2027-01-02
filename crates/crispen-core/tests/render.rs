@@ -4625,6 +4625,46 @@ fn what_stands_before_a_sky_changes_as_its_light_does() {
 }
 
 #[test]
+fn gaps_with_the_color_of_the_old_sky_count_as_sky() {
+    // A dark tree below the key's edge, with gaps near to it and far away, and water that
+    // is a little darker than the sky.
+    let gaps = [[40, 50], [60, 55]];
+    let src = Image::from_fn(160, 90, |x, y| {
+        let gap = gaps
+            .iter()
+            .any(|[a, b]| x.abs_diff(*a) < 3 && y.abs_diff(*b) < 3);
+        let v = match (x, y) {
+            (_, 0..45) => 0.5,
+            _ if gap => 0.5,
+            (0..80, _) => 0.05,
+            _ => 0.3,
+        };
+        [v, v, v, 1.0]
+    });
+    let sky = Image::from_fn(160, 90, |_, _| [0.1, 0.1, 0.4, 1.0]);
+    let render = |gaps| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            c.windows = vec![upper_half()];
+            c.sky.gaps = gaps;
+        });
+        let o = with_sky(&g, &src, Some(&sky), 0, None).unwrap();
+        move |x, y| o.at(x, y)[2]
+    };
+    let is = |got: f32, want: f32| assert!((got - want).abs() < 2e-3, "{got} {want}");
+    let off = render(0.0);
+    is(off(40, 50), 0.5);
+    let near = render(0.1);
+    is(near(40, 50), 0.4);
+    // Beyond the reach, and where the color differs, all stays.
+    is(near(60, 55), 0.5);
+    is(near(20, 50), 0.05);
+    is(near(120, 50), 0.3);
+    is(near(40, 20), 0.4);
+    is(render(0.2)(60, 55), 0.4);
+}
+
+#[test]
 fn light_comes_from_the_sky_close_by() {
     let src = Image::from_fn(320, 180, |_, y| {
         let v = if y < 90 { 0.4 } else { 0.1 };

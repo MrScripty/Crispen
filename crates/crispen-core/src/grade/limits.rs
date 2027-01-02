@@ -280,6 +280,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("sky.sun", 0.0, 1000.0),
     ("sky.sun_center", -4.0, 5.0),
     ("sky.sun_size", 0.001, 1.0),
+    ("sky.gaps", 0.0, 0.2),
     ("sky.*", 0.0, 1.0),
     ("distort.amount", -4.0, 4.0),
     ("distort.center", -1.0, 2.0),
