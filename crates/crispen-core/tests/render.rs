@@ -5,7 +5,7 @@ use crispen_core::color::transfer::decode_rgb;
 use crispen_core::color::{Aces1Peak, Aces2Limit, ColorSpace, Transfer};
 use crispen_core::engine::cpu;
 use crispen_core::engine::plan::{
-    EffectCall, EffectError, EffectHost, EffectInput, NoEffects, plan,
+    EffectCall, EffectError, EffectHost, EffectInput, NoEffects, Plan, plan,
 };
 use crispen_core::grade::graph::Effect;
 use crispen_core::grade::*;
@@ -1608,8 +1608,12 @@ fn dirt_goes_and_moving_detail_stays() {
     assert!(off(10..60, 60..130) < 0.02, "background");
 }
 
-/// A frame of `scene` graded with `g`, in the display's encoding.
-fn of_clip(g: &NodeGraph, size: [u32; 2], frame: u32, scene: impl Fn(u32) -> Image) -> Image {
+/// Steps for a frame of a clip graded with `g`.
+fn passes_of_clip(g: &NodeGraph, size: [u32; 2], frame: u32) -> usize {
+    plan_of_clip(g, size, frame).passes.len()
+}
+
+fn plan_of_clip(g: &NodeGraph, size: [u32; 2], frame: u32) -> Plan {
     let rq = RenderRequest {
         reach: &[],
         graphs: &[g],
@@ -1632,7 +1636,12 @@ fn of_clip(g: &NodeGraph, size: [u32; 2], frame: u32, scene: impl Fn(u32) -> Ima
         view: View::Final,
         keep_timeline: false,
     };
-    let p = plan(&rq).unwrap();
+    plan(&rq).unwrap()
+}
+
+/// A frame of `scene` graded with `g`, in the display's encoding.
+fn of_clip(g: &NodeGraph, size: [u32; 2], frame: u32, scene: impl Fn(u32) -> Image) -> Image {
+    let p = plan_of_clip(g, size, frame);
     let frames: Vec<Image> = p.sources.iter().map(|s| scene(s.frame)).collect();
     cpu::render_with(&p, &frames.iter().collect::<Vec<_>>(), &mut NoEffects).unwrap()
 }
@@ -1686,6 +1695,137 @@ fn motion_blur_matches_a_long_exposure() {
             assert!((out.at(x, y)[1] - still.at(x, y)[1]).abs() < 2e-3);
         }
     }
+}
+
+/// A light square on grey that moves 20 pixels a frame.
+fn passing(frame: u32) -> Image {
+    Image::from_fn(200, 100, |x, y| {
+        let there = (20 * frame..20 * frame + 10).contains(&x) && (40..50).contains(&y);
+        let c = if there { 0.9 } else { 0.3 };
+        [c, c, if there { 0.2 } else { c }, 1.0]
+    })
+}
+
+#[test]
+fn other_frames_show_as_trails_and_smears() {
+    let t = Transfer::Srgb;
+    let shown = |edit: &dyn Fn(&mut Trails), frame: u32, at: [u32; 2]| {
+        let g = edited(|c| edit(&mut c.trails));
+        let out = of_clip(&g, [200, 100], frame, passing);
+        t.decode(out.at(at[0], at[1])[1])
+    };
+    let [grey, light] = [0.3, 0.9].map(|v| t.decode(v));
+    let near = |got: f32, want: f32| assert!((got - want).abs() < 2e-3, "{got} {want}");
+    // Three copies with half of the one before them, as the mean of all.
+    let trails = |t: &mut Trails| (t.kind, t.frames, t.fade) = (TrailKind::Trails, 3, 0.5);
+    let all = 1.0 + 0.5 + 0.25 + 0.125;
+    for (x, share) in [
+        (105, 1.0),
+        (85, 0.5),
+        (65, 0.25),
+        (45, 0.125),
+        (25, 0.0),
+        (125, 0.0),
+    ] {
+        near(
+            shown(&trails, 5, [x, 45]),
+            grey + (light - grey) * share / all,
+        );
+    }
+    // There are only two frames before the third.
+    near(
+        shown(&trails, 2, [5, 45]),
+        grey + (light - grey) * 0.25 / 1.75,
+    );
+    let lighter = |t: &mut Trails| {
+        trails(t);
+        t.blend = TrailBlend::Lighter;
+    };
+    near(shown(&lighter, 5, [105, 45]), light);
+    near(shown(&lighter, 5, [85, 45]), light * 0.5);
+    near(shown(&lighter, 5, [25, 45]), grey);
+    let darker = |t: &mut Trails| {
+        trails(t);
+        t.blend = TrailBlend::Darker;
+    };
+    near(shown(&darker, 5, [105, 45]), light + (grey - light) * 0.5);
+    near(shown(&darker, 5, [85, 45]), grey);
+    // Only what is brighter, or has a color, is taken from other frames.
+    for bright in [true, false] {
+        let only = |t: &mut Trails| {
+            (t.kind, t.frames) = (TrailKind::Smear, 2);
+            match bright {
+                true => t.brighter = 0.4,
+                false => t.colorful = 0.5,
+            }
+        };
+        near(shown(&only, 5, [105, 45]), light);
+        for x in [65, 85, 125, 145] {
+            near(shown(&only, 5, [x, 45]), (grey + light) * 0.5);
+        }
+        near(shown(&only, 5, [45, 45]), grey);
+    }
+    let smear = |t: &mut Trails| (t.kind, t.frames) = (TrailKind::Smear, 2);
+    near(shown(&smear, 5, [145, 45]), grey + (light - grey) / 5.0);
+}
+
+#[test]
+fn copies_of_one_frame_are_moved_and_turned() {
+    let copies = |edit: &dyn Fn(&mut Trails)| {
+        let g = edited(|c| {
+            let t = &mut c.trails;
+            (t.kind, t.frames, t.fade, t.same_frame) = (TrailKind::Trails, 2, 1.0, true);
+            t.blend = TrailBlend::Lighter;
+            edit(t);
+        });
+        // The square is right of the middle, which is at 100, 50.
+        let out = of_clip(&g, [200, 100], 7, |_| passing(7));
+        move |x: u32, y: u32| out.at(x, y)[1] > 0.8
+    };
+    let up = copies(&|t| (t.pan, t.pan_angle) = (0.15, 90.0));
+    for (y, there) in [(45, true), (30, true), (15, true), (37, false), (60, false)] {
+        assert_eq!(up(145, y), there, "{y}");
+    }
+    // Clockwise and around the middle: from the right to below it, then to the left.
+    let turned = copies(&|t| t.turn = 90.0);
+    assert!(turned(145, 45) && turned(105, 95) && turned(55, 55));
+    assert!(!turned(95, 5) && !turned(55, 45));
+    let wide = copies(&|t| t.zoom = 1.4);
+    assert!(wide(163, 43) && wide(188, 40) && !wide(188, 60));
+}
+
+#[test]
+fn stop_motion_holds_a_picture_and_keeps_the_nodes_before_it() {
+    let mut g = NodeGraph::default();
+    g.corrector_mut(1).unwrap().motion_blur.shutter = 1.0;
+    let steps = g.insert_after(1, Corrector::default()).unwrap();
+    let t = &mut g.corrector_mut(steps).unwrap().trails;
+    (t.kind, t.frames) = (TrailKind::Steps, 4);
+    let size = [200, 100];
+    let blurred = edited(|c| c.motion_blur.shutter = 1.0);
+    for (frame, held) in [(4, 4), (5, 4), (7, 4), (8, 8)] {
+        let (a, b) = (
+            of_clip(&g, size, frame, passing),
+            of_clip(&blurred, size, held, passing),
+        );
+        let off = a
+            .pixels
+            .iter()
+            .zip(&b.pixels)
+            .map(|(a, b)| (a[1] - b[1]).abs());
+        let off = off.fold(0.0, f32::max);
+        assert!(off < 2e-3, "{frame}: {off}");
+    }
+    // What nobody sees of the frame itself is not worked out.
+    let count = |frame: u32| {
+        let count = |g: &NodeGraph| passes_of_clip(g, size, frame);
+        (count(&g), count(&blurred))
+    };
+    let ((here, alone), (held, _)) = (count(4), count(5));
+    assert!(
+        held <= here + 1 && here <= alone + 2,
+        "{held} {here} {alone}"
+    );
 }
 
 #[test]

@@ -590,6 +590,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             }
             Op::Paint => super::stylize::paint(src[0], p, x, y),
             Op::Stylize => super::stylize::stylize(&src, p, x, y),
+            Op::Trail => super::trails::trail(q, src, p, x, y),
             Op::Distort => {
                 let sheet = &plan.params[p.u[3] as usize..][..p.u[4] as usize];
                 super::distort::distort(src[0], p, sheet, [site.x, site.y])

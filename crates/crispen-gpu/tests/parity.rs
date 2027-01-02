@@ -1505,6 +1505,72 @@ fn plan_of_nothing(w: u32, h: u32) -> crispen_core::engine::plan::Plan {
     .unwrap()
 }
 
+/// A frame of a noisy pattern that moves, with a speck on one frame.
+fn moving(f: u32) -> Image {
+    Image::from_fn(200, 120, |x, y| {
+        let u = x as f32 + 2.7 * f as f32;
+        let v = y as f32;
+        let c = 0.45 + 0.12 * (u * 0.31).sin() + 0.1 * (v * 0.23 + u * 0.11).cos();
+        let n = ((x * 73 + y * 151 + f * 41) % 17) as f32 / 17.0 - 0.5;
+        if f == 4 && x.abs_diff(60) < 3 && y.abs_diff(50) < 4 {
+            return [0.95, 0.95, 0.9, 1.0];
+        }
+        [c + n * 0.03, c * 0.8 - n * 0.02, c * 0.6 + n * 0.02, 1.0]
+    })
+}
+
+/// How many of 24000 pixels of frame 4 differ between the GPU and the CPU.
+fn differing_pixels(
+    r: &mut Renderer,
+    g: &NodeGraph,
+    reach: &[crispen_core::engine::plan::EffectReach],
+    effects: &mut impl crispen_gpu::GpuEffects,
+) -> usize {
+    let rq = RenderRequest {
+        reach,
+        graphs: &[g],
+        luts: &LutLibrary::default(),
+        source_size: [200, 120],
+        output_size: [200, 120],
+        source_space: ColorSpace::SRGB,
+        timeline: ColorSpace::DAVINCI,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        dead: &[],
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer: None,
+        blanking: None,
+        mattes: &Default::default(),
+        masks: &NoMasks,
+        frame: 4,
+        frames: 6,
+        view: View::Final,
+        keep_timeline: false,
+    };
+    let p = plan(&rq).unwrap();
+    assert!(p.sources.len() <= 6, "frame 6 does not exist");
+    let images: Vec<Image> = p.sources.iter().map(|s| moving(s.frame)).collect();
+    let want = cpu::render_with(&p, &images.iter().collect::<Vec<_>>(), effects).unwrap();
+    let sources: Vec<_> = images
+        .iter()
+        .map(|i| r.upload(200, 120, Pixels::F32(&i.pixels)).unwrap())
+        .collect();
+    let frame = r
+        .render_with(&p, &sources.iter().collect::<Vec<_>>(), effects)
+        .unwrap();
+    let got = r.read(&frame).unwrap();
+    // Two motions can fit equally well, and rounding then decides.
+    let far = |(a, b): (&[f32; 4], &[f32; 4])| {
+        (0..4).any(|c| a[c].is_nan() || (a[c] - b[c]).abs() >= 5e-4)
+    };
+    want.pixels
+        .iter()
+        .zip(&got.pixels)
+        .filter(|p| far(*p))
+        .count()
+}
+
 #[test]
 fn several_frames_and_effects_match_the_cpu() {
     use crispen_core::engine::plan::{
@@ -1547,61 +1613,46 @@ fn several_frames_and_effects_match_the_cpu() {
         effect: Effect::default(),
         frames: vec![3, 5],
     }];
-    let picture = |f: u32| {
-        Image::from_fn(200, 120, |x, y| {
-            let u = x as f32 + 2.7 * f as f32;
-            let v = y as f32;
-            let c = 0.45 + 0.12 * (u * 0.31).sin() + 0.1 * (v * 0.23 + u * 0.11).cos();
-            let n = ((x * 73 + y * 151 + f * 41) % 17) as f32 / 17.0 - 0.5;
-            if f == 4 && x.abs_diff(60) < 3 && y.abs_diff(50) < 4 {
-                return [0.95, 0.95, 0.9, 1.0];
-            }
-            [c + n * 0.03, c * 0.8 - n * 0.02, c * 0.6 + n * 0.02, 1.0]
-        })
-    };
-    let rq = RenderRequest {
-        reach: &reach,
-        graphs: &[&g],
-        luts: &LutLibrary::default(),
-        source_size: [200, 120],
-        output_size: [200, 120],
-        source_space: ColorSpace::SRGB,
-        timeline: ColorSpace::DAVINCI,
-        output: &OutputTransform::default(),
-        output_lut: None,
-        dead: &[],
-        lens: Lens::default(),
-        sizing: Sizing::default(),
-        stabilizer: None,
-        blanking: None,
-        mattes: &Default::default(),
-        masks: &NoMasks,
-        frame: 4,
-        frames: 6,
-        view: View::Final,
-        keep_timeline: false,
-    };
-    let p = plan(&rq).unwrap();
-    assert_eq!(p.sources.len(), 6, "frame 6 does not exist");
-    let images: Vec<Image> = p.sources.iter().map(|s| picture(s.frame)).collect();
-    let want = cpu::render_with(&p, &images.iter().collect::<Vec<_>>(), &mut Swap).unwrap();
-    let sources: Vec<_> = images
-        .iter()
-        .map(|i| r.upload(200, 120, Pixels::F32(&i.pixels)).unwrap())
-        .collect();
-    let frame = r
-        .render_with(&p, &sources.iter().collect::<Vec<_>>(), &mut Swap)
-        .unwrap();
-    let got = r.read(&frame).unwrap();
-    // Two motions can fit equally well, and rounding then decides.
-    let far = |(a, b): (&[f32; 4], &[f32; 4])| {
-        (0..4).any(|c| a[c].is_nan() || (a[c] - b[c]).abs() >= 5e-4)
-    };
-    let differing = want
-        .pixels
-        .iter()
-        .zip(&got.pixels)
-        .filter(|p| far(*p))
-        .count();
+    let differing = differing_pixels(&mut r, &g, &reach, &mut Swap);
     assert!(differing < 240, "{differing} of 24000 pixels differ");
+}
+
+#[test]
+fn effects_across_time_match_the_cpu() {
+    struct None;
+    impl crispen_gpu::GpuEffects for None {}
+    impl crispen_core::engine::plan::EffectHost for None {
+        fn run(
+            &mut self,
+            _: &crispen_core::engine::plan::EffectCall,
+            _: crispen_core::engine::plan::EffectInput,
+        ) -> Result<Image, crispen_core::engine::plan::EffectError> {
+            unreachable!("there are no effects")
+        }
+    }
+    let Some(mut r) = renderer() else { return };
+    let moved = Trails {
+        frames: 3,
+        pan: 0.05,
+        pan_angle: 30.0,
+        zoom: 1.1,
+        turn: 12.0,
+        ..Trails::default()
+    };
+    for kind in TrailKind::ALL {
+        for blend in TrailBlend::ALL {
+            for least in [0.0, 0.35] {
+                let mut g = NodeGraph::default();
+                g.corrector_mut(1).unwrap().trails = Trails {
+                    kind,
+                    blend,
+                    brighter: least,
+                    colorful: least,
+                    ..moved
+                };
+                let differing = differing_pixels(&mut r, &g, &[], &mut None);
+                assert!(differing < 10, "{kind:?} {blend:?} {least}: {differing}");
+            }
+        }
+    }
 }

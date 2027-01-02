@@ -12,7 +12,8 @@ use crispen::core::grade::{
     MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
     NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays, Reflections,
     RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize,
-    StylizeKind, Texture, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    StylizeKind, Texture, TrailBlend, TrailKind, Trails, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2261,8 +2262,8 @@ impl App {
         if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
             c.dehaze.color = [0.0; 3];
         }
-        // Three headings, twelve rows and what lies between them, and the last tool.
-        let height = 3.0 * 22.0 + 12.0 * 24.0 + 3.0 * 3.0 + STYLIZE_HEIGHT;
+        // Three headings, twelve rows and what lies between them, and the last tools.
+        let height = 3.0 * 22.0 + 12.0 * 24.0 + 4.0 * 3.0 + STYLIZE_HEIGHT + TRAILS_HEIGHT;
         let offset = ui.scroll("effects", right, height);
         ui.d.push_clip(right);
         let shown = if height > right.h { 8.0 } else { 0.0 };
@@ -2424,7 +2425,9 @@ impl App {
             ui.field(cell, label, &format!("lens_blur.tilt_{name}"), v, &n);
         }
         right.take_top(3.0);
-        stylize(ui, right, &mut c.stylize);
+        stylize(ui, right.take_top(STYLIZE_HEIGHT), &mut c.stylize);
+        right.take_top(3.0);
+        trails(ui, right, &mut c.trails);
         ui.d.pop_clip();
     }
 
@@ -4193,6 +4196,125 @@ fn stylize(ui: &mut Ui, mut r: Rect, t: &mut Stylize) {
     if t.kind != K::Scanlines {
         ui.check(right, "In color", &mut t.colored);
     }
+}
+
+const ACROSS_TIME: [(&str, TrailKind); 4] = [
+    ("No other frames", TrailKind::None),
+    ("Trails", TrailKind::Trails),
+    ("Smear", TrailKind::Smear),
+    ("Stop motion", TrailKind::Steps),
+];
+const TRAIL_BLENDS: [(&str, TrailBlend); 3] = [
+    ("Mixed", TrailBlend::Mix),
+    ("Lighter wins", TrailBlend::Lighter),
+    ("Darker wins", TrailBlend::Darker),
+];
+/// A heading and six rows.
+const TRAILS_HEIGHT: f32 = 22.0 + 6.0 * 24.0;
+
+fn trails(ui: &mut Ui, mut r: Rect, t: &mut Trails) {
+    use TrailKind as K;
+    if heading(ui, r.take_top(22.0), "Across time", "trails") {
+        *t = Trails::default();
+    }
+    let now = ACROSS_TIME.iter().position(|k| k.1 == t.kind).unwrap_or(0);
+    let names = || ACROSS_TIME.map(|k| k.0.to_owned()).to_vec();
+    let mut row = r.take_top(24.0);
+    if matches!(t.kind, K::Trails | K::Smear) {
+        let blend = TRAIL_BLENDS.iter().position(|b| b.1 == t.blend);
+        let blend = blend.unwrap_or(0);
+        let names = || TRAIL_BLENDS.map(|b| b.0.to_owned()).to_vec();
+        let right = row.column(1, 2, 8.0);
+        row = row.column(0, 2, 8.0);
+        let chosen = ui.dropdown(
+            right,
+            "trail-blend",
+            TRAIL_BLENDS[blend].0,
+            names,
+            Some(blend),
+        );
+        if let Some(i) = chosen {
+            t.blend = TRAIL_BLENDS[i].1;
+        }
+    }
+    if let Some(i) = ui.dropdown(row, "trail-kind", ACROSS_TIME[now].0, names, Some(now)) {
+        t.kind = ACROSS_TIME[i].1;
+    }
+    if t.kind == K::None {
+        return;
+    }
+    let mut frames = t.frames as f32;
+    let n = number(1.0, 10.0, 4.0).decimals(0).speed(0.05);
+    let label = match t.kind {
+        K::Trails => "Copies",
+        K::Smear => "Each side",
+        _ => "Hold",
+    };
+    ui.slider(r.take_top(24.0), label, "trails.frames", &mut frames, &n);
+    t.frames = frames.round().clamp(1.0, 10.0) as u32;
+    let share = number(0.0, 1.0, 0.0);
+    if t.kind == K::Steps {
+        ui.slider(
+            r.take_top(24.0),
+            "Uneven",
+            "trails.uneven",
+            &mut t.uneven,
+            &share,
+        );
+        let mut start = t.start as f32;
+        let n = number(0.0, 1e6, 0.0).decimals(0).speed(0.1);
+        let left = r.take_top(24.0).column(0, 2, 8.0);
+        ui.field(left, "From frame", "trails.start", &mut start, &n);
+        t.start = start.max(0.0).round() as u32;
+        return;
+    }
+    if t.kind == K::Trails {
+        let n = number(0.0, 1.0, 0.7);
+        ui.slider(r.take_top(24.0), "Fade", "trails.fade", &mut t.fade, &n);
+    }
+    let row = r.take_top(24.0);
+    let (left, right) = (row.column(0, 2, 8.0), row.column(1, 2, 8.0));
+    ui.field(left, "Brighter", "trails.brighter", &mut t.brighter, &share);
+    ui.field(
+        right,
+        "Colorful",
+        "trails.colorful",
+        &mut t.colorful,
+        &share,
+    );
+    if t.kind == K::Smear {
+        return;
+    }
+    let row = r.take_top(24.0);
+    let n = number(0.0, 0.5, 0.0).decimals(3).speed(0.0005);
+    ui.field(row.column(0, 3, 8.0), "Move", "trails.pan", &mut t.pan, &n);
+    let degrees = number(-180.0, 180.0, 0.0).decimals(0).speed(0.5);
+    let angle = &mut t.pan_angle;
+    ui.field(
+        row.column(1, 3, 8.0),
+        "Way",
+        "trails.pan_angle",
+        angle,
+        &degrees,
+    );
+    ui.check(row.column(2, 3, 8.0), "One frame", &mut t.same_frame);
+    let row = r.take_top(24.0);
+    let n = number(0.5, 2.0, 1.0).decimals(3).speed(0.001);
+    ui.field(
+        row.column(0, 2, 8.0),
+        "Zoom",
+        "trails.zoom",
+        &mut t.zoom,
+        &n,
+    );
+    let n = number(-180.0, 180.0, 0.0).decimals(1).speed(0.1);
+    ui.field(
+        row.column(1, 2, 8.0),
+        "Turn",
+        "trails.turn",
+        &mut t.turn,
+        &n,
+    );
 }
 
 const DISTORTIONS: [(&str, DistortKind); 7] = [

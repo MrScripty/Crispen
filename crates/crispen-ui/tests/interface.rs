@@ -8,7 +8,7 @@ use crispen::core::bands::FalseColor;
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
 use crispen::core::grade::{
     Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, StylizeKind,
-    WindowShape,
+    TrailKind, WindowShape,
 };
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
@@ -834,7 +834,7 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     d.drag([1042.0, 863.0], [1080.0, 863.0]);
     assert!(d.grade().lens_blur.radius > 0.01);
     d.input.mouse = [1080.0, 800.0];
-    d.input.wheel = -10.0;
+    d.input.wheel = -194.0 / 48.0;
     d.settle();
     d.click(985.0, 789.0);
     d.settle();
@@ -850,6 +850,22 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     assert!(
         style.kind == StylizeKind::Sketch && style.angle == 40.0,
         "{style:?}"
+    );
+    // At the end, other frames of the clip.
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -10.0;
+    d.settle();
+    d.click(1077.0, 838.0);
+    d.click(985.0, 892.0);
+    // All copies show the same frame, each turned a little more.
+    d.click(1127.0, 934.0);
+    d.drag([1180.0, 958.0], [1230.0, 958.0]);
+    d.settle();
+    d.shot("37c-trails");
+    let t = d.grade().trails;
+    assert!(
+        t.kind == TrailKind::Trails && t.same_frame && t.turn > 1.0,
+        "{t:?}"
     );
 }
 

@@ -121,6 +121,8 @@ and everything runs on the CPU.
   rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
 - **Styles** paint in pools of color with outlines, edges alone, a relief, a pencil sketch
   and the lines of an old screen
+- **Across time** trails of earlier frames, which can move, grow and turn, smears over several
+  frames, lights that draw lines, and the uneven steps of stop motion
 - **Film look** subtractive richness, rosier or more golden skin, bleach bypass, fade, split tone, vignette, light
   flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
@@ -518,6 +520,9 @@ Crispen differs from Resolve on purpose here:
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
   and Scanlines with fewer settings. The results were not compared. Prism blur, watercolor,
   drop shadows and replacing skies have no counterpart.
+- Trails, smears and stop motion have the main settings of Resolve's Motion Trails, Smear and
+  Stop Motion. Copies that leave the picture end at its edge, where Resolve can also repeat
+  or mirror it. The results were not compared.
 - Pins pull the picture as in point mode of Resolve's Warper, which can also be pulled along
   drawn curves. Ripples have one round shape and no shine, where Resolve has seven shapes.
   The results were not compared.

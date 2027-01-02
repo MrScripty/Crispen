@@ -142,6 +142,10 @@ crispen-rpc call get_exports
   and keys of the node stay where they are.
 - `stylize` turns a picture into `paint`, `outlines`, a relief (`emboss`), a `sketch` or
   `scanlines`. For a cartoon: `{"kind": "paint", "size": 0.01, "steps": 8, "outline": 0.8}`.
+- `trails` shows other frames of a clip: `trails` of earlier ones, a `smear` over those on
+  both sides, or `steps`, which hold each picture for `frames`, as in stop motion. For lights
+  that draw lines: `{"kind": "trails", "frames": 10, "fade": 1.0, "blend": "lighter",
+  "brighter": 0.5}`. Each frame that is looked at takes as long as one to decode.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

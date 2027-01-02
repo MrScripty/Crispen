@@ -222,6 +222,8 @@ pub enum Op {
     Paint,
     /// The other looks of drawings and screens. See `stylize.rs`.
     Stylize,
+    /// Light from another frame, added to that of others. See `trails.rs`.
+    Trail,
     /// Takes each pixel from another place. `u = [kind, edge, parts, sheet, length of the
     /// sheet]`, `f = [center, amount, size, angle, wave length, phase]` in picture heights.
     Distort,
@@ -527,6 +529,25 @@ impl Plan {
         });
         p.inputs.iter().flatten().copied().chain(more)
     }
+
+    /// Leave out passes whose result nobody reads, such as those for a frame that shows
+    /// another one.
+    fn drop_unused(&mut self) {
+        let mut read = vec![false; self.textures.len()];
+        read[self.output] = true;
+        for k in &self.kept {
+            read[k.texture] = true;
+        }
+        let mut stays = vec![false; self.passes.len()];
+        for (p, stays) in self.passes.iter().zip(&mut stays).rev() {
+            if read[p.output] {
+                *stays = true;
+                self.read_by(p).for_each(|t| read[t] = true);
+            }
+        }
+        let mut stays = stays.into_iter();
+        self.passes.retain(|_| stays.next() == Some(true));
+    }
 }
 
 /// Geometric adjustment of the picture, applied before grading.
@@ -805,6 +826,9 @@ struct Builder<'a> {
     edges: Vec<Vec<Tile>>,
     /// Frame being processed: the request's, or a neighbour of it.
     frame: u32,
+    /// The frame whose picture is complete. Tools that look at neighbours leave those
+    /// neighbours as they are.
+    now: u32,
     /// Graphs already applied, and the node each one ended at.
     done: Vec<(&'a NodeGraph, NodeId)>,
 }
@@ -889,6 +913,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         effects: Vec::new(),
         edges: Vec::new(),
         frame: rq.frame,
+        now: rq.frame,
         done: Vec::new(),
     };
     b.input_block = b.pack_input();
@@ -925,7 +950,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         output = b.pass(Op::KeyMix, &[output, key], b.size(), &[0], &AS_IT_IS);
     }
     let packed = rq.luts.pack(&b.luts);
-    Ok(Plan {
+    let mut plan = Plan {
         sources: b.sources,
         effects: b.effects,
         edges: b.edges,
@@ -936,7 +961,9 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         luts: packed.data,
         luts_key: packed.key,
         output,
-    })
+    };
+    plan.drop_unused();
+    Ok(plan)
 }
 
 /// Gain, offset and inversion of a key that is used unchanged.
@@ -2959,6 +2986,60 @@ impl<'a> Builder<'a> {
         ))
     }
 
+    /// What a node gets on another frame, as if the clip stood there.
+    fn as_at(&mut self, g: &'a NodeGraph, node: &Node, frame: u32) -> Result<TexId, PlanError> {
+        let now = std::mem::replace(&mut self.now, frame);
+        let picture = self.neighbour(g, node, frame);
+        self.now = now;
+        picture
+    }
+
+    /// Other frames over this one, or the same again and again.
+    fn trails(
+        &mut self,
+        g: &'a NodeGraph,
+        node: &Node,
+        t: &Trails,
+        block: usize,
+        source: TexId,
+    ) -> Result<TexId, PlanError> {
+        let (at, last) = (self.frame, self.rq.frames.max(self.frame + 1) - 1);
+        let most = t.frames.clamp(1, super::trails::MOST);
+        // How many copies lie between each one and this frame, and the frame it is from.
+        let copies: Vec<(u32, u32)> = match t.kind {
+            TrailKind::Smear => (at.saturating_sub(most)..=(at + most).min(last))
+                .filter(|f| *f != at)
+                .map(|f| (0, f))
+                .collect(),
+            _ if t.same_frame => (1..=most).map(|n| (n, at)).collect(),
+            _ => (1..=most.min(at)).map(|n| (n, at - n)).collect(),
+        };
+        let size = self.size();
+        let [w, h] = size.map(|n| n as f32);
+        let blend = TrailBlend::ALL.iter().position(|b| *b == t.blend);
+        let mut sum = source;
+        for (i, &(n, frame)) in copies.iter().enumerate() {
+            let other = match frame == at {
+                true => source,
+                false => self.neighbour(g, node, frame)?,
+            };
+            let n = n as f32;
+            let (sin, cos) = (t.turn * n).to_radians().sin_cos();
+            let zoom = t.zoom.max(0.1).powf(n);
+            let [a, b] = [cos / zoom, sin / zoom];
+            let (up, right) = t.pan_angle.to_radians().sin_cos();
+            let far = t.pan * n * h;
+            let [x, y] = [w * 0.5 + right * far, h * 0.5 - up * far];
+            let from = [w * 0.5 - a * x - b * y, h * 0.5 - a * y + b * x];
+            let ends = (i == 0) as u32 | ((i + 1 == copies.len()) as u32) << 1;
+            let u = [block as u32, blend.unwrap_or(0) as u32, ends];
+            let weight = t.fade.clamp(0.0, 1.0).powf(n);
+            let f = [weight, t.brighter, t.colorful, a, b, from[0], from[1]];
+            sum = self.pass(Op::Trail, &[sum, source, other], size, &u, &f);
+        }
+        Ok(sum)
+    }
+
     fn node(
         &mut self,
         g: &'a NodeGraph,
@@ -3014,13 +3095,26 @@ impl<'a> Builder<'a> {
                 };
                 let block = self.pack_node(corrector, keyed)?;
                 if is_spatial(corrector) {
-                    let source = self.realize(first);
+                    let mut source = self.realize(first);
                     let nr = &corrector.noise_reduction;
                     // Neighbours are used as they are, or each would need
                     // neighbours of its own.
-                    let here = self.frame == self.rq.frame;
+                    let mut here = self.frame == self.now;
                     let dirt = corrector.repair.dirt;
                     let mut clean = source;
+                    let trails = &corrector.trails;
+                    if trails.kind == TrailKind::Steps && here {
+                        let held = super::trails::held(trails, self.frame);
+                        if held != self.frame {
+                            clean = self.as_at(g, n, held)?;
+                            // Its neighbours are not those of this frame.
+                            here = false;
+                            let limited = key.is_some() || selects(corrector);
+                            if !limited && corrector.channels == [true; 3] {
+                                source = clean;
+                            }
+                        }
+                    }
                     let flicker = corrector.repair.flicker;
                     if flicker > 0.0 && here {
                         clean = self.even_out(g, n, flicker.min(1.0), block, clean)?;
@@ -3038,6 +3132,9 @@ impl<'a> Builder<'a> {
                     let shutter = corrector.motion_blur.shutter;
                     if shutter > 0.0 && here {
                         clean = self.motion_blur(g, n, shutter, block, clean)?;
+                    }
+                    if matches!(trails.kind, TrailKind::Trails | TrailKind::Smear) && here {
+                        clean = self.trails(g, n, trails, block, clean)?;
                     }
                     let sizing = woven(&corrector.sizing, corrector.film.weave, self.frame);
                     let shake = &corrector.camera_shake;
@@ -3079,7 +3176,7 @@ impl<'a> Builder<'a> {
                 let mut others = Vec::new();
                 if let Some(r) = reach.filter(|r| !r.frames.is_empty()) {
                     // Like other tools that look at neighbours.
-                    if self.frame != self.rq.frame {
+                    if self.frame != self.now {
                         return Ok(Lazy::texture(source));
                     }
                     for &frame in &r.frames {
@@ -3229,7 +3326,7 @@ impl<'a> Builder<'a> {
             self.fit_to(clean, k, finesse.edge_fit)
         });
 
-        let selects = key.is_some() || c.qualifier.enabled || c.windows.iter().any(|w| w.enabled);
+        let selects = key.is_some() || selects(c);
         let rays_from_key = c.rays.amount > 0.0 && c.rays.from_key && selects;
         let stars_from_key = c.starburst.amount > 0.0 && c.starburst.from_key && selects;
         let reflections_from_key = c.reflections.amount > 0.0 && c.reflections.from_key && selects;
@@ -4269,6 +4366,11 @@ fn pops(c: &Corrector) -> bool {
     c.contrast_pop.amount != 0.0 && c.contrast_pop.size > 0.0
 }
 
+/// Whether the node itself limits what it changes to a part of the picture.
+fn selects(c: &Corrector) -> bool {
+    c.qualifier.enabled || c.windows.iter().any(|w| w.enabled)
+}
+
 fn is_spatial(c: &Corrector) -> bool {
     let nr = &c.noise_reduction;
     looks_around(c)
@@ -4288,6 +4390,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.camera_shake.is_active()
         || c.distort.is_active()
         || c.stylize.is_active()
+        || c.trails.is_active()
         || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
