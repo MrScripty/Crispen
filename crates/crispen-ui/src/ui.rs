@@ -424,10 +424,35 @@ impl Ui<'_> {
 
     /// Tabs across the top of a panel. Returns a newly chosen tab.
     pub fn tabs(&mut self, r: Rect, names: &[&str], current: usize) -> Option<usize> {
+        const MORE: f32 = 84.0;
+        let wide: Vec<f32> = names
+            .iter()
+            .map(|name| self.d.text_width(name, NORMAL))
+            .collect();
+        // They move closer together before the last ones go into a menu.
+        let text = wide.iter().sum::<f32>();
+        let apart = ((r.w - text) / names.len().max(1) as f32).clamp(10.0, 20.0);
+        let mut shown = names.len();
+        if text + apart * names.len() as f32 > r.w + 0.5 {
+            let mut right = MORE;
+            let fits = |w: &&f32| {
+                right += **w + apart;
+                right <= r.w
+            };
+            shown = wide.iter().take_while(fits).count();
+        }
         let mut x = r.x;
         let mut chosen = None;
-        for (n, name) in names.iter().enumerate() {
-            let w = self.d.text_width(name, NORMAL) + 20.0;
+        if shown < names.len() {
+            let more = rect(r.right() - MORE, r.y + 2.0, MORE - 4.0, r.h - 4.0);
+            let now = current.checked_sub(shown);
+            let name = now.and_then(|i| names[shown..].get(i)).unwrap_or(&"More");
+            let rest = || names[shown..].iter().map(|n| (*n).to_owned()).collect();
+            let key = ("more tabs", r.x as i32, r.y as i32);
+            chosen = self.dropdown(more, key, name, rest, now).map(|i| i + shown);
+        }
+        for (n, name) in names[..shown].iter().enumerate() {
+            let w = wide[n] + apart;
             let t = rect(x, r.y, w, r.h);
             let res = self.interact(id(("tab", *name, r.x as i32, r.y as i32)), t);
             let color = if n == current {
@@ -440,7 +465,7 @@ impl Ui<'_> {
             self.d.text(t, name, NORMAL, color, Align::Center);
             if n == current {
                 self.d.fill(
-                    rect(t.x + 8.0, t.bottom() - 2.0, t.w - 16.0, 2.0),
+                    rect(t.x + 4.0, t.bottom() - 2.0, t.w - 8.0, 2.0),
                     1.0,
                     ACCENT,
                 );
@@ -635,13 +660,20 @@ impl Ui<'_> {
         } else {
             DIM
         };
-        self.d.text(
-            r.inset(2.0),
-            &format!("{:.*}", n.decimals, *v),
-            NORMAL,
-            color,
-            Align::Center,
-        );
+        // Smaller and then shorter is better than a number with its end cut off.
+        let room = r.inset(2.0);
+        let mut text = format!("{:.*}", n.decimals, *v);
+        let mut size = NORMAL;
+        if self.d.text_width(&text, size) > room.w {
+            size = SMALL;
+            for digits in (0..n.decimals).rev() {
+                if self.d.text_width(&text, size) <= room.w {
+                    break;
+                }
+                text = format!("{:.*}", digits, *v);
+            }
+        }
+        self.d.text(room, &text, size, color, Align::Center);
         *v != before
     }
 
@@ -791,6 +823,18 @@ impl Ui<'_> {
             );
         }
         o
+    }
+
+    /// Room of at least a height for controls that do not adapt to less. What is beyond `r`
+    /// is scrolled to. Take back the clip with `pop_clip` after them.
+    pub fn room(&mut self, key: impl Hash, r: Rect, least: f32) -> Rect {
+        if least <= r.h {
+            self.d.push_clip(self.d.clip_rect());
+            return r;
+        }
+        let offset = self.scroll(("room", id(key)), r, least);
+        self.d.push_clip(r);
+        rect(r.x, r.y - offset, r.w - 8.0, least)
     }
 
     /// Bring a part of what scrolls within `r` into view.

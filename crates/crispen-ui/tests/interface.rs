@@ -30,6 +30,8 @@ struct Desk {
     input: Input,
     session: Shared,
     dir: PathBuf,
+    /// Pixels to a point. More of them leave the window less room.
+    scale: f32,
 }
 
 /// A scene with a sky, ground, a lit sphere, chips and a grey scale, in linear
@@ -134,6 +136,7 @@ impl Desk {
             input: Input::default(),
             session,
             dir,
+            scale: 1.0,
         }
     }
 
@@ -154,7 +157,7 @@ impl Desk {
     fn frame(&mut self) {
         self.input.time += 1.0 / 60.0;
         let view = self.target.create_view(&Default::default());
-        self.shell.frame(&self.input, &view, SIZE, 1.0);
+        self.shell.frame(&self.input, &view, SIZE, self.scale);
         (self.input.pressed, self.input.released, self.input.wheel) = ([false; 3], [false; 3], 0.0);
         self.input.keys.clear();
         self.input.text.clear();
@@ -1311,7 +1314,7 @@ fn a_green_screen_is_keyed_and_cut_out() {
     // Another kind of key turns it off.
     d.click(825.0, 671.0);
     d.click(800.0, 770.0);
-    assert!(!d.grade().screen.enabled);
+    assert_eq!(d.grade().despill.amount, 0.0);
 }
 
 /// Picture position in the viewer at this window size, from fractions.
@@ -2601,4 +2604,32 @@ fn a_film_is_split_at_its_cuts_and_exported_for_hdr10() {
     assert_eq!(job.status().state, crispen::JobState::Done);
     assert!(job.status().light.unwrap().max_cll > 100);
     d.shot("44-hdr10");
+}
+
+#[test]
+fn every_control_is_reached_in_a_small_window() {
+    let Some(mut d) = Desk::new("small") else {
+        return;
+    };
+    let file = exr(&d.dir, "day.exr", 0.0);
+    d.import(&[file]);
+    // About 1235 by 720 points, close to the least that the window can have.
+    d.scale = 1.36;
+    d.settle();
+    // The tabs without a place are in a menu.
+    d.click(855.0, 434.0);
+    d.shot("39-small-tabs");
+    d.click(855.0, 490.0);
+    assert_eq!(d.shell.app.secondary, 8);
+    // The last buttons of the qualifier are below the edge.
+    d.shell.app.secondary = 3;
+    d.settle();
+    let green = [760.0, 695.0];
+    d.click(green[0], green[1]);
+    assert_eq!(d.grade().despill.amount, 0.0);
+    d.input.wheel = -20.0;
+    d.settle();
+    d.shot("39b-small-scrolled");
+    d.click(green[0], green[1]);
+    assert_eq!(d.grade().despill.amount, 1.0);
 }
