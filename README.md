@@ -569,7 +569,8 @@ Crispen differs from Resolve on purpose here:
   or mirror it. The results were not compared.
 - Pins and the lines between them pull the picture as in Resolve's Warper. Lines have corners
   or are round, but no handles, and what a closed one surrounds is held nearly, not exactly.
-  Ripples have one round shape and no shine, where Resolve has seven shapes.
+  The shine on ripples has no setting for its size, and ripples that overlap take a node each,
+  where Resolve has five in one.
   The results were not compared.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.

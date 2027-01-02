@@ -139,7 +139,8 @@ crispen-rpc call get_exports
   [x, y]}` in fractions of the picture, and one with both the same holds its place, such as
   `{"pins": [{"from": [0.4, 0.5], "to": [0.42, 0.47]}, {"from": [0.6, 0.5], "to": [0.6,
   0.5]}]}`. With `joined` true, a line from the pin before pulls or holds the picture along
-  its whole length; `round` bends the lines. Or choose a `kind`: `bulge`, `twirl`, `ripples`, `waves`, `mirror` or
+  its whole length; `round` bends the lines. Or choose a `kind`: `bulge`, `twirl`, `ripples` (with a
+  `shape` and `shine`), `waves`, `mirror` or
   `kaleidoscope`; `speed` lets waves run. A list of pins replaces the one before. Windows
   and keys of the node stay where they are.
 - `stylize` turns a picture into `paint`, `outlines`, a relief (`emboss`), a `sketch` or

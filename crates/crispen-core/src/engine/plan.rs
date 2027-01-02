@@ -1933,6 +1933,8 @@ impl<'a> Builder<'a> {
             t.parts.clamp(2, 64),
             at as u32,
             sheet.len() as u32,
+            index(RippleShape::ALL.iter().position(|s| *s == t.shape)),
+            self.rq.timeline.transfer.encode(1.0).to_bits(),
         ];
         let f = [
             center[0] * wide,
@@ -1942,6 +1944,7 @@ impl<'a> Builder<'a> {
             t.angle.to_radians(),
             t.length.max(0.005),
             (t.phase + t.speed * self.frame as f32 / 100.0).rem_euclid(1.0),
+            t.shine.clamp(0.0, 1.0),
         ];
         self.pass(Op::Distort, &[picture], self.size(), &u, &f)
     }

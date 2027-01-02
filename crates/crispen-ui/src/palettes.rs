@@ -11,9 +11,10 @@ use crispen::core::grade::{
     GhostShape, Glow, Grain, Halos, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur,
     LogWheels, LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur,
     NodeSizing, NoiseReduction, OriginalDetail, Patch, PatchFill, Primaries, Prism, Qualifier,
-    QualifierMode, Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind,
-    SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Television, Texture,
-    TrailBlend, TrailKind, Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    QualifierMode, Rays, Reflections, RgbMixer, RippleShape, ScreenKey, SkinSmoothing, Sky,
+    SkyFollow, SkyKind, SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind,
+    Television, Texture, TrailBlend, TrailKind, Trails, WarpPin, Wheel, Window, WindowMode,
+    WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -4906,6 +4907,14 @@ const DISTORTIONS: [(&str, DistortKind); 7] = [
     ("Mirror", DistortKind::Mirror),
     ("Kaleidoscope", DistortKind::Kaleidoscope),
 ];
+const RIPPLES: [(&str, RippleShape); 6] = [
+    ("Round", RippleShape::Round),
+    ("Round, getting wider", RippleShape::Widening),
+    ("Square", RippleShape::Square),
+    ("Star", RippleShape::Star),
+    ("Rays", RippleShape::Rays),
+    ("Straight", RippleShape::Straight),
+];
 const BEYOND: [(&str, DistortEdge); 4] = [
     ("Beyond the edge: mirrored", DistortEdge::Mirror),
     ("Beyond the edge: repeated", DistortEdge::Repeat),
@@ -4913,8 +4922,61 @@ const BEYOND: [(&str, DistortEdge); 4] = [
     ("Beyond the edge: black", DistortEdge::Black),
 ];
 
-fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
+/// What a kind of distortion can be set to.
+struct DistortRows {
+    shape: bool,
+    amount: bool,
+    size: bool,
+    angle: bool,
+    /// Length, phase and speed.
+    waves: bool,
+    shine: bool,
+    parts: bool,
+    window: bool,
+    lines: bool,
+}
+
+impl DistortRows {
+    fn of(d: &Distort) -> DistortRows {
+        use {DistortKind as K, RippleShape as S};
+        let ripples = d.kind == K::Ripples;
+        let waves = ripples || d.kind == K::Waves;
+        let size = ripples || matches!(d.kind, K::Bulge | K::Twirl);
+        DistortRows {
+            shape: ripples,
+            amount: size || waves,
+            size,
+            angle: matches!(d.kind, K::Waves | K::Mirror | K::Kaleidoscope)
+                || ripples && !matches!(d.shape, S::Round | S::Widening),
+            waves,
+            shine: ripples,
+            parts: d.kind == K::Kaleidoscope || ripples && matches!(d.shape, S::Star | S::Rays),
+            window: !matches!(d.kind, K::None | K::Waves),
+            lines: d.pins.iter().any(|p| p.joined),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        let sliders = [self.amount, self.size, self.angle, self.shine, self.parts];
+        let sliders = sliders.iter().filter(|on| **on).count() + 3 * usize::from(self.waves);
+        let checks = usize::from(self.window) + usize::from(self.lines);
+        // What is always there: a heading, two lists, the count of the pins and three notes.
+        22.0 + 30.0
+            + 28.0
+            + 3.0 * 18.0
+            + 28.0 * f32::from(u8::from(self.shape))
+            + 26.0 * sliders as f32
+            + 24.0 * checks as f32
+    }
+}
+
+fn distort(ui: &mut Ui, all: Rect, d: &mut Distort) {
     use DistortKind as K;
+    let height = DistortRows::of(d).height();
+    let offset = ui.scroll("distort", all, height);
+    ui.d.push_clip(all);
+    let shown = if height > all.h { 8.0 } else { 0.0 };
+    let mut r = rect(all.x, all.y - offset, all.w - shown, height.max(all.h));
     if heading(ui, r.take_top(22.0), "Distort the picture", "distort") {
         *d = Distort::default();
     }
@@ -4932,57 +4994,71 @@ fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
         d.edge = BEYOND[i].1;
     }
     r.take_top(4.0);
-    let waves = matches!(d.kind, K::Ripples | K::Waves);
-    let round = matches!(d.kind, K::Bulge | K::Twirl | K::Ripples);
-    let turned = matches!(d.kind, K::Waves | K::Mirror | K::Kaleidoscope);
+    if d.kind == K::Ripples {
+        let now = RIPPLES.iter().position(|s| s.1 == d.shape).unwrap_or(0);
+        let names = || RIPPLES.map(|s| s.0.to_owned()).to_vec();
+        let place = r.take_top(28.0);
+        let place = rect(place.x, place.y, place.w, 24.0);
+        if let Some(i) = ui.dropdown(place, "ripple shape", RIPPLES[now].0, names, Some(now)) {
+            d.shape = RIPPLES[i].1;
+        }
+    }
+    let on = DistortRows::of(d);
     let most = match d.kind {
         K::Twirl | K::Waves => 4.0,
         _ => 1.0,
     };
-    for (on, label, path, v, n) in [
+    for (shown, label, path, v, n) in [
         (
-            round || waves,
+            on.amount,
             "Amount",
             "amount",
             &mut d.amount,
             number(-most, most, 0.5),
         ),
-        (round, "Size", "size", &mut d.size, number(0.02, 2.0, 0.5)),
+        (on.size, "Size", "size", &mut d.size, number(0.02, 2.0, 0.5)),
         (
-            turned,
+            on.angle,
             "Angle",
             "angle",
             &mut d.angle,
             number(-180.0, 180.0, 0.0).decimals(1),
         ),
         (
-            waves,
+            on.waves,
             "Length",
             "length",
             &mut d.length,
             number(0.005, 1.0, 0.1).decimals(3),
         ),
-        (waves, "Phase", "phase", &mut d.phase, number(0.0, 1.0, 0.0)),
         (
-            waves,
+            on.waves,
+            "Phase",
+            "phase",
+            &mut d.phase,
+            number(0.0, 1.0, 0.0),
+        ),
+        (
+            on.waves,
             "Speed",
             "speed",
             &mut d.speed,
             number(-20.0, 20.0, 0.0).decimals(1),
         ),
+        (on.shine, "Shine", "shine", &mut d.shine, UNIT),
     ] {
-        if on {
+        if shown {
             let path = format!("distort.{path}");
             ui.slider(r.take_top(26.0), label, &path, v, &n);
         }
     }
-    if d.kind == K::Kaleidoscope {
+    if on.parts {
         let mut parts = d.parts as f32;
         let n = number(2.0, 24.0, 6.0).decimals(0);
         ui.slider(r.take_top(26.0), "Parts", "distort.parts", &mut parts, &n);
         d.parts = parts.round() as u32;
     }
-    if !matches!(d.kind, K::None | K::Waves) {
+    if on.window {
         ui.check(r.take_top(24.0), "At the window", &mut d.follow_window);
     }
     r.take_top(4.0);
@@ -4992,7 +5068,7 @@ fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
     if ui.button_if(row.column(1, 2, 6.0), "Remove all pins", !d.pins.is_empty()) {
         d.pins.clear();
     }
-    if d.pins.iter().any(|p| p.joined) {
+    if on.lines {
         ui.check(r.take_top(24.0), "Round lines", &mut d.round);
     }
     for line in [
@@ -5002,6 +5078,7 @@ fn distort(ui: &mut Ui, mut r: Rect, d: &mut Distort) {
     ] {
         ui.note(r.take_top(18.0), line, Align::Left);
     }
+    ui.d.pop_clip();
 }
 
 fn camera_shake(ui: &mut Ui, r: Rect, s: &mut CameraShake) {

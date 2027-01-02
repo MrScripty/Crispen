@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::plan::Pass;
-use crate::grade::{Distort, DistortEdge, DistortKind, DistortPin};
+use crate::grade::{Distort, DistortEdge, DistortKind, DistortPin, RippleShape};
 use crate::image::Image;
 
 /// Numbers before the points of a spline: two rows of a constant and a slope each way.
@@ -150,6 +150,52 @@ pub fn pulled(sheet: &[f32], [x, y]: [f32; 2]) -> [f32; 2] {
     [x + by[0], y + by[1]]
 }
 
+/// Which way ripples push at a place, given from their middle, how far, and how steep
+/// they are there: -1 to 1.
+fn ripple(p: &Pass, [dx, dy]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let [_, _, amount, size, angle, length, phase, _] = p.f;
+    let far = dx.hypot(dy);
+    let out = [dx / far.max(1e-6), dy / far.max(1e-6)];
+    let near = (1.0 - (far / size).powi(2)).max(0.0).powi(2);
+    let (sin, cos) = angle.sin_cos();
+    let (along, across) = (dx * cos + dy * sin, dy * cos - dx * sin);
+    let parts = p.u[2].max(2) as f32;
+    let turn = parts * across.atan2(along);
+    let wave = |at: f32| (TAU * (at - phase).rem_euclid(1.0)).sin();
+    // None of the distances grows faster than the place itself, or the picture would fold.
+    let shape = RippleShape::ALL.get(p.u[5] as usize).copied();
+    let at = match shape.unwrap_or_default() {
+        RippleShape::Round => far,
+        RippleShape::Widening => length * (1.0 + far / length).ln(),
+        RippleShape::Square => along.abs().max(across.abs()),
+        RippleShape::Star => far * (0.75 + 0.25 * turn.cos()),
+        RippleShape::Rays => {
+            let steep = wave(turn / TAU) * near;
+            return ([-out[1], out[0]], [amount * far / parts * steep, steep]);
+        }
+        RippleShape::Straight => {
+            let steep = wave(along / length) * near;
+            return ([cos, sin], [amount * length / TAU * steep, steep]);
+        }
+    };
+    let steep = wave(at / length) * near * (2.0 * far / length).min(1.0);
+    (out, [amount * length / TAU * steep, steep])
+}
+
+/// How much white light the slope of a ripple throws back.
+fn shine(p: &Pass, sheet: &[f32], place: [f32; 2]) -> f32 {
+    /// Toward the light: from above, a little from the left.
+    const LIGHT: [f32; 2] = [-0.5, -0.866];
+    let kind = DistortKind::ALL.get(p.u[0] as usize);
+    if p.f[7] <= 0.0 || kind != Some(&DistortKind::Ripples) {
+        return 0.0;
+    }
+    let [x, y] = pulled(sheet, place);
+    let ([i, j], [_, steep]) = ripple(p, [x - p.f[0], y - p.f[1]]);
+    let toward = (i * LIGHT[0] + j * LIGHT[1]) * steep * (2.0 * p.f[2]).clamp(-1.0, 1.0);
+    p.f[7] * toward.max(0.0).powi(4)
+}
+
 /// The place that the pixel at `p` shows.
 pub fn source(p: &Pass, sheet: &[f32], place: [f32; 2]) -> [f32; 2] {
     let [x, y] = pulled(sheet, place);
@@ -174,9 +220,8 @@ pub fn source(p: &Pass, sheet: &[f32], place: [f32; 2]) -> [f32; 2] {
             (dx * c + dy * s, dy * c - dx * s)
         }
         DistortKind::Ripples => {
-            let start = (2.0 * far / length).min(1.0);
-            let k = 1.0 + wave(far) * near * start / far.max(1e-6);
-            (dx * k, dy * k)
+            let ([i, j], by) = ripple(p, [dx, dy]);
+            (dx + i * by[0], dy + j * by[0])
         }
         DistortKind::Waves => {
             let by = wave(dx * cos + dy * sin);
@@ -197,6 +242,14 @@ pub fn source(p: &Pass, sheet: &[f32], place: [f32; 2]) -> [f32; 2] {
 }
 
 pub fn distort(src: &Image, p: &Pass, sheet: &[f32], [x, y]: [f32; 2]) -> [f32; 4] {
+    let h = src.height as f32;
+    let [r, g, b, a] = bent(src, p, sheet, [x, y]);
+    let (k, white) = (shine(p, sheet, [x / h, y / h]), f32::from_bits(p.u[6]));
+    let [r, g, b] = [r, g, b].map(|v| v + (white - v) * k);
+    [r, g, b, a]
+}
+
+fn bent(src: &Image, p: &Pass, sheet: &[f32], [x, y]: [f32; 2]) -> [f32; 4] {
     let (w, h) = (src.width as f32, src.height as f32);
     let edge = DistortEdge::ALL.get(p.u[1] as usize).copied();
     let edge = edge.unwrap_or_default();
@@ -287,7 +340,7 @@ mod tests {
     #[test]
     fn nothing_folds_the_picture_over() {
         let f = |amount| [0.5, 0.5, amount, 0.4, 0.3, 0.1, 0.2, 0.0];
-        let step = 0.0002;
+        const STEP: f32 = 0.0002;
         for (kind, amounts) in [
             (DistortKind::Bulge, [1.0, -1.0]),
             (DistortKind::Twirl, [1.5, -1.5]),
@@ -296,13 +349,25 @@ mod tests {
         ] {
             for amount in amounts {
                 let p = pass(kind, f(amount), 0);
+                does_not_fold(&p, &format!("{kind:?} {amount}"));
+            }
+        }
+        for shape in 0..RippleShape::ALL.len() as u32 {
+            for amount in [1.0, -1.0] {
+                let mut p = pass(DistortKind::Ripples, f(amount), 5);
+                p.u[5] = shape;
+                does_not_fold(&p, &format!("shape {shape} {amount}"));
+            }
+        }
+        fn does_not_fold(p: &Pass, name: &str) {
+            {
                 for i in 0..10_000 {
                     let at = [(i % 100) as f32 / 100.0, (i / 100) as f32 / 100.0];
-                    let a = source(&p, &[], at);
-                    let b = source(&p, &[], [at[0] + step, at[1]]);
-                    let c = source(&p, &[], [at[0], at[1] + step]);
+                    let a = source(p, &[], at);
+                    let b = source(p, &[], [at[0] + STEP, at[1]]);
+                    let c = source(p, &[], [at[0], at[1] + STEP]);
                     let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-                    assert!(area > -0.02 * step * step, "{kind:?} {amount} {at:?}");
+                    assert!(area > -0.02 * STEP * STEP, "{name} {at:?}");
                 }
             }
         }

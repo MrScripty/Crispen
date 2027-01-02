@@ -2499,7 +2499,7 @@ pub enum DistortKind {
     Bulge,
     /// Turns what is in a circle, most in its middle.
     Twirl,
-    /// Rings as on water.
+    /// Rings as on water, or of another [`RippleShape`].
     Ripples,
     /// Straight waves as in a flag.
     Waves,
@@ -2517,6 +2517,35 @@ impl DistortKind {
         DistortKind::Waves,
         DistortKind::Mirror,
         DistortKind::Kaleidoscope,
+    ];
+}
+
+/// How ripples spread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RippleShape {
+    /// Rings as on water.
+    #[default]
+    Round,
+    /// Rings that get wider outward.
+    Widening,
+    Square,
+    /// With as many points as the distortion has `parts`.
+    Star,
+    /// From the middle outward, as many as the distortion has `parts`.
+    Rays,
+    /// Straight ones, which run along `angle`.
+    Straight,
+}
+
+impl RippleShape {
+    pub const ALL: [RippleShape; 6] = [
+        RippleShape::Round,
+        RippleShape::Widening,
+        RippleShape::Square,
+        RippleShape::Star,
+        RippleShape::Rays,
+        RippleShape::Straight,
     ];
 }
 
@@ -2568,7 +2597,8 @@ params! {
         follow_window: bool = false,
         /// Radius of what is changed, in picture heights.
         size: f32 = 0.5,
-        /// Degrees: which way waves run, how the mirror or the kaleidoscope is turned. At 0
+        /// Degrees: which way waves and straight ripples run, how the mirror, the
+        /// kaleidoscope and ripples with corners or rays are turned. At 0
         /// a mirror shows the upper half below as well, at 90 the right half on the left.
         angle: f32 = 0.0,
         /// From one wave to the next, in picture heights.
@@ -2577,8 +2607,12 @@ params! {
         phase: f32 = 0.0,
         /// How many waves pass in 100 frames.
         speed: f32 = 0.0,
-        /// Parts of the kaleidoscope.
+        /// Parts of the kaleidoscope, points of a star and number of rays.
         parts: u32 = 6,
+        /// How ripples spread.
+        shape: RippleShape = RippleShape::Round,
+        /// 0..1, light from above on the slopes of ripples.
+        shine: f32 = 0.0,
         edge: DistortEdge = DistortEdge::Mirror,
         pins: Vec<DistortPin> = Vec::new(),
         /// Lines between pins bend through them instead of having corners.
