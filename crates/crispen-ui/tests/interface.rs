@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use crispen::core::bands::FalseColor;
 use crispen::core::color::{ColorSpace, LightSource, Transfer};
 use crispen::core::grade::{
-    Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, StylizeKind,
-    TrailKind, WindowShape,
+    Corrector, Flare, GhostShape, KeyShape, QualifierMode, Reflection, Reflections, SkyKind,
+    StylizeKind, TrailKind, WindowShape,
 };
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{PixelBuffer, StillFormat, save};
@@ -869,14 +869,25 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     );
     // At the end, a frame around the picture.
     d.input.mouse = [1080.0, 800.0];
-    d.input.wheel = -10.0;
+    d.input.wheel = -20.0;
     d.settle();
-    d.click(1144.0, 814.0);
-    d.click(1144.0, 592.0);
+    d.click(1144.0, 765.0);
+    d.shot("37d-shapes");
+    d.click(1144.0, 543.0);
     d.settle();
     d.shot("37d-frame");
     let g = d.grade().gate;
     assert!(g.enabled && g.ratio == 4.0 / 3.0, "{g:?}");
+    // And a drawn sky, with more settings than fit at once.
+    d.click(1077.0, 958.0);
+    d.click(1077.0, 928.0);
+    d.settle();
+    d.shot("37e-sky");
+    assert_eq!(d.grade().sky.kind, SkyKind::Drawn);
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -20.0;
+    d.settle();
+    d.shot("37f-sky-end");
 }
 
 #[test]

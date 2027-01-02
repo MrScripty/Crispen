@@ -11,9 +11,9 @@ use crispen::core::grade::{
     Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
     MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
     NoiseReduction, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode, Rays,
-    Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst,
-    SteadyLight, Stylize, StylizeKind, Texture, TrailBlend, TrailKind, Trails, WarpPin, Wheel,
-    Window, WindowMode, WindowShape,
+    Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
+    SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Texture, TrailBlend, TrailKind,
+    Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2265,11 +2265,12 @@ impl App {
         // Three headings, twelve rows and what lies between them, and the last tools.
         let height = 3.0 * 22.0
             + 12.0 * 24.0
-            + 6.0 * 3.0
+            + 7.0 * 3.0
             + STYLIZE_HEIGHT
             + TRAILS_HEIGHT
             + PRISM_HEIGHT
-            + GATE_HEIGHT;
+            + GATE_HEIGHT
+            + sky_height(&c.sky);
         let offset = ui.scroll("effects", right, height);
         ui.d.push_clip(right);
         let shown = if height > right.h { 8.0 } else { 0.0 };
@@ -2437,8 +2438,85 @@ impl App {
         right.take_top(3.0);
         prism(ui, right.take_top(PRISM_HEIGHT), &mut c.prism);
         right.take_top(3.0);
-        gate(ui, right, &mut c.gate);
+        gate(ui, right.take_top(GATE_HEIGHT), &mut c.gate);
+        right.take_top(3.0);
+        self.sky(ui, right, &mut c.sky);
         ui.d.pop_clip();
+    }
+
+    /// Another sky where the node's key is.
+    fn sky(&mut self, ui: &mut Ui, mut r: Rect, t: &mut Sky) {
+        if heading(ui, r.take_top(22.0), "Sky", "sky") {
+            *t = Sky::default();
+        }
+        let kinds = [
+            ("The clip's own sky", SkyKind::None),
+            ("From a picture or video", SkyKind::Picture),
+            ("Drawn, with clouds", SkyKind::Drawn),
+        ];
+        let now = kinds.iter().position(|k| k.1 == t.kind).unwrap_or(0);
+        let names = || kinds.map(|k| k.0.to_owned()).to_vec();
+        if let Some(i) = ui.dropdown(r.take_top(24.0), "sky-kind", kinds[now].0, names, Some(now)) {
+            t.kind = kinds[i].1;
+        }
+        if t.kind == SkyKind::None {
+            return;
+        }
+        if t.kind == SkyKind::Picture {
+            let mut row = r.take_top(24.0);
+            if ui.button(row.take_left(80.0), "Choose…") {
+                self.ask(Ask::Sky, String::new());
+            }
+            row.take_left(8.0);
+            let name = std::path::Path::new(&t.path).file_name();
+            let text = name.map_or_else(
+                || "Nothing is chosen".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            ui.note(row, &text, Align::Left);
+            let names = ("Its color space", "What the file says");
+            App::space_choice(ui, r.take_top(44.0), names, &mut t.color_space);
+        } else {
+            drawn_sky(ui, r.take_top(DRAWN_SKY_HEIGHT), t);
+        }
+        let mut pair = || {
+            let row = r.take_top(24.0);
+            [row.column(0, 2, 8.0), row.column(1, 2, 8.0)]
+        };
+        let place = number(-2.0, 2.0, 0.0).decimals(3).speed(0.001);
+        let [left, right] = pair();
+        ui.field(left, "Pan", "sky.pan", &mut t.pan, &place);
+        ui.field(right, "Tilt", "sky.tilt", &mut t.tilt, &place);
+        let [left, right] = pair();
+        ui.field(
+            left,
+            "Zoom",
+            "sky.zoom",
+            &mut t.zoom,
+            &number(0.1, 10.0, 1.0),
+        );
+        let n = number(-180.0, 180.0, 0.0).decimals(1).speed(0.1);
+        ui.field(right, "Turn", "sky.rotation", &mut t.rotation, &n);
+        let [left, right] = pair();
+        ui.check(left, "Mirrored", &mut t.flip);
+        let ways = [
+            ("Stands still", SkyFollow::Still),
+            ("Follows a window", SkyFollow::Window),
+            ("Follows the camera", SkyFollow::Camera),
+        ];
+        let now = ways.iter().position(|k| k.1 == t.follow).unwrap_or(0);
+        let names = || ways.map(|k| k.0.to_owned()).to_vec();
+        if let Some(i) = ui.dropdown(right, "sky-follow", ways[now].0, names, Some(now)) {
+            t.follow = ways[i].1;
+        }
+        for (label, path, v, usual) in [
+            ("Clean edges", "sky.clean", &mut t.clean, 1.0),
+            ("Match color", "sky.match_color", &mut t.match_color, 0.0),
+            ("Match light", "sky.match_light", &mut t.match_light, 0.0),
+        ] {
+            let n = number(0.0, 1.0, usual);
+            ui.slider(r.take_top(24.0), label, path, v, &n);
+        }
     }
 
     #[cfg(not(feature = "objects"))]
@@ -4443,6 +4521,119 @@ fn gate(ui: &mut Ui, mut r: Rect, t: &mut Gate) {
     .enumerate()
     {
         ui.field(row.column(i, 3, 8.0), label, path, v, &n);
+    }
+}
+
+const DRAWN_SKY_HEIGHT: f32 = 15.0 * 24.0;
+
+fn sky_height(t: &Sky) -> f32 {
+    let first = 22.0 + 24.0;
+    let rest = 6.0 * 24.0;
+    match t.kind {
+        SkyKind::None => first,
+        SkyKind::Picture => first + 24.0 + 44.0 + rest,
+        SkyKind::Drawn => first + DRAWN_SKY_HEIGHT + rest,
+    }
+}
+
+fn drawn_sky(ui: &mut Ui, mut r: Rect, t: &mut Sky) {
+    let share = |usual| number(0.0, 1.0, usual);
+    let fine = |most, usual| number(0.0, most, usual).decimals(3).speed(0.001);
+    for (title, path, color, usual) in [
+        ("Above", "sky.color", &mut t.color, Sky::default().color),
+        (
+            "Horizon",
+            "sky.horizon_color",
+            &mut t.horizon_color,
+            Sky::default().horizon_color,
+        ),
+        (
+            "Clouds",
+            "sky.cloud_color",
+            &mut t.cloud_color,
+            Sky::default().cloud_color,
+        ),
+        (
+            "Sun",
+            "sky.sun_color",
+            &mut t.sun_color,
+            Sky::default().sun_color,
+        ),
+    ] {
+        let mut row = r.take_top(24.0);
+        ui.note(row.take_left(52.0), title, Align::Left);
+        for (i, name) in ["R", "G", "B"].into_iter().enumerate() {
+            let path = format!("{path}.{i}");
+            let n = fine(4.0, usual[i]);
+            ui.field(row.column(i, 3, 6.0), name, &path, &mut color[i], &n);
+        }
+    }
+    let usual = Sky::default();
+    for (label, path, v, n) in [
+        ("Cover", "sky.cover", &mut t.cover, share(usual.cover)),
+        ("Clouds", "sky.clouds", &mut t.clouds, share(usual.clouds)),
+        (
+            "Softness",
+            "sky.softness",
+            &mut t.softness,
+            share(usual.softness),
+        ),
+        ("Detail", "sky.detail", &mut t.detail, share(usual.detail)),
+        (
+            "Sun",
+            "sky.sun",
+            &mut t.sun,
+            number(0.0, 50.0, 0.0).decimals(1),
+        ),
+        ("Glare", "sky.glare", &mut t.glare, fine(1.0, usual.glare)),
+    ] {
+        ui.slider(r.take_top(24.0), label, path, v, &n);
+    }
+    let [x, y] = &mut t.sun_center;
+    let place = |usual| number(-1.0, 2.0, usual).decimals(3).speed(0.001);
+    let slow = number(-1.0, 1.0, 0.0).decimals(4).speed(0.0002);
+    let rows = [
+        [
+            ("Horizon", "sky.horizon", &mut t.horizon, place(0.7)),
+            ("Haze", "sky.haze", &mut t.haze, number(0.01, 4.0, 0.25)),
+        ],
+        [
+            (
+                "Cloud size",
+                "sky.cloud_size",
+                &mut t.cloud_size,
+                number(0.02, 20.0, 0.6),
+            ),
+            (
+                "Stretch",
+                "sky.stretch",
+                &mut t.stretch,
+                number(0.1, 10.0, 1.5),
+            ),
+        ],
+        [
+            ("Drift", "sky.drift", &mut t.drift, slow),
+            ("Change", "sky.change", &mut t.change, slow),
+        ],
+        [
+            (
+                "Other clouds",
+                "sky.time",
+                &mut t.time,
+                number(0.0, 1000.0, 0.0).decimals(1).speed(0.01),
+            ),
+            ("Sun size", "sky.sun_size", &mut t.sun_size, fine(1.0, 0.02)),
+        ],
+        [
+            ("Sun X", "sky.sun_center.0", x, place(0.7)),
+            ("Sun Y", "sky.sun_center.1", y, place(0.3)),
+        ],
+    ];
+    for cells in rows {
+        let row = r.take_top(24.0);
+        for (i, (label, path, v, n)) in cells.into_iter().enumerate() {
+            ui.field(row.column(i, 2, 8.0), label, path, v, &n);
+        }
     }
 }
 

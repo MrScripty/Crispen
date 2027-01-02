@@ -24,7 +24,7 @@ use crate::trouble::{DeviceExt as _, Watch};
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 103] = [
+const OPS: [(Op, &str); 108] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -92,6 +92,11 @@ const OPS: [(Op, &str); 103] = [
     (Op::Paint, "paint"),
     (Op::Stylize, "stylize"),
     (Op::Trail, "trail"),
+    (Op::SkyPicture, "sky_picture"),
+    (Op::SkyDraw, "sky_draw"),
+    (Op::SkyShare, "sky_share"),
+    (Op::SkyGain, "sky_gain"),
+    (Op::SkyJoin, "sky_join"),
     (Op::GateFill, "gate_fill"),
     (Op::Gate, "gate"),
     (Op::Prism, "prism"),

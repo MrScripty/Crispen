@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use crispen_core::color::ColorSpace;
-use crispen_core::grade::NodeId;
 use crispen_core::grade::animate::at_frame;
+use crispen_core::grade::{NodeId, SkyKind};
 use crispen_core::script::{Script, Sources};
 use crispen_core::{Lut, LutLibrary};
 use crispen_io::{StillFormat, encode_rgba8};
@@ -108,12 +108,16 @@ fn without_shot(g: &mut Grade) -> Vec<NodeId> {
     for n in &mut g.graph.nodes {
         n.shared = None;
         let Some(c) = n.corrector_mut() else { continue };
-        if c.object.is_active() || c.matte.is_active() {
+        let other_sky = c.sky.kind == SkyKind::Picture;
+        if c.object.is_active() || c.matte.is_active() || other_sky {
             limited.push(n.id);
         }
         let Some(c) = n.corrector_mut() else { continue };
         (c.object.mask, c.object.frame) = Default::default();
         c.matte = Default::default();
+        if c.sky.kind == SkyKind::Picture {
+            (c.sky.kind, c.sky.path) = Default::default();
+        }
         n.enabled &= !limited.contains(&n.id);
     }
     limited
@@ -147,6 +151,8 @@ impl Session {
             // Files get passed on, so they do not tell where things lie on this machine.
             let matte = Path::new(&c.matte.path).file_name();
             c.matte.path = matte.map_or_else(String::new, |n| n.to_string_lossy().into());
+            let sky = Path::new(&c.sky.path).file_name();
+            c.sky.path = sky.map_or_else(String::new, |n| n.to_string_lossy().into());
             c.object.points.clear();
             c.windows.iter_mut().for_each(|w| w.track.clear());
             c.steady.stops.clear();

@@ -7,9 +7,9 @@ use crispen_core::engine::cpu;
 #[cfg(feature = "ofx")]
 use crispen_core::engine::plan::EffectReach;
 use crispen_core::engine::plan::{Eyes, Plan, join_eyes, plan};
-use crispen_core::grade::MatteFile;
 use crispen_core::grade::NodeId;
 use crispen_core::grade::animate::at_frame;
+use crispen_core::grade::{MatteFile, SkyKind};
 use crispen_core::scopes::{self, Scopes};
 use crispen_core::yuv::YuvFormat;
 use crispen_core::{Image, Lens, LutLibrary, MatteInfo, NodeGraph, RenderRequest, Sizing, View};
@@ -724,20 +724,27 @@ impl Engine {
         };
         let mut mattes = HashMap::new();
         for (_, g) in &graphs {
-            for m in g
-                .nodes
-                .iter()
-                .filter_map(|n| n.corrector().map(|c| &c.matte))
-            {
-                let file = m.file();
-                if m.is_active() && !mattes.contains_key(&file) {
+            for c in g.nodes.iter().filter_map(|n| n.corrector()) {
+                let sky = c.sky.is_active() && c.sky.kind == SkyKind::Picture;
+                let files = [
+                    c.matte.is_active().then(|| c.matte.file()),
+                    sky.then(|| c.sky.file()),
+                ];
+                for file in files.into_iter().flatten() {
+                    if mattes.contains_key(&file) {
+                        continue;
+                    }
                     let info = if is_scene && Path::new(&file.path) == path {
                         info.clone()
                     } else {
                         self.matte_info(&file)?.clone()
                     };
-                    let (size, frames) = ([info.width, info.height], info.frames);
-                    mattes.insert(file, MatteInfo { size, frames });
+                    let about = MatteInfo {
+                        size: [info.width, info.height],
+                        frames: info.frames,
+                        space: info.assumed_space(),
+                    };
+                    mattes.insert(file, about);
                 }
             }
         }

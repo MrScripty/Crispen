@@ -1306,6 +1306,7 @@ fn a_matte_file_limits_the_node_and_must_exist() {
     let info = MatteInfo {
         size: [32, 16],
         frames: 5,
+        space: ColorSpace::SRGB,
     };
     let render = |g: &NodeGraph, known: bool| {
         let mattes = known
@@ -3977,4 +3978,360 @@ fn only_edges_are_sharpened() {
     );
     let gained = (step(&only) - height) / (step(&all) - height);
     assert!(gained > 0.85, "{gained}");
+}
+
+#[test]
+fn light_stays_the_same_in_a_node_with_its_own_color_space() {
+    // Tools that mix light must read it with the curve of the node's space. The picture is
+    // smooth, as signals between two pixels do depend on the curve.
+    let src = Image::from_fn(96, 54, |x, y| {
+        let wave = |v: u32, n: f32| 0.5 - 0.5 * (v as f32 / n * std::f32::consts::TAU).cos();
+        let v = 0.2 + 0.5 * wave(x, 32.0);
+        [v, 0.5 * v + 0.3 * wave(y, 27.0), 0.3, 1.0]
+    });
+    type Set = fn(&mut Corrector);
+    let tools: [(&str, Set); 4] = [
+        ("camera blur", |c| c.camera_blur.zoom = 0.3),
+        ("prism", |c| (c.prism.distance, c.prism.smear) = (0.1, 1.0)),
+        ("gate", |c| {
+            (c.gate.enabled, c.gate.scale, c.gate.soft) = (true, 0.7, 0.2);
+            (c.gate.fill, c.gate.fade) = (GateFill::Picture, 0.0);
+            c.gate.blur = 0.0;
+        }),
+        ("camera shake", |c| {
+            (c.camera_shake.pan, c.camera_shake.shutter) = (0.3, 1.0);
+            c.camera_shake.period = 3.0;
+        }),
+    ];
+    for (name, set) in tools {
+        let want = working(&edited(set), &src);
+        let got = working(
+            &edited(|c| {
+                set(c);
+                c.color_space = Some(ColorSpace {
+                    transfer: Transfer::Srgb,
+                    ..ColorSpace::DAVINCI
+                });
+            }),
+            &src,
+        );
+        assert_ne!(want.pixels, src.pixels, "{name}");
+        for (a, b) in got.pixels.iter().zip(&want.pixels) {
+            assert!(
+                (0..3).all(|c| (a[c] - b[c]).abs() < 3e-3),
+                "{name}: {a:?} {b:?}"
+            );
+        }
+    }
+}
+
+/// Render a node with another sky over a clip, in the timeline's signal. The clip and the
+/// sky hold linear light in the timeline's primaries.
+fn with_sky(
+    g: &NodeGraph,
+    src: &Image,
+    sky: Option<&Image>,
+    frame: u32,
+    stabilizer: Option<&Stabilizer>,
+) -> Result<Image, engine::plan::PlanError> {
+    let linear = ColorSpace {
+        transfer: Transfer::Linear,
+        ..ColorSpace::DAVINCI
+    };
+    let about = |i: &Image| MatteInfo {
+        size: [i.width, i.height],
+        frames: 1,
+        space: linear,
+    };
+    let mattes = sky
+        .map(|i| (g.corrector(1).unwrap().sky.file(), about(i)))
+        .into_iter()
+        .collect();
+    let size = [src.width, src.height];
+    let rq = RenderRequest {
+        reach: &[],
+        graphs: &[g],
+        luts: &LutLibrary::default(),
+        source_size: size,
+        output_size: size,
+        source_space: linear,
+        timeline: linear,
+        output: &OutputTransform::default(),
+        output_lut: None,
+        dead: &[],
+        lens: Lens::default(),
+        sizing: Sizing::default(),
+        stabilizer,
+        blanking: None,
+        mattes: &mattes,
+        masks: &NoMasks,
+        frame,
+        frames: 100,
+        view: View::Final,
+        keep_timeline: true,
+    };
+    let p = plan(&rq)?;
+    let files = p.sources.iter().map(|s| match &s.matte {
+        Some(_) => sky.unwrap(),
+        None => src,
+    });
+    let files: Vec<_> = files.collect();
+    Ok(cpu::render_with(&p, &files, &mut NoEffects).unwrap())
+}
+
+fn picture_of_a_sky(c: &mut Corrector) {
+    (c.sky.kind, c.sky.path) = (SkyKind::Picture, "sky".into());
+}
+
+/// A window over the upper half, with a hard edge.
+fn upper_half() -> Window {
+    Window {
+        shape: WindowShape::Linear { softness: [0.0; 4] },
+        center: [0.5, 0.25],
+        size: [4.0, 0.25],
+        ..Window::default()
+    }
+}
+
+#[test]
+fn a_picture_takes_the_place_of_a_sky() {
+    let src = Image::from_fn(160, 90, |_, y| {
+        if y < 45 {
+            [0.5, 0.6, 0.9, 1.0]
+        } else {
+            [0.1, 0.2, 0.05, 1.0]
+        }
+    });
+    // Twice as wide as the frame is shaped, so its sides are cut off: 160 of 320 columns
+    // are seen, and the frame begins at column 80.
+    let sky = Image::from_fn(320, 90, |x, y| {
+        [x as f32 / 320.0, y as f32 / 90.0, 0.25, 1.0]
+    });
+    let g = edited(|c| {
+        picture_of_a_sky(c);
+        c.windows = vec![upper_half()];
+        c.sky.clean = 0.0;
+    });
+    let o = with_sky(&g, &src, Some(&sky), 0, None).unwrap();
+    for (x, y) in [(10, 5), (80, 20), (150, 40)] {
+        let (got, want) = (o.at(x, y), sky.at(x + 80, y));
+        assert!(
+            (0..3).all(|c| (got[c] - want[c]).abs() < 1e-3),
+            "{got:?} {want:?}"
+        );
+    }
+    assert_eq!(o.at(80, 60)[..3], src.at(80, 60)[..3]);
+
+    // A quarter of the frame to the right, and the node's own gain on the sky alone.
+    let mut moved = g.clone();
+    let c = moved.corrector_mut(1).unwrap();
+    c.sky.pan = 0.25;
+    c.primaries.gain.master = 2.0;
+    let o = with_sky(&moved, &src, Some(&sky), 0, None).unwrap();
+    let (got, want) = (o.at(80, 20), sky.at(120, 20));
+    assert!(
+        (0..3).all(|c| (got[c] - 2.0 * want[c]).abs() < 2e-3),
+        "{got:?}"
+    );
+    assert_eq!(o.at(80, 60)[..3], src.at(80, 60)[..3]);
+
+    // Beyond its edge it is mirrored: 120 columns to the right, the frame's column 10
+    // shows 30 columns before the first.
+    moved.corrector_mut(1).unwrap().sky.pan = 0.75;
+    let o = with_sky(&moved, &src, Some(&sky), 0, None).unwrap();
+    let (got, want) = (o.at(10, 20), sky.at(29, 20));
+    assert!((got[0] - 2.0 * want[0]).abs() < 3e-3, "{got:?}");
+
+    // A file that is not there is an error.
+    let error = with_sky(&g, &src, None, 0, None).unwrap_err();
+    assert!(matches!(error, engine::plan::PlanError::MissingMatte(f) if f.path == "sky"));
+}
+
+#[test]
+fn the_old_sky_does_not_shine_through_edges() {
+    // On the left, leaves of light 0.05 cover the old sky by half, and the key knows.
+    let (leaf, old, new) = (0.05, 0.8, 0.1);
+    let src = Image::from_fn(160, 90, |x, y| {
+        let v = match (y, x) {
+            (45.., _) => leaf,
+            (30..45, ..80) => 0.5 * leaf + 0.5 * old,
+            _ => old,
+        };
+        [v, v, v, 1.0]
+    });
+    let sky = Image::from_fn(160, 90, |_, _| [new, new, new, 1.0]);
+    let mut g = edited(|c| {
+        picture_of_a_sky(c);
+        // From 0 at the light of leaves to 1 at that of the sky.
+        c.qualifier.enabled = true;
+        c.qualifier.mode = QualifierMode::Rgb;
+        c.qualifier.red.low = 0.5 * (leaf + old);
+        c.qualifier.red.low_soft = old - leaf - 0.01;
+    });
+    let at = |g: &NodeGraph| with_sky(g, &src, Some(&sky), 0, None).unwrap().at(20, 33)[0];
+    let clean = at(&g);
+    g.corrector_mut(1).unwrap().sky.clean = 0.0;
+    let plain = at(&g);
+    let k = {
+        // The key that the qualifier gives, from the plain mixture.
+        let own = 0.5 * (leaf + old);
+        (plain - own) / (new - own)
+    };
+    assert!((0.3..0.7).contains(&k), "{k}");
+    let want = (0.5 * (leaf + old) - k * old).max(0.0) + k * new;
+    assert!((clean - want).abs() < 2e-3, "{clean} {want} {plain}");
+    assert!(clean < plain - 0.1);
+}
+
+#[test]
+fn what_stands_before_a_sky_changes_as_its_light_does() {
+    let src = Image::from_fn(160, 90, |_, y| {
+        if y < 45 {
+            [0.4, 0.4, 0.4, 1.0]
+        } else {
+            [0.1, 0.1, 0.1, 1.0]
+        }
+    });
+    // Half as bright, and redder.
+    let sky = Image::from_fn(160, 90, |_, _| [0.5, 0.11, 0.2, 1.0]);
+    let luma = 0.2126 * 0.5 + 0.7152 * 0.11 + 0.0722 * 0.2;
+    let part = |color, light| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            c.windows = vec![upper_half()];
+            (c.sky.match_color, c.sky.match_light) = (color, light);
+        });
+        with_sky(&g, &src, Some(&sky), 0, None).unwrap().at(80, 70)
+    };
+    let near = |got: [f32; 4], want: [f32; 3]| {
+        assert!(
+            (0..3).all(|c| (got[c] - want[c]).abs() < 1e-3),
+            "{got:?} {want:?}"
+        )
+    };
+    near(part(0.0, 0.0), [0.1; 3]);
+    near(part(1.0, 1.0), [0.125, 0.0275, 0.05]);
+    near(part(0.0, 1.0), [0.1 * luma / 0.4; 3]);
+    near(part(1.0, 0.0), [0.5, 0.11, 0.2].map(|v| 0.1 * v / luma));
+}
+
+#[test]
+fn a_sky_moves_with_a_tracked_window_and_with_the_camera() {
+    let src = Image::from_fn(160, 90, |_, _| [0.3, 0.3, 0.3, 1.0]);
+    let sky = Image::from_fn(160, 90, |x, y| {
+        [x as f32 / 160.0, y as f32 / 90.0, 0.0, 1.0]
+    });
+    let close = |got: [f32; 4], x: f32, y: f32| {
+        // Value of a column is that of its left edge.
+        let want = [(x - 0.5) / 160.0, (y - 0.5) / 90.0];
+        assert!(
+            (0..2).all(|c| (got[c] - want[c]).abs() < 2e-3),
+            "{got:?} {want:?}"
+        );
+    };
+    // A window that leads, but selects nothing, went 16 pixels to the right and 9 down,
+    // and became twice as large about its center, which was at pixel 40, 45.
+    let mut g = edited(|c| {
+        picture_of_a_sky(c);
+        c.sky.follow = SkyFollow::Window;
+        c.windows = vec![Window {
+            enabled: false,
+            center: [0.25, 0.5],
+            track: vec![
+                TrackSample::still(0),
+                TrackSample {
+                    dx: 0.1,
+                    dy: 0.1,
+                    scale: 2.0,
+                    ..TrackSample::still(10)
+                },
+            ],
+            ..Window::default()
+        }];
+    });
+    let o = with_sky(&g, &src, Some(&sky), 0, None).unwrap();
+    close(o.at(100, 30), 100.5, 30.5);
+    let o = with_sky(&g, &src, Some(&sky), 10, None).unwrap();
+    close(o.at(56, 54), 40.25, 45.25);
+    close(
+        o.at(100, 30),
+        40.0 + (100.5 - 56.0) / 2.0,
+        45.0 + (30.5 - 54.0) / 2.0,
+    );
+
+    // The scene went 9 pixels to the left and down.
+    let path = vec![
+        Pose::STILL,
+        Pose {
+            dx: -0.1,
+            dy: 0.1,
+            ..Pose::STILL
+        },
+    ];
+    let mut steady = Stabilizer {
+        enabled: false,
+        path,
+        ..Stabilizer::default()
+    };
+    g.corrector_mut(1).unwrap().sky.follow = SkyFollow::Camera;
+    let o = with_sky(&g, &src, Some(&sky), 1, Some(&steady)).unwrap();
+    close(o.at(80, 50), 89.5, 41.5);
+    // Held like on a tripod, the picture does not move, and neither does the sky.
+    (steady.enabled, steady.mode, steady.fill) = (true, Steadiness::Lock, false);
+    let o = with_sky(&g, &src, Some(&sky), 1, Some(&steady)).unwrap();
+    close(o.at(80, 50), 80.5, 50.5);
+}
+
+#[test]
+fn a_sky_is_drawn_with_haze_clouds_and_a_sun() {
+    let src = Image::from_fn(160, 90, |_, _| [0.3, 0.3, 0.3, 1.0]);
+    let draw = |f: &dyn Fn(&mut Sky), frame| {
+        let g = edited(|c| {
+            c.sky.kind = SkyKind::Drawn;
+            (c.sky.clouds, c.sky.horizon, c.sky.haze) = (0.0, 0.8, 0.2);
+            (c.sky.color, c.sky.horizon_color) = ([0.2; 3], [0.6; 3]);
+            f(&mut c.sky);
+        });
+        with_sky(&g, &src, None, frame, None).unwrap()
+    };
+    // Grey stays grey in every gamut. Row 22.5 is 0.55 picture heights above the horizon.
+    let clear = draw(&|_| (), 0);
+    let want = 0.2 + 0.4 * (-(0.8f32 - 22.5 / 90.0) / 0.2).exp();
+    assert!(
+        (clear.at(50, 22)[1] - want).abs() < 2e-3,
+        "{:?} {want}",
+        clear.at(50, 22)
+    );
+    assert!((clear.at(50, 85)[1] - 0.6).abs() < 1e-3);
+
+    // A sun of half a picture height across at a quarter of the width.
+    let sun = |s: &mut Sky| {
+        (s.sun, s.sun_center, s.sun_size) = (5.0, [0.25, 0.25], 0.25);
+        (s.sun_color, s.glare) = ([1.0; 3], 0.0);
+    };
+    let o = draw(&sun, 0);
+    assert!((o.at(40, 22)[1] - clear.at(40, 22)[1] - 5.0).abs() < 1e-2);
+    assert!((o.at(40, 41)[1] - clear.at(40, 41)[1] - 5.0).abs() < 1e-2);
+    assert_eq!(o.at(70, 22), clear.at(70, 22));
+
+    // Clouds cover more and more of the sky, never what is below the horizon.
+    let covered = |cover: f32| {
+        let o = draw(
+            &|s| {
+                (s.clouds, s.cover, s.softness) = (1.0, cover, 0.0);
+                (s.cloud_color, s.haze) = ([0.0; 3], 0.01);
+            },
+            0,
+        );
+        assert!((o.at(50, 80)[1] - 0.6).abs() < 1e-3);
+        let dark = (0..160 * 50).filter(|i| o.pixels[*i][1] < 0.15).count();
+        dark as f32 / (160.0 * 50.0)
+    };
+    let all: Vec<f32> = [0.0, 0.3, 0.6, 1.0].map(covered).to_vec();
+    assert!(all.is_sorted() && all[0] < 0.05 && all[3] > 0.95, "{all:?}");
+
+    // They drift and change, which is the same again for the same frame.
+    let moving = |s: &mut Sky| (s.clouds, s.drift, s.change) = (1.0, 0.1, 0.05);
+    assert_ne!(draw(&moving, 0).pixels, draw(&moving, 9).pixels);
+    assert_eq!(draw(&moving, 9).pixels, draw(&moving, 9).pixels);
 }

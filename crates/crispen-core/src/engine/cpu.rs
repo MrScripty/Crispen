@@ -591,6 +591,11 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Paint => super::stylize::paint(src[0], p, x, y),
             Op::Stylize => super::stylize::stylize(&src, p, x, y),
             Op::Trail => super::trails::trail(q, src, p, x, y),
+            Op::SkyPicture => super::sky::picture(q, src[0], p, x, y),
+            Op::SkyDraw => super::sky::draw(q, p, x, y),
+            Op::SkyShare => super::sky::share(q, src, p, x, y),
+            Op::SkyGain => super::sky::gain(src, p),
+            Op::SkyJoin => super::sky::join(q, src, p, x, y),
             Op::GateFill => super::gate::behind(src[0], p, x, y),
             Op::Gate => super::gate::gate(q, src, p, x, y),
             Op::Prism => super::gate::prism(q, src[0], p, x, y),
@@ -655,7 +660,8 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let matte = (p.u[1] != 0).then(|| at(2)[0]);
                 let external = if p.u[2] != 0 { at(3)[3] } else { 1.0 };
                 let b = p.u[0] as usize;
-                point::run_finish(q, b, rgb(at(0)), rgb(at(1)), site, matte, external)
+                let (x, graded) = (rgb(at(0)), rgb(at(1)));
+                point::run_finish(q, b, x, graded, site, matte, external, p.u[3] != 0)
             }
             Op::Parallel => {
                 let (sum, new, before) = (at(0), at(1), at(2));

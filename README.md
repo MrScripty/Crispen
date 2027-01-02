@@ -125,6 +125,9 @@ and everything runs on the CPU.
   frames, lights that draw lines, and the uneven steps of stop motion
 - **Frame** the gates of film formats with round corners, black bars filled with the blurred
   picture, and pictures that float above a background and throw a shadow
+- **Sky** another sky where a window, key or object selects the old one: a picture, a video or
+  a drawn one with clouds, haze and a sun. It moves with a tracked window or the camera, the
+  old sky's light goes from hair and leaves, and the scene can take on the new one's light
 - **Film look** subtractive richness, rosier or more golden skin, bleach bypass, fade, split tone, vignette, light
   flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
@@ -520,8 +523,13 @@ Crispen differs from Resolve on purpose here:
   per frame and looks at up to three. It does not remove purple halos around bright lights, which have
   another cause.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
-  and Scanlines with fewer settings. The results were not compared. Watercolor and replacing
-  skies have no counterpart.
+  and Scanlines with fewer settings. The results were not compared. Watercolor has no
+  counterpart.
+- Sky replacement follows the settings of Resolve's; the results were not compared. Ours
+  takes the new sky from a file without extra nodes, and the old sky's light out of edges. It
+  has no automatic size for a moving sky, which is mirrored at its edges instead, and matches
+  the scene to the whole sky, not to parts of the horizon. Lens blur, distortion and grain of
+  the new sky are the node's other tools.
 - The frame tool covers Resolve's Film Gate, Drop Shadow and Blanking Fill, apart from
   stretching the edges of a picture into its bars. Prism Blur has its settings but the
   vignette, which is in the Film palette. The results were not compared.

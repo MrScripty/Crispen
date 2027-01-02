@@ -1811,6 +1811,7 @@ fn finish_node(@builtin(global_invocation_id) id: vec3<u32>) {
     if A.u0.z != 0u { linked = textureLoad(t3, p, 0).a; }
     let k = key(b, to_node_space(b, x), site(id), height(), matte, linked);
     let o = finish(b, textureLoad(t1, p, 0).rgb, site(id), height());
+    if A.u0.w != 0u { put(id, vec4<f32>(o, k)); return; }
     put(id, vec4<f32>(join(b, x, o, k), k));
 }
 
@@ -2265,29 +2266,29 @@ fn gate_fill(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn gate(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
-    let timeline = tf(A.u0.x + N_TL_TF);
+    let space = tf(A.u0.x + N_TF);
     let b = A.u0.y;
     let p = vec2<i32>(id.xy);
     let middle = vec2<f32>(A.size.xy) * 0.5;
     let at = site(id) - middle;
     let opening = vec2<f32>(P[b], P[b + 1u]);
     let radius = P[b + 2u];
-    let front = decode(timeline, bilinear(t0, middle + at / P[b + 4u]).rgb);
+    let front = decode(space, bilinear(t0, middle + at / P[b + 4u]).rgb);
     let color = vec3<f32>(P[b + 10u], P[b + 11u], P[b + 12u]);
-    var back = decode(timeline, textureLoad(t1, p, 0).rgb);
+    var back = decode(space, textureLoad(t1, p, 0).rgb);
     back += (color - back) * P[b + 5u];
     let shade = vec2<f32>(P[b + 7u], P[b + 8u]);
     let deep = clamp(0.5 - off_opening(at - shade, opening, radius) / max(P[b + 9u], 1.0), 0.0, 1.0);
     back *= 1.0 - P[b + 6u] * deep * deep * (3.0 - 2.0 * deep);
     let there = clamp(0.5 - off_opening(at, opening, radius) / max(P[b + 3u], 1.0), 0.0, 1.0);
-    let out = encode(timeline, back + (front - back) * there);
+    let out = encode(space, back + (front - back) * there);
     put(id, vec4<f32>(out, textureLoad(t0, p, 0).a));
 }
 
 @compute @workgroup_size(8, 8)
 fn prism(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
-    let timeline = tf(A.u0.x + N_TL_TF);
+    let space = tf(A.u0.x + N_TF);
     let n = max(A.u0.y, 1u);
     let center = A.f0.xy;
     let at = site(id) - center;
@@ -2296,10 +2297,146 @@ fn prism(@builtin(global_invocation_id) id: vec3<u32>) {
         let along = (f32(i) + 0.5) / f32(n) * 2.0 - 1.0;
         for (var c = 0; c < 3; c++) {
             let larger = 1.0 + f32(c - 1) * A.f0.z + along * A.f0.w;
-            sum[c] += decode(timeline, bilinear(t0, center + at / larger).rgb)[c];
+            sum[c] += decode(space, bilinear(t0, center + at / larger).rgb)[c];
         }
     }
-    put(id, vec4<f32>(encode(timeline, sum / f32(n)), textureLoad(t0, vec2<i32>(id.xy), 0).a));
+    put(id, vec4<f32>(encode(space, sum / f32(n)), textureLoad(t0, vec2<i32>(id.xy), 0).a));
+}
+
+// Another sky. See `sky.rs`.
+fn sky_place(id: vec3<u32>) -> vec2<f32> {
+    let at = apply(A.u0.x + SKY_PLACE, vec3<f32>(site(id), 1.0));
+    return at.xy / max(at.z, 1e-3);
+}
+
+@compute @workgroup_size(8, 8)
+fn sky_picture(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let at = sky_place(id);
+    let size = vec2<f32>(textureDimensions(t0));
+    let n = clamp(i32(ceil(A.f0.x)), 1, 16);
+    var sum = vec3<f32>(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let off = ((vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5) * A.f0.x;
+            var p = at + off;
+            p -= floor(p / (2.0 * size)) * 2.0 * size;
+            p = min(p, 2.0 * size - p);
+            if A.f0.x <= 1.0 { sum += sharp(t0, p).rgb; } else { sum += bilinear(t0, p).rgb; }
+        }
+    }
+    put(id, vec4<f32>(input_transform(A.u0.y, sum / f32(n * n)), 1.0));
+}
+
+fn cloud_thickness(start: vec2<f32>, time: f32, detail: f32, step: f32, layers: i32) -> f32 {
+    var at = start;
+    var sum = 0.0;
+    var whole = 0.0;
+    var share = 1.0;
+    var size = 1.0;
+    for (var i = 0; i < 6; i++) {
+        if i < layers {
+            let seen = clamp(2.0 - 4.0 * step * size, 0.0, 1.0);
+            let p = vec3<f32>(at, time * (1.0 + 0.5 * f32(i)));
+            sum += share * seen * cloud_layer(p, 0, u32(i) * 0x9e3779b9u);
+        }
+        whole += share;
+        share *= detail;
+        size *= 2.0;
+        at = 2.0 * vec2<f32>(0.8 * at.x - 0.6 * at.y, 0.6 * at.x + 0.8 * at.y) + vec2<f32>(17.0, 31.0);
+    }
+    return 0.5 + 1.6 * sum / whole;
+}
+
+fn on_clouds(b: u32, at: vec2<f32>) -> vec2<f32> {
+    let k = 1.0 / (max(P[b + SKY_HORIZON] - at.y, 0.0) + 0.15);
+    let size = P[b + SKY_CLOUD_SIZE];
+    return vec2<f32>(at.x * k / (size * P[b + SKY_STRETCH]), k / size);
+}
+
+@compute @workgroup_size(8, 8)
+fn sky_draw(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let b = A.u0.x;
+    let at = sky_place(id);
+    let up = P[b + SKY_HORIZON] - at.y;
+    let high = max(up, 0.0);
+    let far = exp(-high / max(P[b + SKY_HAZE], 0.01));
+    let low = p3(b + SKY_NEAR_HORIZON);
+    var light = mix(p3(b + SKY_ZENITH), low, far);
+
+    let sun = vec2<f32>(P[b + SKY_SUN_AT], P[b + SKY_SUN_AT + 1u]);
+    let radius = P[b + SKY_SUN_SIZE];
+    let away = length(at - sun);
+    let near = away / (3.0 * radius);
+    let glare = P[b + SKY_GLARE] / (1.0 + near * near);
+    light += p3(b + SKY_SUN_COLOR) * P[b + SKY_SUN] * (1.0 - ramp(0.9 * radius, 1.1 * radius, away) + glare);
+
+    if P[b + SKY_CLOUDS] > 0.0 && up > 0.0 {
+        let size = P[b + SKY_CLOUD_SIZE];
+        var here = on_clouds(b, at);
+        var way = on_clouds(b, sun) - here;
+        way *= 0.3 / max(length(way), 1e-3);
+        here.x += P[b + SKY_DRIFT];
+        let time = P[b + SKY_TIME];
+        let detail = P[b + SKY_DETAIL];
+        let step = P[b + SKY_PIXEL] / ((high + 0.15) * (high + 0.15) * size);
+        let thick = cloud_thickness(here, time, detail, step, 6);
+        let toward = cloud_thickness(here + way, time, detail, step, 4);
+        let least = 0.88 - 0.88 * P[b + SKY_COVER];
+        let fade = 0.02 + 0.3 * P[b + SKY_SOFT];
+        let lit = clamp(0.6 + 2.5 * (thick - toward), 0.0, 1.0);
+        let shade = mix(0.35, 1.0, lit) * (1.0 - 0.35 * ramp(0.0, 0.35, thick - least));
+        let there = ramp(least - fade, least + fade, thick) * min(high * 12.0, 1.0);
+        let cloud = mix(p3(b + SKY_CLOUD_COLOR) * shade, low, far * far);
+        light = mix(light, cloud, there * P[b + SKY_CLOUDS]);
+    }
+    put(id, vec4<f32>(encode(tf(A.u0.y + N_TL_TF), light), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn sky_share(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let light = decode(tf(A.u0.x + N_TL_TF), textureLoad(t0, p, 0).rgb);
+    let k = clamp(textureLoad(t1, p, 0).a, 0.0, 1.0);
+    let weight = ramp(0.7, 0.98, k) / (1.0 + max(max(light.r, light.g), max(light.b, 0.0)));
+    put(id, vec4<f32>(light, 1.0) * weight);
+}
+
+@compute @workgroup_size(1)
+fn sky_gain(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let before = textureLoad(t0, vec2<i32>(0), 0);
+    let after = textureLoad(t1, vec2<i32>(0), 0);
+    if before.a < 1e-6 || after.a < 1e-6 { put(id, vec4<f32>(1.0)); return; }
+    let old = max(before.rgb / before.a, vec3<f32>(1e-4));
+    let new_light = max(after.rgb / after.a, vec3<f32>(1e-4));
+    let whole = clamp(max(dot(LUMA, new_light), 1e-4) / max(dot(LUMA, old), 1e-4), 0.0625, 16.0);
+    let each = clamp(new_light / old / whole, vec3<f32>(0.25), vec3<f32>(4.0));
+    put(id, vec4<f32>(pow(each, vec3<f32>(A.f0.x)) * pow(whole, A.f0.y), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn sky_join(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let b = A.u0.x;
+    let timeline = tf(b + N_TL_TF);
+    let signal = textureLoad(t0, p, 0).rgb;
+    let sky = textureLoad(t1, p, 0);
+    let shares = join_shares(b, sky.a);
+    let over = decode(timeline, join_top(b, signal, sky.rgb));
+    let old = soft(t2, id);
+    var front = decode(timeline, signal);
+    if old.a > 1e-6 {
+        let k = clamp(sky.a, 0.0, 1.0);
+        let clean = (front - k * old.rgb / old.a) / max(1.0 - k, 1e-3);
+        let dark = max(front, vec3<f32>(0.0));
+        front = select(front, mix(front, clamp(clean, vec3<f32>(0.0), dark), A.f0.x), front > vec3<f32>(0.0));
+    }
+    if A.u0.y != 0u { front *= textureLoad(t3, vec2<i32>(0), 0).rgb; }
+    put(id, vec4<f32>(encode(timeline, front * (1.0 - shares) + over * shares), sky.a));
 }
 
 // Whether a value is over the least one. 0 takes everything.

@@ -167,6 +167,22 @@ block! {
 }
 
 block! {
+    /// A drawn sky. Lengths are in picture heights from the middle of the frame, and colors
+    /// are light in the timeline's primaries.
+    sky, "SKY" {
+        // From pixels to places in the sky.
+        PLACE: 9,
+        HORIZON: 1, HAZE: 1, ZENITH: 3, NEAR_HORIZON: 3,
+        CLOUDS: 1, CLOUD_COLOR: 3, COVER: 1, SOFT: 1, CLOUD_SIZE: 1, STRETCH: 1, DETAIL: 1,
+        // Of the clouds, in their own size.
+        DRIFT: 1, TIME: 1,
+        SUN: 1, SUN_AT: 2, SUN_SIZE: 1, SUN_COLOR: 3, GLARE: 1,
+        // How large one is.
+        PIXEL: 1,
+    }
+}
+
+block! {
     /// Timeline to display.
     output, "O" {
         TL_TF: 9, TONE: 1, TO_RENDER: 9, SCALE: 4, TO_DISPLAY: 9,
@@ -262,6 +278,7 @@ pub fn wgsl_constants() -> String {
     emit(stroke::PREFIX, stroke::SLOTS, stroke::LEN);
     emit(window::PREFIX, window::SLOTS, window::LEN);
     emit(input::PREFIX, input::SLOTS, input::LEN);
+    emit(sky::PREFIX, sky::SLOTS, sky::LEN);
     emit(output::PREFIX, output::SLOTS, output::LEN);
     for (name, bit) in flag::ALL {
         let _ = writeln!(s, "const F_{name}: u32 = {bit}u;");

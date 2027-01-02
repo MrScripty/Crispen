@@ -1060,7 +1060,17 @@ fn blend(mode: u32, b: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
 // Put a node's result over what came in.
 fn join(b: u32, x: vec3<f32>, graded: vec3<f32>, k: f32) -> vec3<f32> {
     if (pu(b + N_FLAGS) & F_JOIN) == 0u { return mix(x, graded, k); }
-    return mix(x, blend(pu(b + N_BLEND), x, graded), k * p3(b + N_CHANNELS));
+    return mix(x, join_top(b, x, graded), join_shares(b, k));
+}
+
+// What a node puts over its input, and how much of it.
+fn join_top(b: u32, x: vec3<f32>, graded: vec3<f32>) -> vec3<f32> {
+    if (pu(b + N_FLAGS) & F_JOIN) == 0u { return graded; }
+    return blend(pu(b + N_BLEND), x, graded);
+}
+fn join_shares(b: u32, k: f32) -> vec3<f32> {
+    if (pu(b + N_FLAGS) & F_JOIN) == 0u { return vec3<f32>(k); }
+    return k * p3(b + N_CHANNELS);
 }
 
 fn run_node(b: u32, x: vec3<f32>, site: vec2<f32>, height: f32, linked: f32) -> vec4<f32> {
