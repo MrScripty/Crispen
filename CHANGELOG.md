@@ -6,6 +6,7 @@ What users of Crispen notice, by version.
 
 The first version with packages to install, for Linux on x86_64.
 
+- Crispen is now under the Apache License 2.0. Earlier versions came under the MIT license.
 - `crispen` is the application, `crispen-rpc` serves its tools to programs and agents
   without a window, and `crispen-models` downloads the optional networks.
 - The [README](README.md) describes the tools, and what was compared with DaVinci
