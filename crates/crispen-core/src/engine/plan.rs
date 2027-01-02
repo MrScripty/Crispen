@@ -1284,7 +1284,7 @@ impl<'a> Builder<'a> {
 
     /// Framing of the frame being processed.
     fn framing(&self) -> Framing {
-        let at = (self.frame as usize).min(self.steady.len().saturating_sub(1));
+        let at = self.rq.stabilizer.map_or(0, |s| s.index(self.frame));
         Framing {
             steady: self.steady.get(at).copied().unwrap_or(Pose::STILL),
             sizing: self.rq.sizing,
@@ -2313,9 +2313,11 @@ impl<'a> Builder<'a> {
                 math::mul(&math::mul(&shift(was), &back), &own)
             }
             SkyFollow::Camera => {
-                let path = self.rq.stabilizer.map_or(&[][..], |s| &s.path);
-                let at = (self.frame as usize).min(path.len().saturating_sub(1));
-                let Some(pose) = path.get(at) else { return own };
+                let pose = self.rq.stabilizer.and_then(|s| {
+                    let first = s.path.first()?;
+                    Some(first.inverse().then(s.path.get(s.index(self.frame))?))
+                });
+                let Some(pose) = pose else { return own };
                 let source = self.rq.source_size;
                 let size = source.map(|n| n as f32);
                 let whole = |m: [f32; 6]| {
