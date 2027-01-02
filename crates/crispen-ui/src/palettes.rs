@@ -8,8 +8,8 @@ use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, CameraBlur, CameraShake, ColorSlice, ColorWarper,
     ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, Distort, DistortEdge, DistortKind,
     EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, Gate, GateFill, GhostShape,
-    Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
-    MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
+    Glow, Grain, Halos, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels,
+    LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
     NoiseReduction, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode, Rays,
     Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
     SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Texture, TrailBlend, TrailKind,
@@ -2265,11 +2265,12 @@ impl App {
         // Three headings, twelve rows and what lies between them, and the last tools.
         let height = 3.0 * 22.0
             + 12.0 * 24.0
-            + 7.0 * 3.0
+            + 8.0 * 3.0
             + STYLIZE_HEIGHT
             + TRAILS_HEIGHT
             + PRISM_HEIGHT
             + GATE_HEIGHT
+            + HALOS_HEIGHT
             + sky_height(&c.sky);
         let offset = ui.scroll("effects", right, height);
         ui.d.push_clip(right);
@@ -2439,6 +2440,8 @@ impl App {
         prism(ui, right.take_top(PRISM_HEIGHT), &mut c.prism);
         right.take_top(3.0);
         gate(ui, right.take_top(GATE_HEIGHT), &mut c.gate);
+        right.take_top(3.0);
+        halos(ui, right.take_top(HALOS_HEIGHT), &mut c.halos);
         right.take_top(3.0);
         self.sky(ui, right, &mut c.sky);
         ui.d.pop_clip();
@@ -4433,6 +4436,49 @@ fn prism(ui: &mut Ui, mut r: Rect, t: &mut Prism) {
         let n = number(-4.0, 5.0, 0.5).decimals(3).speed(0.001);
         let path = format!("prism.center.{i}");
         ui.field(row.column(i, 2, 8.0), name, &path, &mut t.center[i], &n);
+    }
+}
+
+/// A heading and four rows.
+const HALOS_HEIGHT: f32 = 22.0 + 4.0 * 24.0;
+
+/// Color beside bright things that the lens put there.
+fn halos(ui: &mut Ui, mut r: Rect, t: &mut Halos) {
+    if heading(ui, r.take_top(22.0), "Purple halos", "halos") {
+        *t = Halos::default();
+    }
+    let size = number(0.0, 0.02, 0.003).decimals(4).speed(0.00005);
+    for (label, path, v, n) in [
+        (
+            "Purple",
+            "halos.purple",
+            &mut t.purple,
+            number(0.0, 1.0, 0.0),
+        ),
+        ("Green", "halos.green", &mut t.green, number(0.0, 1.0, 0.0)),
+        ("Size", "halos.size", &mut t.size, size),
+    ] {
+        ui.slider(r.take_top(24.0), label, path, v, &n);
+    }
+    let row = r.take_top(24.0);
+    for (i, (label, path, v, n)) in [
+        (
+            "Edges over",
+            "halos.step",
+            &mut t.step,
+            number(0.0, 1.0, 0.15),
+        ),
+        (
+            "Keep areas",
+            "halos.keep",
+            &mut t.keep,
+            number(0.0, 1.0, 1.0),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.field(row.column(i, 2, 8.0), label, path, v, &n);
     }
 }
 

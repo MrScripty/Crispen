@@ -234,6 +234,11 @@ pub enum Op {
     /// What lies behind the opening of a gate, and the picture in it. See `gate.rs`.
     GateFill,
     Gate,
+    /// Purple and green halos: what is around each pixel, where edges are, and the picture
+    /// without them. See `halos.rs`.
+    HaloPack,
+    HaloEdge,
+    HaloMend,
     /// Colors that lie apart as behind a prism.
     Prism,
     /// Takes each pixel from another place. `u = [kind, edge, parts, sheet, length of the
@@ -2438,6 +2443,20 @@ impl<'a> Builder<'a> {
         self.pass(Op::SkyJoin, &ids, size, &u, &[clean])
     }
 
+    fn without_halos(&mut self, picture: TexId, t: &Halos) -> TexId {
+        let size = self.size();
+        let sigma = self.pixels(t.size).max(0.5);
+        let counts = [t.purple, t.green].map(|v| (v > 0.0) as u32 as f32);
+        let pack = self.pass(Op::HaloPack, &[picture], size, &[], &counts);
+        let (small, s) = self.reduced(pack, sigma);
+        let near = self.mean_of(small, s, 0);
+        let edge = self.pass(Op::HaloEdge, &[picture, near], size, &[], &[]);
+        let (small, s) = self.reduced(edge, sigma);
+        let edge = self.mean_of(small, s, 0);
+        let f = [t.purple, t.green, t.step, t.keep];
+        self.pass(Op::HaloMend, &[picture, near, edge], size, &[], &f)
+    }
+
     /// A picture so small that a blur with this sigma, in pixels, takes few samples, and
     /// sigma at that size.
     fn reduced(&mut self, tex: TexId, sigma: f32) -> (TexId, f32) {
@@ -3554,6 +3573,9 @@ impl<'a> Builder<'a> {
             clean = self.pass(Op::Lerp, &[noisy, clean], size, &[], &[nr.blend]);
         }
 
+        if c.halos.is_active() {
+            clean = self.without_halos(clean, &c.halos);
+        }
         if c.dehaze.amount != 0.0 {
             clean = self.dehaze(b as usize, clean, &c.dehaze);
         }
@@ -4663,6 +4685,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.blur.detail().is_some()
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.skin.amount > 0.0
+        || c.halos.is_active()
         || c.dehaze.amount != 0.0
         || c.patch.enabled
         || c.lens_blur.radius > 0.0

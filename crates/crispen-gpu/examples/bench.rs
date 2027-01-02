@@ -125,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bands", |c| c.repair.bands = 0.004),
         ("stylize, paint", |c| c.stylize.kind = StylizeKind::Paint),
         ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
+        ("halos", |c| c.halos.purple = 1.0),
         ("prism", |c| c.prism.distance = 0.02),
         ("sky, drawn", |c| {
             (c.sky.kind, c.sky.match_light) = (SkyKind::Drawn, 0.5);

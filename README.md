@@ -106,7 +106,8 @@ and everything runs on the CPU.
   everything bright between the lenses; lens flares with glare, star, streak and up to 16 reflections, which follow a
   tracked window and go out with their light
 - **Framing** finding and covering dead pixels of the camera; lens correction (distortion,
-  color fringes, which are also measured and removed by themselves, vignette); stabilizer
+  color fringes, which are also measured and removed by themselves, vignette); removal of purple
+  and green halos beside bright things; stabilizer
   (smooth or locked, with a limit to how far it enlarges); pan, zoom and rotation for a clip or inside one node;
   blanking; pins that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
   and kaleidoscope
@@ -520,8 +521,9 @@ Crispen differs from Resolve on purpose here:
 - **Find fringes** measures how far a lens spreads red and blue apart. Resolve's Chromatic
   Aberration Removal is set by hand. Real UHD and 6K frames whose colors were spread by
   another 3 to 9 pixels in the corners were measured to within a tenth of a pixel. It takes about a second
-  per frame and looks at up to three. It does not remove purple halos around bright lights, which have
-  another cause.
+  per frame and looks at up to three. Purple halos around bright things have
+  another cause and a tool of their own (**Purple halos**). It was only tried on halos that
+  were added to pictures, not on real lenses or against Resolve.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
   and Scanlines with fewer settings. The results were not compared. Watercolor has no
   counterpart.

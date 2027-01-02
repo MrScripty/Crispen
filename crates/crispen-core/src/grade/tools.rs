@@ -2755,6 +2755,30 @@ impl Prism {
     }
 }
 
+params! {
+    /// Takes away the purple and green halos that lenses leave beside bright things.
+    Halos {
+        /// 0..1, from blue violet to magenta.
+        purple: f32 = 0.0,
+        /// 0..1.
+        green: f32 = 0.0,
+        /// At least as wide as the halos, in picture heights.
+        size: f32 = 0.003,
+        /// The least step in brightness that can have a halo, in the signal of the timeline.
+        /// At 0, all edges can.
+        step: f32 = 0.15,
+        /// 0..1, how much areas of these colors are kept that are wider than a halo. Less
+        /// is right where halos meet, as between twigs.
+        keep: f32 = 1.0,
+    }
+}
+
+impl Halos {
+    pub fn is_active(&self) -> bool {
+        self.size > 0.0 && (self.purple > 0.0 || self.green > 0.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkyKind {
@@ -3099,6 +3123,7 @@ params! {
         texture: Texture = Texture::default(),
         blur: BlurSharpen = BlurSharpen::default(),
         skin: SkinSmoothing = SkinSmoothing::default(),
+        halos: Halos = Halos::default(),
         dehaze: Dehaze = Dehaze::default(),
         lens_blur: LensBlur = LensBlur::default(),
         camera_blur: CameraBlur = CameraBlur::default(),
@@ -3313,6 +3338,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "texture": Texture,
         "blur": BlurSharpen,
         "skin": SkinSmoothing,
+        "halos": Halos,
         "dehaze": Dehaze,
         "lens_blur": LensBlur,
         "camera_blur": CameraBlur,

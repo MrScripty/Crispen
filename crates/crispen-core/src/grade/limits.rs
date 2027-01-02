@@ -237,6 +237,8 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("prism.smear", 0.0, 1.0),
     ("prism.blur", 0.0, 0.1),
     ("prism.center", -4.0, 5.0),
+    ("halos.size", 0.0, 0.02),
+    ("halos.*", 0.0, 1.0),
     ("gate.ratio", 0.0, 10.0),
     ("gate.scale", 0.05, 1.0),
     ("gate.soft", 0.0, 0.5),
