@@ -1099,6 +1099,18 @@ fn a_picture_is_pulled_by_pins_in_the_viewer() {
         pins.iter().map(|p| p.joined).collect::<Vec<_>>(),
         [false, false, true]
     );
+    // All that ripples offer is reached by scrolling.
+    let (s, app) = (d.session.clone(), &d.shell.app);
+    let star = serde_json::json!({"distort": {"kind": "ripples", "shape": "star", "shine": 0.5}});
+    let t = Target::clip(app.clip.unwrap());
+    lock(&s).set_params(t, app.node, &star, None).unwrap();
+    d.settle();
+    d.input.mouse = [700.0, 800.0];
+    d.input.wheel = -20.0;
+    d.frame();
+    d.input.wheel = 0.0;
+    d.settle();
+    d.shot("38c-ripples");
 }
 
 #[test]

@@ -290,6 +290,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("distort.phase", -1000.0, 1000.0),
     ("distort.speed", -100.0, 100.0),
     ("distort.parts", 2.0, 64.0),
+    ("distort.shine", 0.0, 1.0),
     ("distort.pins.*", -1.0, 2.0),
     ("camera_shake.pan", 0.0, 0.5),
     ("camera_shake.tilt", 0.0, 0.5),

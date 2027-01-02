@@ -3746,6 +3746,54 @@ fn a_mirror_shows_one_side_twice_and_what_shrinks_does_not_flicker() {
 }
 
 #[test]
+fn ripples_have_shapes_and_shine() {
+    // Only lighter to the right.
+    let src = Image::from_fn(320, 180, |x, _| {
+        let v = 0.2 + 0.5 * x as f32 / 320.0;
+        [v, v, v, 1.0]
+    });
+    let ripples = |src: &Image, shape, f: &dyn Fn(&mut Distort)| {
+        let g = edited(|c| {
+            (c.distort.kind, c.distort.shape) = (DistortKind::Ripples, shape);
+            (c.distort.amount, c.distort.size) = (0.9, 0.45);
+            f(&mut c.distort);
+        });
+        srgb(&g, src)
+    };
+    let moved = |out: &Image, x, y| (out.at(x, y)[0] - src.at(x, y)[0]).abs();
+    let most = |out: &Image| {
+        let all = (0..180).flat_map(|y| (0..320).map(move |x| (x, y)));
+        all.map(|(x, y)| moved(out, x, y)).fold(0.0, f32::max)
+    };
+    for shape in RippleShape::ALL {
+        let out = ripples(&src, shape, &|_| ());
+        assert!(most(&out) > 3e-3, "{shape:?}: {}", most(&out));
+        // Nothing changes outside the circle.
+        assert!(moved(&out, 20, 90) < 1e-3 && moved(&out, 300, 20) < 1e-3);
+    }
+    // Straight ones that run downward move nothing sideways.
+    let down = ripples(&src, RippleShape::Straight, &|d| d.angle = 90.0);
+    assert!(most(&down) < 1e-3, "{}", most(&down));
+
+    // Even grey shows the shine alone, never brighter than white.
+    let grey = Image::from_fn(320, 180, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    for shape in RippleShape::ALL {
+        let plain = ripples(&grey, shape, &|_| ());
+        let shining = ripples(&grey, shape, &|d| d.shine = 1.0);
+        let light = |i: &Image| i.pixels.iter().map(|p| p[0]).fold(0.0, f32::max);
+        assert!((light(&plain) - 0.4).abs() < 1e-3, "{shape:?}");
+        // Straight ones run sideways here, and most of the light comes from above.
+        let least = if shape == RippleShape::Straight {
+            0.405
+        } else {
+            0.6
+        };
+        let l = light(&shining);
+        assert!(l > least && l < 1.001, "{shape:?}: {l}");
+    }
+}
+
+#[test]
 fn a_picture_looks_painted_drawn_or_shown_on_a_screen() {
     // A light and a dark area with grain.
     let src = Image::from_fn(300, 300, |x, y| {

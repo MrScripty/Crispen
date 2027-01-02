@@ -630,6 +630,30 @@ fn every_tool_matches_the_reference() {
             (t.kind, t.amount, t.angle) = (DistortKind::Waves, 1.5, 30.0);
             (t.edge, t.length) = (DistortEdge::Black, 0.3);
         }),
+        Case::new("distort, a shining star", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.shape) = (DistortKind::Ripples, 0.8, RippleShape::Star);
+            (t.parts, t.angle, t.shine) = (5, 20.0, 0.7);
+        }),
+        Case::new("distort, square ripples", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.shape) = (DistortKind::Ripples, -0.6, RippleShape::Square);
+            (t.angle, t.shine) = (30.0, 1.0);
+        }),
+        Case::new("distort, rays", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.shape) = (DistortKind::Ripples, 0.8, RippleShape::Rays);
+            (t.parts, t.shine) = (9, 0.5);
+        }),
+        Case::new("distort, straight ripples", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.shape) = (DistortKind::Ripples, 0.8, RippleShape::Straight);
+            (t.angle, t.shine, t.size) = (70.0, 0.5, 2.0);
+        }),
+        Case::new("distort, widening ripples", |c| {
+            let t = &mut c.distort;
+            (t.kind, t.amount, t.shape) = (DistortKind::Ripples, 0.8, RippleShape::Widening);
+        }),
         Case::new("distort, mirror", |c| {
             (c.distort.kind, c.distort.angle) = (DistortKind::Mirror, 70.0);
         }),

@@ -1427,22 +1427,69 @@ fn distort_wave(at: f32) -> f32 {
     return A.f0.z * A.f1.y / TAU * sin(TAU * fract(at / A.f1.y - A.f1.z));
 }
 
-// The place that a pixel shows, both in picture heights. As in distort.rs.
-fn distort_source(place: vec2<f32>) -> vec2<f32> {
-    var p = place;
+// Ripples: which way they push, how far, and how steep they are. As in distort.rs.
+fn ripple(d: vec2<f32>) -> vec4<f32> {
+    let amount = A.f0.z;
+    let span = A.f1.y;
+    let far = length(d);
+    let out = d / max(far, 1e-6);
+    let inside = max(1.0 - (far / A.f0.w) * (far / A.f0.w), 0.0);
+    let near = inside * inside;
+    let way = vec2<f32>(cos(A.f1.x), sin(A.f1.x));
+    let p = vec2<f32>(dot(d, way), d.y * way.x - d.x * way.y);
+    let parts = f32(max(A.u0.z, 2u));
+    var turn = 0.0;
+    if far > 1e-9 { turn = parts * atan2(p.y, p.x); }
+    var at = far;
+    switch A.u1.y {
+        case 1u: { at = span * log(1.0 + far / span); }
+        case 2u: { at = max(abs(p.x), abs(p.y)); }
+        case 3u: { at = far * (0.75 + 0.25 * cos(turn)); }
+        case 4u: {
+            let steep = sin(TAU * fract(turn / TAU - A.f1.z)) * near;
+            return vec4<f32>(-out.y, out.x, amount * far / parts * steep, steep);
+        }
+        case 5u: {
+            let steep = sin(TAU * fract(p.x / span - A.f1.z)) * near;
+            return vec4<f32>(way, amount * span / TAU * steep, steep);
+        }
+        default: {}
+    }
+    let steep = sin(TAU * fract(at / span - A.f1.z)) * near * min(2.0 * far / span, 1.0);
+    return vec4<f32>(out, amount * span / TAU * steep, steep);
+}
+
+fn distort_pulled(place: vec2<f32>) -> vec2<f32> {
     let sheet = A.u0.w;
     let end = sheet + A.u1.x;
-    if end > sheet {
-        let flat = vec3<f32>(1.0, p);
-        var by = vec2<f32>(dot(p3(sheet), flat), dot(p3(sheet + 3u), flat));
-        for (var i = sheet + 6u; i < end; i += 4u) {
-            let q = p4(i);
-            let d = p - q.xy;
-            let far = dot(d, d);
-            by += q.zw * far * log(max(far, 1e-12));
-        }
-        p += by;
+    if end <= sheet { return place; }
+    let flat = vec3<f32>(1.0, place);
+    var by = vec2<f32>(dot(p3(sheet), flat), dot(p3(sheet + 3u), flat));
+    for (var i = sheet + 6u; i < end; i += 4u) {
+        let q = p4(i);
+        let d = place - q.xy;
+        let far = dot(d, d);
+        by += q.zw * far * log(max(far, 1e-12));
     }
+    return place + by;
+}
+
+fn distort_shine(place: vec2<f32>) -> f32 {
+    if A.f1.w <= 0.0 || A.u0.x != 3u { return 0.0; }
+    let r = ripple(distort_pulled(place) - A.f0.xy);
+    let toward = dot(r.xy, vec2<f32>(-0.5, -0.866)) * r.w * clamp(2.0 * A.f0.z, -1.0, 1.0);
+    let k = max(toward, 0.0);
+    return A.f1.w * k * k * k * k;
+}
+
+fn distort_done(id: vec3<u32>, v: vec4<f32>) {
+    let k = distort_shine(site(id) / height());
+    put(id, vec4<f32>(mix(v.rgb, vec3<f32>(bitcast<f32>(A.u1.z)), k), v.a));
+}
+
+// The place that a pixel shows, both in picture heights. As in distort.rs.
+fn distort_source(place: vec2<f32>) -> vec2<f32> {
+    let p = distort_pulled(place);
     if A.u0.x == 0u { return p; }
     let center = A.f0.xy;
     let amount = A.f0.z;
@@ -1460,8 +1507,8 @@ fn distort_source(place: vec2<f32>) -> vec2<f32> {
             return center + vec2<f32>(d.x * cos(t) + d.y * sin(t), d.y * cos(t) - d.x * sin(t));
         }
         case 3u: {
-            let start = min(2.0 * far / A.f1.y, 1.0);
-            return center + d * (1.0 + distort_wave(far) * near * start / max(far, 1e-6));
+            let r = ripple(d);
+            return p + r.xy * r.z;
         }
         case 4u: { return p + aside * distort_wave(dot(d, way)); }
         case 5u: { return p - aside * 2.0 * max(dot(d, aside), 0.0); }
@@ -1496,7 +1543,7 @@ fn distort(@builtin(global_invocation_id) id: vec3<u32>) {
     // How many pixels this one covers, so that what gets smaller does not flicker.
     let reach = max(distance(at, right), distance(at, below));
     let n = u32(clamp(ceil(reach - 0.1), 1.0, 8.0));
-    if n == 1u { put(id, distort_fetch(at, true)); return; }
+    if n == 1u { distort_done(id, distort_fetch(at, true)); return; }
     var sum = vec4<f32>(0.0);
     for (var j = 0u; j < n; j++) {
         for (var i = 0u; i < n; i++) {
@@ -1504,7 +1551,7 @@ fn distort(@builtin(global_invocation_id) id: vec3<u32>) {
             sum += distort_fetch(distort_source((s + o) / h) * h, false);
         }
     }
-    put(id, sum / f32(n * n));
+    distort_done(id, sum / f32(n * n));
 }
 
 // As in stylize.rs.
