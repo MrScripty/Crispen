@@ -785,6 +785,9 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 
+A new frame for slow motion takes the network 23 ms at 1080p and 24 to 28 ms at UHD, where
+it looks for movement at half the size.
+
 The star of a starburst is kept between frames. After its iris was changed, the first
 frame takes 10 to 50 ms longer.
 

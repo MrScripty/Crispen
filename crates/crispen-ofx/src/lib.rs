@@ -15,8 +15,9 @@ pub use registry::{KeyUse, ParamInfo, ParamKind, PluginInfo, Registry};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum OfxError {
-    #[error("no effect named `{0}` is installed")]
-    NotFound(String),
+    /// Its name, and after that which files could not be loaded, if any.
+    #[error("no effect named `{0}` is installed{1}")]
+    NotFound(String, String),
     #[error("{0}")]
     Unusable(String),
     #[error("there is no parameter `{0}`")]
