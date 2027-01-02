@@ -427,6 +427,14 @@ fn keys_here() -> u32 {
     return select(select(0u, g.y, S.count == g.x), whole, S.count < g.x);
 }
 
+// Logarithms of how many keys each of four stands for, which `list` tells if there is one
+// grid after the other.
+fn stands_for(key: u32) -> vec4<f32> {
+    if S.offsets == NOTHING { return vec4<f32>(0.0); }
+    let l = S.list + key;
+    return vec4<f32>(vec4<F>(V[l].w, V[l + 1u].w, V[l + 2u].w, V[l + 3u].w));
+}
+
 fn four(at: u32) -> mat4x4<F> {
     return mat4x4<F>(V[at], V[at + HEAD], V[at + 2u * HEAD], V[at + 3u * HEAD]);
 }
@@ -462,11 +470,14 @@ fn weigh(@builtin(global_invocation_id) id: vec3<u32>) {
         d = b;
     }
     let dst = S.head + (id.x * (queries / 8u) + id.y) * 16u;
+    let first = S.count * queries + id.y * 8u;
+    let more_1 = stands_for(first);
+    let more_2 = stands_for(first + 4u);
     for (var n = 0u; n < 4u; n++) {
-        V[dst + n] = vec4<F>(a[n] * SCALE);
-        V[dst + 4u + n] = vec4<F>(b[n] * SCALE);
-        V[dst + 8u + n] = vec4<F>(c[n] * SCALE);
-        V[dst + 12u + n] = vec4<F>(d[n] * SCALE);
+        V[dst + n] = vec4<F>(a[n] * SCALE + more_1);
+        V[dst + 4u + n] = vec4<F>(b[n] * SCALE + more_2);
+        V[dst + 8u + n] = vec4<F>(c[n] * SCALE + more_1);
+        V[dst + 12u + n] = vec4<F>(d[n] * SCALE + more_2);
     }
 }
 
@@ -542,7 +553,7 @@ fn collect(@builtin(global_invocation_id) id: vec3<u32>) {
     let queries = S.size.x * S.size.y;
     if id.x * 8u >= queries || id.y >= HEAD / 2u || id.z >= PARTS { return; }
     let eights = (keys_here() + 7u) / 8u;
-    let each = (eights + PARTS - 1u) / PARTS;
+    let each = queries / PARTS / 8u;
     let group = id.y * 2u;
     let nothing = Gained(vec4<f32>(-1e30), vec4<f32>(0.0), mat4x4<f32>(), mat4x4<f32>());
     var a = nothing;
@@ -575,10 +586,13 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
     let first = S.head + (id.x * queries + id.y * 1024u) / 4u + i * (KEYS_EACH / 4u);
     // Keys that are there, of those that are looked at here.
     let here = i32(keys_here()) - i32(id.y * 1024u + i * KEYS_EACH);
+    let key = S.count * queries + id.y * 1024u + i * KEYS_EACH;
+    var fits: array<vec4<f32>, KEYS_EACH / 4u>;
     var top = -1e30;
     for (var k = 0u; k < KEYS_EACH / 4u; k++) {
         let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
-        let v = select(vec4<f32>(V[first + k]) * SCALE, vec4<f32>(-1e30), none);
+        fits[k] = vec4<f32>(V[first + k]) * SCALE + stands_for(key + k * 4u);
+        let v = select(fits[k], vec4<f32>(-1e30), none);
         top = max(top, max(max(v.x, v.y), max(v.z, v.w)));
     }
     tops[i] = top;
@@ -589,7 +603,7 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
     var sum = 0.0;
     for (var k = 0u; k < KEYS_EACH / 4u; k++) {
         let none = vec4<i32>(0, 1, 2, 3) + i32(k * 4u) >= vec4<i32>(here);
-        let v = exp(max(vec4<f32>(V[first + k]) * SCALE - high, vec4<f32>(-80.0)));
+        let v = exp(max(fits[k] - high, vec4<f32>(-80.0)));
         shares[k] = select(v, vec4<f32>(0.0), none);
         sum += dot(shares[k], vec4<f32>(1.0));
     }
@@ -609,7 +623,8 @@ fn share_keys(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_in
 fn parts_here() -> u32 {
     if S.offsets == NOTHING { return S.together; }
     let g = grids(S.offsets);
-    return min(S.together, (g.x + min(g.y, 1u)) * PARTS);
+    let each = S.size.x * S.size.y / PARTS;
+    return min(S.together, g.x * PARTS + (g.y + each - 1u) / each);
 }
 
 // Joins what was found in all `together` parts.
@@ -631,15 +646,46 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Turn pairs of channels by angles that depend on the place, which `weights` lists as
-// cosines and sines for one grid of `keys` tokens. Single tokens after whole grids stay.
+// cosines and sines for one grid of `keys` tokens. With a list, it tells the places, and
+// tokens behind it stay.
 @compute @workgroup_size(8, 8)
 fn turn(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= S.size.x * S.size.y || id.y >= S.groups_out { return; }
-    if S.offsets != NOTHING && id.x >= grids(S.offsets).x * S.keys { return; }
+    var at = id.x;
+    if S.offsets != NOTHING {
+        if id.x >= listed() { return; }
+        at = place_in_list(id.x) % S.keys;
+    }
     let i = S.dst + id.x * S.groups_out + id.y;
-    let a = vec4<f32>(constant(S.weights * 4u + id.x % S.keys * S.groups_out + id.y));
+    let a = vec4<f32>(constant(S.weights * 4u + at * S.groups_out + id.y));
     let v = vec4<f32>(V[i]);
     V[i] = vec4<F>(vec4<f32>(v.xz * a.xz - v.yw * a.yw, v.yw * a.xz + v.xz * a.yw).xzyw);
+}
+
+// How many tokens `list` has, and which each of them is among all grids: it holds columns,
+// rows and grids, which are small enough for half precision.
+fn listed() -> u32 {
+    let n = vec2<u32>(vec2<f32>(V[S.offsets].zw));
+    return n.x * 1024u + n.y;
+}
+fn place_in_list(i: u32) -> u32 {
+    let l = vec3<u32>(vec3<f32>(V[S.list + i].xyz));
+    return (l.z * S.before.y + l.y) * S.before.x + l.x;
+}
+
+// Brings the tokens of `list` together at `dst`, and at `scores` with what belongs to their
+// grid, which lies at `plus`, and to their place in it, which is among the weights.
+@compute @workgroup_size(8, 8)
+fn pick(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= listed() || id.y >= S.groups_out { return; }
+    let source = place_in_list(id.x);
+    let to = id.x * S.groups_out + id.y;
+    let v = V[S.src + source * S.groups_out + id.y];
+    V[S.dst + to] = v;
+    let grid = source / S.keys;
+    let own = vec4<f32>(V[S.plus + grid * S.groups_out + id.y]);
+    let there = vec4<f32>(constant(S.weights + source % S.keys * S.groups_out + id.y));
+    V[S.scores + to] = vec4<F>(vec4<f32>(v) + own + there);
 }
 
 // Add to every token what belongs to its grid, which lies at `plus` for one grid of `keys`

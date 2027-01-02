@@ -211,9 +211,10 @@ made. It adds about 7 ms to a frame at HD and 20 ms at UHD.
 Selecting objects and finding depth run on the graphics card if there is one, and
 faces on the CPU. On a laptop with an RTX 5090, busy with other programs, the first
 click took about 0.6 seconds, a click on another frame 0.2 and further clicks on the
-same one a few hundredths. With little else on the card, following went through 20 to
-21 frames of a UHD clip per second, or 7 with the larger network, while Resolve's Magic
-Mask did 27, or about 13 when set to Better. Depth took a twentieth of a second a
+same one a few hundredths. With little else on the card, following a person went through 23
+to 24 frames of a UHD clip per second, or 7 with the larger network, while Resolve's Magic
+Mask did 27, or about 13 when set to Better. Objects that fill much of the picture take
+longer, since following looks at fewer places far away from the object. Depth took a twentieth of a second a
 frame, and a face a tenth. Following uses the matrix units of
 the card, which needs Vulkan and its extension `VK_KHR_cooperative_matrix`; without them
 it went through 4 to 5 frames per second. Without a graphics card the first click takes
