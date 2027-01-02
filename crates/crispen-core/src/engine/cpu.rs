@@ -474,6 +474,11 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let d = 0.5 * away * down.signum();
                 [d, d, d, 1.0]
             }
+            Op::TvBand => super::tv::band(src[0], p, x, y),
+            Op::Tv => {
+                let sheet = &plan.params[p.u[0] as usize..][..super::tv::SHEET];
+                super::tv::show(src[0], sheet, x, y)
+            }
             Op::Damage => {
                 let o = damaged(p, site);
                 let ink = |v| point::node_encode(q, p.u[0] as usize, [v; 3]);

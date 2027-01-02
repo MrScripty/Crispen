@@ -89,7 +89,14 @@ pub fn stylize(src: &[&Image], p: &Pass, x: u32, y: u32) -> [f32; 4] {
         soft(0.0, -1.0),
         soft(0.0, 1.0),
     );
-    let least = 0.2 * (1.0 - strength).powi(2) + 0.01;
+    let kind = StylizeKind::ALL.get(p.u[0] as usize).copied();
+    let kind = kind.unwrap_or_default();
+    // For watercolor it is the grain of the paper.
+    let faint = match kind {
+        StylizeKind::Watercolor => 0.5,
+        _ => strength,
+    };
+    let least = 0.2 * (1.0 - faint).powi(2) + 0.01;
     let edges = [0, 1, 2].map(|c| {
         let steep = (r[c] - l[c]).hypot(d[c] - u[c]);
         smoothstep(least, 2.5 * least, steep)
@@ -98,8 +105,7 @@ pub fn stylize(src: &[&Image], p: &Pass, x: u32, y: u32) -> [f32; 4] {
     let colored = p.u[1] != 0;
     let rgb = [base[0], base[1], base[2]];
     let light = dot(LUMA, rgb);
-    let kind = StylizeKind::ALL.get(p.u[0] as usize).copied();
-    let out = match kind.unwrap_or_default() {
+    let out = match kind {
         StylizeKind::None => rgb,
         StylizeKind::Paint => {
             let mut by = 0.0;
@@ -143,6 +149,13 @@ pub fn stylize(src: &[&Image], p: &Pass, x: u32, y: u32) -> [f32; 4] {
                 true => rgb.map(|v| tone + (v - rgb[0].max(rgb[1]).max(rgb[2])) * 0.8),
                 false => [tone; 3],
             }
+        }
+        StylizeKind::Watercolor => {
+            // Thin pigment on white paper, which gathers at borders and in hollows.
+            let [x, y] = at.map(|v| v / (0.5 * apart).max(1.5));
+            let hollow = super::tv::cloud(x, y, 77)[0] + super::tv::cloud(x / 3.1, y / 3.1, 78)[1];
+            let thick = (0.78 * (1.0 + 0.5 * strength * hollow + 0.6 * outline * edge)).min(0.95);
+            rgb.map(|v| black + range * (1.0 - (1.0 - (v - black) / range) * thick))
         }
         StylizeKind::Scanlines => {
             let across = (at[1] * cos - at[0] * sin) / (2.0 * apart);

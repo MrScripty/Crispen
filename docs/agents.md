@@ -141,7 +141,7 @@ crispen-rpc call get_exports
   `kaleidoscope`; `speed` lets waves run. A list of pins replaces the one before. Windows
   and keys of the node stay where they are.
 - `stylize` turns a picture into `paint`, `outlines`, a relief (`emboss`), a `sketch` or
-  `scanlines`. For a cartoon: `{"kind": "paint", "size": 0.01, "steps": 8, "outline": 0.8}`.
+  `scanlines`, or into a `watercolor`. For a cartoon: `{"kind": "paint", "size": 0.01, "steps": 8, "outline": 0.8}`.
 - `trails` shows other frames of a clip: `trails` of earlier ones, a `smear` over those on
   both sides, or `steps`, which hold each picture for `frames`, as in stop motion. For lights
   that draw lines: `{"kind": "trails", "frames": 10, "fade": 1.0, "blend": "lighter",
@@ -150,6 +150,10 @@ crispen-rpc call get_exports
   "ratio": 1.375, "round": 0.06}`. An old picture with black bars, filled with itself:
   `{"enabled": true, "ratio": 1.333, "fill": "picture"}`. Above a background: `{"enabled":
   true, "scale": 0.8, "color": [0.2, 0.2, 0.2], "shadow": 0.6}`.
+- `tv` is a picture that was broadcast, recorded and shown long ago. A worn tape: `{"enabled":
+  true, "softness": 0.25, "color_softness": 0.7, "wobble": 0.25, "tracking": 0.4, "dropouts":
+  0.4}`. A weak aerial: `{"enabled": true, "noise": 0.4, "ghost": 0.35, "roll_speed": 40}`. An
+  old tube: `{"enabled": true, "lines": 0.6, "line_count": 240, "curve": 0.5}`.
 - `prism` spreads red and blue away from a `center`, and blurs: `{"distance": 0.02}`.
 - `halos` takes away the purple that lenses leave beside bright things: `{"purple": 1.0}`,
   and `green` likewise. `size` is at least the width of the halos in picture heights. Areas of

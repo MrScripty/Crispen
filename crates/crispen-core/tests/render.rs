@@ -3644,9 +3644,92 @@ fn a_picture_looks_painted_drawn_or_shown_on_a_screen() {
         v(y) < 0.05 && v(y - 1) >= 0.05
     });
     assert!((23..=26).contains(&dark.count()));
+    // Watercolor lets paper through the dark, and is darkest at its borders.
+    let out = render(&|s| {
+        (s.kind, s.size, s.strength, s.outline) = (StylizeKind::Watercolor, 0.02, 0.0, 1.0);
+    });
+    let (light, dark, border) = (out.at(60, 150)[0], out.at(240, 150)[0], out.at(151, 150)[0]);
+    assert!(
+        light > 0.72 && dark > 0.27 && border < dark - 0.06,
+        "{light} {dark} {border}"
+    );
     // None of it shows at an amount of 0.
     let off = render(&|s| (s.kind, s.amount) = (StylizeKind::Sketch, 0.0));
     assert_eq!(off.pixels, render(&|_| ()).pixels);
+}
+
+#[test]
+fn a_picture_comes_from_an_old_television() {
+    // A red square on grey.
+    let (w, h) = (320u32, 200u32);
+    let inside = |x: u32, y: u32| (100..200).contains(&x) && (60..120).contains(&y);
+    let src = Image::from_fn(w, h, |x, y| match inside(x, y) {
+        true => [0.7, 0.2, 0.2, 1.0],
+        false => [0.5, 0.5, 0.5, 1.0],
+    });
+    // Nothing but what is asked for.
+    let render = |f: &dyn Fn(&mut Television)| {
+        let set = |c: &mut Corrector| {
+            c.tv = Television {
+                enabled: true,
+                softness: 0.0,
+                color_softness: 0.0,
+                color_shift: 0.0,
+                noise: 0.0,
+                color_noise: 0.0,
+                ..Television::default()
+            };
+            f(&mut c.tv);
+        };
+        srgb(&edited(set), &src)
+    };
+    let red = |p: [f32; 4]| p[0] - p[1];
+    assert!(max_error(&src, &render(&|_| ())) < 2e-3);
+    // Color alone moves and becomes soft, and only along the lines.
+    let out = render(&|t| t.color_shift = 0.05);
+    assert!(red(out.at(105, 90)) < 0.01 && red(out.at(205, 90)) > 0.4);
+    let out = render(&|t| t.color_softness = 1.0);
+    assert!(red(out.at(96, 90)) > 0.1 && red(out.at(150, 57)) < 0.01);
+    let light = |p: [f32; 4]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    assert!((light(out.at(96, 90)) - 0.5).abs() < 0.03);
+    // The echo of the square is as far to its right as it should be.
+    let out = render(&|t| (t.ghost, t.ghost_offset) = (0.5, 0.25));
+    let echo = |x| light(out.at(x, 90)) - light(out.at(300, 90));
+    assert!(
+        echo(245) < -0.03 && echo(255).abs() < 0.01,
+        "{} {}",
+        echo(245),
+        echo(255)
+    );
+    // A quarter around: what was at y = 60 is at 10, with a bar where the picture ends.
+    let out = render(&|t| t.roll = 0.25);
+    assert!(red(out.at(150, 12)) > 0.4 && red(out.at(150, 8)) < 0.01);
+    assert!(light(out.at(20, 150)) < 0.01 && light(out.at(20, 170)) > 0.4);
+    // Snow is as strong as asked and differs from frame to frame only by time.
+    let out = render(&|t| t.noise = 0.5);
+    let off: Vec<f32> = (0..w).map(|x| light(out.at(x, 20)) - 0.5).collect();
+    let spread = (off.iter().map(|v| v * v).sum::<f32>() / w as f32).sqrt();
+    assert!((0.05..0.2).contains(&spread), "{spread}");
+    assert_eq!(out.pixels, render(&|t| t.noise = 0.5).pixels);
+    assert_ne!(out.pixels, render(&|t| (t.noise, t.seed) = (0.5, 1)).pixels);
+    // As many lines as asked, and none where there are too few pixels for them.
+    let out = render(&|t| (t.lines, t.line_count) = (1.0, 20));
+    let dark = (1..h).filter(|&y| out.at(20, y)[1] < 0.2 && out.at(20, y - 1)[1] >= 0.2);
+    assert!((19..=21).contains(&dark.count()));
+    assert!(max_error(&src, &render(&|t| (t.lines, t.line_count) = (1.0, 200))) < 2e-3);
+    // Glass has dark corners and a middle that stays.
+    let out = render(&|t| t.curve = 1.0);
+    assert!(out.at(1, 1)[1] < 0.01 && (out.at(160, 100)[0] - 0.7).abs() < 0.02);
+    // A torn end leaves the rest alone.
+    let out = render(&|t| t.tracking = 1.0);
+    assert!((0..180 * w as usize).all(|i| (out.pixels[i][0] - src.pixels[i][0]).abs() < 2e-3));
+    assert!((0..w).any(|x| (light(out.at(x, 198)) - 0.5).abs() > 0.05));
+    // Streaks where the tape is damaged are bright.
+    let out = render(&|t| t.dropouts = 1.0);
+    let hit = (0..w * h)
+        .filter(|i| light(out.at(i % w, i / w)) > 0.7)
+        .count();
+    assert!((20..2000).contains(&hit), "{hit}");
 }
 
 #[test]

@@ -2611,16 +2611,19 @@ pub enum StylizeKind {
     Sketch,
     /// The dark lines of an old screen.
     Scanlines,
+    /// Washes of color on rough paper, darker where they dried at their borders.
+    Watercolor,
 }
 
 impl StylizeKind {
-    pub const ALL: [StylizeKind; 6] = [
+    pub const ALL: [StylizeKind; 7] = [
         StylizeKind::None,
         StylizeKind::Paint,
         StylizeKind::Outlines,
         StylizeKind::Emboss,
         StylizeKind::Sketch,
         StylizeKind::Scanlines,
+        StylizeKind::Watercolor,
     ];
 }
 
@@ -2634,7 +2637,7 @@ params! {
         /// lines, the depth of the relief, or the width of a dark line of the screen.
         size: f32 = 0.004,
         /// 0..1: how faint an edge still shows, how high the relief is, or how sharp the
-        /// lines of the screen are.
+        /// lines of the screen or the grain of the paper are.
         strength: f32 = 0.5,
         /// Degrees: where the light on a relief comes from, and how hatching or the lines
         /// of a screen are turned.
@@ -2643,7 +2646,7 @@ params! {
         colored: bool = false,
         /// For paint: steps of brightness, or 0 for none.
         steps: u32 = 0,
-        /// For paint: 0..1, how dark the outlines around its pools are.
+        /// For paint and watercolor: 0..1, how dark the borders of its pools are.
         outline: f32 = 0.0,
     }
 }
@@ -3043,6 +3046,49 @@ impl FilmDamage {
 }
 
 params! {
+    /// A picture that was broadcast, recorded on tape and shown on an old tube. Lengths are
+    /// in picture heights.
+    Television {
+        enabled: bool = false,
+        /// 0..1, how much detail is lost along the lines.
+        softness: f32 = 0.15,
+        /// The same for color, which got much less of the signal.
+        color_softness: f32 = 0.4,
+        /// How far color lies to the right of the picture.
+        color_shift: f32 = 0.003,
+        /// 0..1 of snow in brightness.
+        noise: f32 = 0.05,
+        /// 0..1 of it in color.
+        color_noise: f32 = 0.05,
+        /// Length of a grain of snow along the line.
+        noise_size: f32 = 0.003,
+        /// 0..1, how strong the echo of the signal is.
+        ghost: f32 = 0.0,
+        ghost_offset: f32 = 0.03,
+        /// 0..1, how unevenly the tape runs.
+        wobble: f32 = 0.0,
+        /// 0..1, how torn the last lines are, where the heads take turns.
+        tracking: f32 = 0.0,
+        /// 0..1, how many white streaks there are where the tape is damaged.
+        dropouts: f32 = 0.0,
+        /// How far the picture has rolled up. 1 is once around.
+        roll: f32 = 0.0,
+        /// How often it goes around in a hundred frames.
+        roll_speed: f32 = 0.0,
+        /// Height of the black bar between two pictures, which shows when it rolls.
+        bar: f32 = 0.08,
+        /// 0..1, how dark the space between the lines of the tube is.
+        lines: f32 = 0.0,
+        /// From top to bottom. They are not drawn where the picture has too few pixels.
+        line_count: u32 = 480,
+        /// 0..1, how much the glass bulges and how round its corners are.
+        curve: f32 = 0.0,
+        /// Another number gives other noise.
+        seed: u32 = 0,
+    }
+}
+
+params! {
     /// Film grain, strongest in the midtones.
     Grain {
         amount: f32 = 0.0,
@@ -3143,6 +3189,7 @@ params! {
         mist: Mist = Mist::default(),
         film: FilmLook = FilmLook::default(),
         damage: FilmDamage = FilmDamage::default(),
+        tv: Television = Television::default(),
         grain: Grain = Grain::default(),
         transform: Option<SpaceTransform> = None,
         lut: Option<LutRef> = None,
@@ -3359,6 +3406,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "mist": Mist,
         "film": FilmLook,
         "damage": FilmDamage,
+        "tv": Television,
         "grain": Grain,
         "transform": SpaceTransform,
         "lut": LutRef,

@@ -120,8 +120,10 @@ and everything runs on the CPU.
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
-- **Styles** paint in pools of color with outlines, edges alone, a relief, a pencil sketch
-  and the lines of an old screen
+- **Styles** paint in pools of color with outlines, edges alone, a relief, a pencil sketch,
+  watercolor and the lines of an old screen
+- **Old television** soft and shifted color, snow, ghosts, a tape that wobbles, tears and has
+  lost its coating in places, a rolling picture, and the lines and bulge of a tube
 - **Across time** trails of earlier frames, which can move, grow and turn, smears over several
   frames, lights that draw lines, and the uneven steps of stop motion
 - **Frame** the gates of film formats with round corners, black bars filled with the blurred
@@ -524,9 +526,12 @@ Crispen differs from Resolve on purpose here:
   per frame and looks at up to three. Purple halos around bright things have
   another cause and a tool of their own (**Purple halos**). It was only tried on halos that
   were added to pictures, not on real lenses or against Resolve.
-- Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
-  and Scanlines with fewer settings. The results were not compared. Watercolor has no
-  counterpart.
+- Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch,
+  Scanlines and Watercolor with fewer settings. The results were not compared.
+- The old television covers the signal, rolling, scan lines and tube of Resolve's Analog
+  Damage. It adds the faults of tape, and leaves brightness, tint, vignette and weave to the
+  other tools. It has no glow of a tube that is off, no colored lines and no mask of its own
+  shape. The results were not compared. JPEG Damage has no counterpart.
 - Sky replacement follows the settings of Resolve's; the results were not compared. Ours
   takes the new sky from a file without extra nodes, and the old sky's light out of edges. It
   has no automatic size for a moving sky, which is mirrored at its edges instead, and matches
