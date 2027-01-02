@@ -631,6 +631,46 @@ fn matte_filters_use_the_picture() {
 }
 
 #[test]
+fn a_node_selects_in_the_picture_before_its_own_cleaning() {
+    let noise = |x: u32, y: u32| ((x * 7919 + y * 104_729) % 97) as f32 / 97.0 - 0.5;
+    let picture = Image::from_fn(120, 80, |x, y| {
+        let v = 0.5 + 0.1 * noise(x, y);
+        [v, v * 0.9, v * 0.8, 1.0]
+    });
+    let render = |luma: f32, cleanup: &dyn Fn(&mut MatteFinesse), view| {
+        let g = edited(|c| {
+            c.qualifier.enabled = true;
+            c.qualifier.mode = QualifierMode::Rgb;
+            (c.qualifier.red.low, c.qualifier.red.low_soft) = (0.55, 0.1);
+            c.noise_reduction.luma = luma;
+            cleanup(&mut c.qualifier.finesse);
+        });
+        let out = OutputTransform::default();
+        render_with(&g, &picture, ColorSpace::DAVINCI, &out, view)
+    };
+    let cleanups: [&dyn Fn(&mut MatteFinesse); 7] = [
+        &|_| {},
+        &|f| f.pre_filter = 0.3,
+        &|f| f.denoise = 0.1,
+        &|f| f.clean_white = 0.2,
+        &|f| f.midtone = 0.5,
+        &|f| f.post_filter = 0.3,
+        &|f| (f.blur, f.edge_fit) = (0.02, 0.5),
+    ];
+    for (i, cleanup) in cleanups.into_iter().enumerate() {
+        let apart = |view| {
+            let [a, b] = [0.0, 1.0].map(|luma| render(luma, cleanup, view));
+            let pairs = a.pixels.iter().zip(&b.pixels);
+            pairs.map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max)
+        };
+        let key = apart(View::Matte { graph: 0, node: 1 });
+        assert!(key < 1e-6, "{i}: {key}");
+        // The noise reduction does something where there is a key.
+        assert!(i > 0 || apart(View::Final) > 1e-3);
+    }
+}
+
+#[test]
 fn shadows_brighten_areas_and_keep_their_texture() {
     // Fine stripes on a dark area beside a bright one.
     let stripe = |x: u32| if x % 4 < 2 { 0.03 } else { -0.03 };

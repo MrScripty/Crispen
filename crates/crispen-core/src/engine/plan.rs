@@ -3797,25 +3797,27 @@ impl<'a> Builder<'a> {
             clean = self.relight(c, clean);
         }
 
+        // Like Resolve, a node selects in the picture that enters it, not in what its own
+        // noise reduction makes of that.
         let finesse = &c.qualifier.finesse;
         let matte = (c.qualifier.enabled && finesse.is_spatial()).then(|| {
-            let even = self.pre_filter(clean, finesse.pre_filter);
+            let even = self.pre_filter(source, finesse.pre_filter);
             let mut k = self.pass(Op::Qualify, &[even], size, &[b], &[]);
-            k = self.clean_matte(b, k, clean, finesse.denoise, MatteCleaning::Noise);
+            k = self.clean_matte(b, k, source, finesse.denoise, MatteCleaning::Noise);
             if finesse.black_clip != 0.0 || finesse.white_clip != 1.0 {
                 k = self.pass(Op::MatteClip, &[k], size, &[b], &[]);
             }
-            k = self.clean_matte(b, k, clean, finesse.clean_black, MatteCleaning::Black);
-            k = self.clean_matte(b, k, clean, finesse.clean_white, MatteCleaning::White);
+            k = self.clean_matte(b, k, source, finesse.clean_black, MatteCleaning::Black);
+            k = self.clean_matte(b, k, source, finesse.clean_white, MatteCleaning::White);
             if [finesse.shadow, finesse.midtone, finesse.highlight] != [1.0; 3] {
-                k = self.pass(Op::MatteTone, &[k, clean], size, &[b], &[]);
+                k = self.pass(Op::MatteTone, &[k, source], size, &[b], &[]);
             }
-            k = self.post_filter(clean, k, finesse.post_filter);
+            k = self.post_filter(source, k, finesse.post_filter);
             k = self.grow(k, finesse.shrink_grow);
             k = self.grow(k, finesse.open_close);
             k = self.grow(k, -finesse.open_close);
             k = self.soften(k, finesse.blur);
-            self.fit_to(clean, k, finesse.edge_fit)
+            self.fit_to(source, k, finesse.edge_fit)
         });
 
         let selects = key.is_some() || selects(c);
