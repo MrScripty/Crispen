@@ -4,6 +4,7 @@
 mod aaf;
 mod xml;
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::cdl::Cdl;
@@ -25,6 +26,21 @@ pub struct Edit {
     pub notes: Vec<String>,
 }
 
+/// What a clip shows at moments between two of its frames, when it plays slower or faster
+/// than its file or the edit has another frame rate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Between {
+    /// The frame before: some are repeated or left out.
+    #[default]
+    Nearest,
+    /// Both, one showing through the other.
+    Blend,
+    /// A new one, in which things are on their way. Takes a graphics card; without one
+    /// frames are blended.
+    Motion,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shot {
     /// What to call it in messages.
@@ -35,6 +51,7 @@ pub struct Shot {
     /// Where the list says the media is.
     pub path: Option<PathBuf>,
     pub source: Source,
+    pub between: Between,
     /// Its first frame in the edit and the one after its last.
     pub record: [i64; 2],
     /// Frames over which it appears out of the shot before, or out of black.
@@ -196,6 +213,7 @@ impl Edit {
                 reel: e.reel,
                 path: None,
                 source: Source::Timecode(e.source, e.speed),
+                between: Between::Nearest,
                 record: [a, b],
                 dissolve: length,
                 fade_out: e.fade_out,

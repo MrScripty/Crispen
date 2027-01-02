@@ -24,3 +24,7 @@ The first version with packages to install, for Linux on x86_64.
   for agents also a logo. The Export tab shows it over the picture before.
 - **Flags** on clips and **markers** with notes on frames, also read from EDL files, and a
   filter for the clips that are shown.
+- **Slow motion** with new frames: a clip that plays at another speed can repeat frames,
+  blend them, or follow the movement, for which Crispen has a small network of its own.
+- **Edit** beside *Play* shows the clips one after another as a joined export writes
+  them, with speeds, dissolves and fades. Agents use `view_edit`.

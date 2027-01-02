@@ -18,6 +18,8 @@ use crispen_ui::Shell;
 use crispen_ui::app::Ask;
 use crispen_ui::ui::{Input, Key, Mods};
 
+/// The switch beside Play.
+const EDIT: [f32; 2] = [328.0, 519.0];
 const SIZE: [u32; 2] = [1680, 980];
 
 struct Desk {
@@ -1627,6 +1629,100 @@ fn clips_are_flagged_and_frames_marked() {
 }
 
 #[test]
+fn a_clip_plays_slowly_with_new_frames() {
+    let Some(mut d) = Desk::new("slow") else {
+        return;
+    };
+    let file = exr(&d.dir, "a.exr", 0.0);
+    d.import(&[file]);
+    d.shell.app.left_tab = 3;
+    d.settle();
+    let place = |d: &Desk| lock(&d.session).project().clips[0].placement;
+    d.drag([200.0, 219.0], [100.0, 219.0]);
+    assert!(place(&d).speed < 1.0, "{:?}", place(&d));
+    d.click(100.0, 243.0);
+    d.shot("28-between");
+    d.click(60.0, 315.0);
+    assert_eq!(place(&d).between, crispen::Between::Motion);
+    d.shot("28-slow");
+}
+
+#[test]
+fn the_edit_plays_as_it_is_exported() {
+    let Some(mut d) = Desk::new("reel") else {
+        return;
+    };
+    for (name, offset) in [("a", 0.0), ("b", 0.3)] {
+        for n in 0..4 {
+            exr(&d.dir, &format!("{name}.{n:04}.exr"), offset);
+        }
+    }
+    let files = ["a.####.exr", "b.####.exr"].map(|n| d.dir.join(n));
+    d.import(&files);
+    d.settle();
+    let clips: Vec<_> = lock(&d.session)
+        .project()
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    d.shell.app.select_clip(clips[0]);
+    lock(&d.session)
+        .edit(None, |p| {
+            p.clip_mut(clips[0])?.placement.speed = 0.5;
+            p.clip_mut(clips[1])?.placement.dissolve = 2;
+            Ok(())
+        })
+        .unwrap();
+    d.settle();
+    d.shot("30-clip");
+    let place = |d: &Desk| (d.shell.app.clip, d.shell.app.frame);
+    let none = Mods::default();
+
+    // By itself a clip ends with its file.
+    d.key(Key::End, none);
+    assert_eq!(place(&d), (Some(clips[0]), 3));
+    // The edit goes on, slowly and into the next clip.
+    d.click(EDIT[0], EDIT[1]);
+    d.key(Key::Right, none);
+    assert_eq!(place(&d), (Some(clips[0]), 3));
+    d.key(Key::Right, none);
+    assert_eq!(place(&d), (Some(clips[1]), 0));
+    d.settle();
+    d.shot("30-dissolve");
+    let mixed = d.pixels();
+    d.key(Key::End, none);
+    assert_eq!(place(&d), (Some(clips[1]), 3));
+    d.settle();
+    assert!(d.pixels() != mixed);
+    d.key(Key::Home, none);
+    assert_eq!(place(&d), (Some(clips[0]), 0));
+    d.key(Key::Space, none);
+    for _ in 0..400 {
+        d.frame();
+        if d.shell.app.clip == Some(clips[1]) {
+            break;
+        }
+    }
+    assert_eq!(d.shell.app.clip, Some(clips[1]), "playing");
+    d.key(Key::Space, none);
+    d.click(EDIT[0], EDIT[1]);
+    d.key(Key::Home, none);
+    assert_eq!(place(&d), (Some(clips[1]), 0));
+    // A clip that starts later than the cut, in frames.
+    lock(&d.session)
+        .edit(None, |p| {
+            p.clip_mut(clips[0])?.range = Some([3, 3]);
+            p.clip_mut(clips[1])?.range = Some([3, 3]);
+            Ok(())
+        })
+        .unwrap();
+    d.click(EDIT[0], EDIT[1]);
+    d.click(EDIT[0], EDIT[1]);
+    assert_eq!(place(&d), (Some(clips[1]), 3));
+}
+
+#[test]
 fn exports_get_timecode_and_a_watermark() {
     let Some(mut d) = Desk::new("burn") else {
         return;
@@ -1637,9 +1733,9 @@ fn exports_get_timecode_and_a_watermark() {
     d.settle();
     let plain = d.pixels();
     d.shot("27-export");
-    d.click(17.0, 243.0);
-    d.click(128.0, 243.0);
-    d.click(150.0, 267.0);
+    d.click(17.0, 267.0);
+    d.click(128.0, 267.0);
+    d.click(150.0, 291.0);
     d.input.text = "For Ana only".into();
     d.frame();
     d.key(Key::Enter, Mods::default());
@@ -2444,7 +2540,7 @@ fn a_film_is_split_at_its_cuts_and_exported_for_hdr10() {
     if !crispen::io::ffmpeg_available() {
         return;
     }
-    d.click(17.0, 315.0);
+    d.click(17.0, 339.0);
     let out = d.dir.join("out.mov");
     let s = d.session.clone();
     d.shell

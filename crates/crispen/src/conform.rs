@@ -232,6 +232,7 @@ impl Session {
             };
             let placement = Placement {
                 speed,
+                between: e.between,
                 gap: (e.record[0] - end).clamp(0, 1_000_000) as u32,
                 dissolve: e.dissolve,
                 fade_out: e.fade_out,

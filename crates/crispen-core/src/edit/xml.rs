@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use super::{Edit, Item, Shot, Source, flatten, track};
+use super::{Between, Edit, Item, Shot, Source, flatten, track};
 
 /// Clips inside clips; real edits go two or three deep.
 const MAX_DEPTH: usize = 32;
@@ -189,6 +189,7 @@ fn clip_item(
 
     let mut speed = 1.0;
     let mut backwards = false;
+    let mut between = Between::Nearest;
     for e in n.descendants().filter(|e| e.has_tag_name("effect")) {
         if text(e, "effectid") != Some("timeremap") {
             continue;
@@ -198,6 +199,9 @@ fn clip_item(
             match text(p, "parameterid") {
                 Some("speed") => speed = value.parse::<f64>().unwrap_or(100.0).abs() / 100.0,
                 Some("reverse") => backwards = value.eq_ignore_ascii_case("true"),
+                Some("frameblending") if value.eq_ignore_ascii_case("true") => {
+                    between = Between::Blend;
+                }
                 Some("variablespeed") if value != "0" && !is_false(value) => {
                     notes.push(format!("{name}: its speed varies; here it is constant"));
                 }
@@ -230,6 +234,7 @@ fn clip_item(
             .to_owned(),
         path,
         source: Source::Seconds(source),
+        between,
         record,
         ..Shot::default()
     })
@@ -392,6 +397,7 @@ impl<'a, 'i> Story<'a, 'i> {
         let name = n.attribute("name").unwrap_or("unnamed").to_owned();
         let end = start + (record[1] - record[0]) as f64 / self.fps;
         let mut span = [start, end];
+        let mut between = Between::Nearest;
         if let Some(map) = child(n, "timeMap") {
             let points: Vec<[f64; 2]> = map
                 .children()
@@ -416,6 +422,11 @@ impl<'a, 'i> Story<'a, 'i> {
                 self.notes.push(format!("{name}: {note}"));
             }
             span = [a, b];
+            between = match map.attribute("frameSampling") {
+                Some("frame-blending") => Between::Blend,
+                Some(s) if s.starts_with("optical-flow") => Between::Motion,
+                _ => Between::Nearest,
+            };
         }
         let asset = match n.tag_name().name() {
             "asset-clip" | "video" => self.asset(n),
@@ -463,6 +474,7 @@ impl<'a, 'i> Story<'a, 'i> {
             names: names.into_iter().flatten().collect(),
             path,
             source: Source::Seconds(span.map(|t| t - zero)),
+            between,
             record,
             ..Shot::default()
         })
@@ -502,6 +514,7 @@ mod tests {
                  <parameter><parameterid>variablespeed</parameterid><value>0</value></parameter>\
                  <parameter><parameterid>speed</parameterid><value>{speed}</value></parameter>\
                  <parameter><parameterid>reverse</parameterid><value>{reverse}</value></parameter>\
+                 <parameter><parameterid>frameblending</parameterid><value>{reverse}</value></parameter>\
                  </effect></filter>"
             )
         };
@@ -530,6 +543,8 @@ mod tests {
         close(&e.shots[3], [210, 220], [0.0, 0.4]);
         close(&e.shots[4], [220, 250], [9.6, 12.0]);
         close(&e.shots[5], [300, 350], [40.0, 38.0]);
+        assert_eq!(e.shots[2].between, Between::Nearest);
+        assert_eq!(e.shots[5].between, Between::Blend);
         assert_eq!(e.notes, ["Credits: titles are left out"]);
     }
 
@@ -552,7 +567,7 @@ mod tests {
               <video ref="r2" offset="0s" start="3600s" duration="100s"/></clip>
             <gap offset="3609s" duration="1s"/>
             <asset-clip ref="r2" name="fast" offset="3610s" start="0s" duration="2s">
-              <timeMap><timept time="0s" value="3620s"/><timept time="10s" value="3640s"/></timeMap>
+              <timeMap frameSampling="optical-flow"><timept time="0s" value="3620s"/><timept time="10s" value="3640s"/></timeMap>
             </asset-clip>
             <title name="End" offset="3612s" duration="2s"/>
           </spine></sequence></project></event></library></fcpxml>"#;
@@ -564,6 +579,7 @@ mod tests {
         close(&e.shots[3], [108, 216], [9.5, 14.0]);
         assert_eq!(e.shots[3].dissolve, 24);
         close(&e.shots[4], [240, 288], [20.0, 24.0]);
+        assert_eq!(e.shots[4].between, Between::Motion);
         assert_eq!(e.notes, ["End: titles are left out"]);
     }
 

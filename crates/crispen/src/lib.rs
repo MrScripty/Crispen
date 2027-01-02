@@ -25,6 +25,7 @@ mod effect_nodes;
 mod effects;
 mod engine;
 mod export;
+mod film;
 mod fringes;
 mod grades;
 mod live;
@@ -47,6 +48,7 @@ pub use analysis::{ChartMatch, Level, Sample, TrackMotions, WindowTracker};
 pub use burn::{BurnIn, BurnPicture, BurnText, FIELDS, FONT, Facts, Place};
 pub use conform::{Conformed, Traced};
 pub use crispen_core as core;
+pub use crispen_core::edit::Between;
 pub use crispen_core::engine::plan::Eyes;
 #[cfg(feature = "gpu")]
 pub use crispen_gpu as gpu;
@@ -61,6 +63,7 @@ pub use dead_pixels::DeadPixelSearch;
 pub use effect_nodes::EffectInfo;
 pub use engine::{Engine, FrameOptions, FrameView, Rendered};
 pub use export::{ExportFormat, ExportJob, ExportRequest, ExportStatus, JobState, LightInfo};
+pub use film::Film;
 pub use grades::{
     GRADE_EXTENSION, GradeSource, grade_path, grade_picture, grades_folder, saved_grades,
 };

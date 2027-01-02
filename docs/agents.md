@@ -238,7 +238,9 @@ crispen-rpc call get_exports
   to look again.
 - `import_edit` turns an EDL, AAF or Final Cut XML into trimmed clips; read `missing`
   and `notes` in its answer. `placement` in `update_clip` holds a clip's speed,
-  gap and dissolve, which count in a joined export. `color_trace` brings the grades of the same shots from another
+  gap and dissolve, which count in a joined export. With `between` set to `motion`, slow
+  clips get new frames in which things are on their way; `start_export` with `at_speed`
+  does that for a single clip. `view_edit` shows any frame of the edit before. `color_trace` brings the grades of the same shots from another
   project file. Frame numbers always count from the start of the file, also in
   trimmed clips, whose used frames `range` shows.
 - `pick_black_point`, `pick_white_point` and `pick_white` (neutral) set a node

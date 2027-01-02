@@ -158,8 +158,10 @@ and everything runs on the CPU.
   or of the exposure in stops from middle grey, with a legend; auto balance, auto
   color, black, white and neutral pickers, shot match, 24-patch color chart match
 - **Edits** trimmed clips; import from EDL (CMX 3600), AAF and Final Cut XML,
-  old and new, matched by path, name and timecode; speeds, gaps, dissolves and sound in a
-  joined export that keeps the camera's timecode;
+  old and new, matched by path, name and timecode; speeds, slow motion with new
+  frames between those of the file, gaps, dissolves and sound in a
+  joined export, which can be watched before;
+  exports keep the camera's timecode;
   grades copied to the same shots of another project; a finished film split at its
   cuts; export a clip, each clip as its own file, or all as one, in a queue, with
   timecode, clip name, a watermark or a logo burned in if wanted
@@ -359,8 +361,7 @@ Linux; `CRISPEN_BRAW` names another one.
 - Dehaze guesses the haze from the picture, so a plain, pale wall can count as haze
   too. Limit the node or lower the amount there, or pick the haze's color, which
   helps most with dim haze.
-- Speeds in an edit are constant and repeat or skip
-  whole frames; wipes and other transitions become dissolves; compound clips and
+- Speeds in an edit are constant; wipes and other transitions become dissolves; compound clips and
   titles are left out. A joined export takes the first sound track of clips at
   their natural speed, in stereo.
 - Cut detection finds hard cuts only, not dissolves or fades. In a test film joined
@@ -464,6 +465,19 @@ Auto color was tested the same way, on 28 of these pictures:
 Here too Crispen's limits were chosen on these shoots. Resolve also gives pictures more
 contrast, which is a matter of taste and counts against it in this measure. 36 percent of the
 log pictures ended further away with Crispen, 79 percent with Resolve.
+
+Slow motion was tested by leaving out every middle picture of three and making it again, at
+40 moments from ten clips that were not used while it was made. Nearness to the true
+picture, and how much of its fine detail is there:
+
+| | Crispen | Resolve, Speed Warp | Resolve, Enhanced Better | mixed |
+|---|---|---|---|---|
+| All | 33.6 dB | 33.8 dB | 33.6 dB | 31.3 dB |
+| Fast movement | 28.7 dB | 28.4 dB | 28.3 dB | 25.4 dB |
+| Slow movement | 36.2 dB | 36.5 dB | 36.4 dB | 35.0 dB |
+| Fine detail | 0.79 | 0.84 | 0.68 | double edges |
+
+[Where it goes wrong](docs/between-network.md#how-well-it-does) is known as well.
 
 Crispen differs from Resolve on purpose here:
 

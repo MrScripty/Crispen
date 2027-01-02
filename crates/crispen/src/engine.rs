@@ -20,6 +20,7 @@ use crispen_segment::View as Seen;
 
 #[cfg(feature = "gpu")]
 use crate::burn::Patch;
+use crate::film::Values;
 use crate::live::{Live, LiveColor, is_live};
 use crate::masks::ClipMasks;
 use crate::project::{Clip, ColorSettings, Grade, Group, Scope};
@@ -623,6 +624,10 @@ impl Engine {
         self.effects.unfinished()
     }
 
+    pub(crate) fn lacks_some(&mut self) {
+        self.effects.lacks_some();
+    }
+
     /// Whether an effect is being worked out in the background.
     pub fn working(&self) -> bool {
         self.effects.busy()
@@ -935,6 +940,47 @@ impl Engine {
         }
     }
 
+    /// What lies between two frames, `moment` of the way from the first to the last. Things
+    /// `follow` their way, or both show through each other.
+    pub(crate) fn between(
+        &self,
+        [first, last]: [&Rendered; 2],
+        moment: f32,
+        follow: bool,
+        values: Values,
+    ) -> Result<Rendered> {
+        match (&self.backend, first, last) {
+            #[cfg(feature = "gpu")]
+            (Backend::Gpu(r), Rendered::Gpu(a), Rendered::Gpu(b)) => {
+                Ok(Rendered::Gpu(match follow {
+                    true => r.between([a, b], moment, values.light)?,
+                    false => r.blend([a, b], moment, values.limited)?,
+                }))
+            }
+            (_, Rendered::Cpu(a), Rendered::Cpu(b)) => {
+                let limit = |v: f32| if values.limited { v.clamp(0.0, 1.0) } else { v };
+                let mut mixed = Image::clone(a);
+                let all = mixed.pixels.as_flattened_mut().iter_mut();
+                for (a, b) in all.zip(b.pixels.as_flattened()) {
+                    let [from, to] = [*a, *b].map(limit);
+                    *a = from + (to - from) * moment;
+                }
+                let _ = follow;
+                Ok(Rendered::Cpu(Arc::new(mixed)))
+            }
+            #[cfg(feature = "gpu")]
+            _ => Err(foreign()),
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn black_on_gpu(&self, size: [u32; 2]) -> Result<Option<Rendered>> {
+        Ok(match &self.backend {
+            Backend::Gpu(r) => Some(Rendered::Gpu(r.black(size)?)),
+            Backend::Cpu => None,
+        })
+    }
+
     /// The frame with `patches` over it, or nothing if it is not on the graphics card.
     #[cfg(feature = "gpu")]
     pub(crate) fn lay_over(
@@ -983,25 +1029,6 @@ impl Engine {
             #[cfg(feature = "gpu")]
             (Backend::Gpu(r), Rendered::Gpu(f)) => {
                 Ok(r.start_prores(&f.source(), layout, colors)?.map(pending))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// The same for finished pixels.
-    #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
-    pub(crate) fn encode_pixels(
-        &self,
-        [width, height]: [u32; 2],
-        pixels: &[[u16; 4]],
-        layout: &YuvFormat,
-        colors: [u8; 3],
-    ) -> Result<Option<Vec<u8>>> {
-        match &self.backend {
-            #[cfg(feature = "gpu")]
-            Backend::Gpu(r) => {
-                let picture = r.upload(width, height, crispen_gpu::Pixels::U16(pixels))?;
-                Ok(r.encode_prores(&picture, layout, colors)?)
             }
             _ => Ok(None),
         }
