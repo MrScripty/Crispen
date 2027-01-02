@@ -56,6 +56,10 @@ pub(crate) const SIZING: usize = 9;
 pub(crate) const DEPTH: usize = 10;
 pub(crate) const LIGHT: usize = 9;
 
+/// The height that the panels with a fixed set of controls were laid out for: what they have
+/// in a window of the usual size.
+const ROOM: f32 = 311.0;
+
 const HALATION: Glow = Glow {
     amount: 0.35,
     threshold: 1.5,
@@ -162,13 +166,12 @@ fn wheel(ui: &mut Ui, r: Rect, path: &str, rgb: [&mut f32; 3], reach: f32) {
 
 /// Title with a reset arrow.
 fn heading(ui: &mut Ui, r: Rect, text: &str, key: &str) -> bool {
-    ui.d.text(
-        rect(r.x + 18.0, r.y, r.w - 36.0, r.h),
-        text,
-        NORMAL,
-        TEXT,
-        Align::Center,
-    );
+    let (place, align) = if ui.d.text_width(text, NORMAL) > r.w - 36.0 {
+        (rect(r.x, r.y, r.w - 18.0, r.h), Align::Left)
+    } else {
+        (rect(r.x + 18.0, r.y, r.w - 36.0, r.h), Align::Center)
+    };
+    ui.d.text(place, text, NORMAL, TEXT, align);
     ui.reset([r.right() - 9.0, r.center()[1]], key)
 }
 
@@ -1077,6 +1080,12 @@ impl App {
         };
         let mut c = shown.clone();
         let area = body(left);
+        let least = match self.primary {
+            5 | 8 => ROOM,
+            LIGHT if self.light_tool > STARBURST => ROOM,
+            _ => 0.0,
+        };
+        let area = ui.room(("primary", self.primary), area, least);
         match self.primary {
             0 | 1 => self.primaries(ui, area, &mut c, p.color.timeline),
             2 => log(ui, area, &mut c),
@@ -1092,7 +1101,15 @@ impl App {
             8 => film(ui, area, &mut c),
             _ => self.lights(ui, area, &mut c),
         }
+        ui.d.pop_clip();
         let area = body(r);
+        let least = match self.secondary {
+            3 | DEPTH => ROOM,
+            KEY if c.matte.path.is_empty() => ROOM + 8.0,
+            KEY => ROOM + 36.0,
+            _ => 0.0,
+        };
+        let area = ui.room(("secondary", self.secondary), area, least);
         match self.secondary {
             0 => self.custom_curves(ui, area, &mut c.curves),
             1 => self.hue_curves(ui, area, &mut c.hue_curves),
@@ -1106,6 +1123,7 @@ impl App {
                 if let Some(rest) = detail(ui, area, &mut c, tool, of_color, &mut measure) {
                     self.steady_light(ui, s, rest, &mut c.steady);
                 }
+                ui.d.pop_clip();
                 if measure {
                     let (node, frame) = (self.node, self.frame);
                     self.act(move |a, s| {
@@ -1119,6 +1137,7 @@ impl App {
             DEPTH => self.depth(ui, s, area, &mut c),
             _ => self.sizing(ui, s, area, &mut c),
         }
+        ui.d.pop_clip();
         if c != shown {
             let merge = App::merge_key(ui);
             self.commit(s, &shown, c, merge);
@@ -2185,6 +2204,7 @@ impl App {
         let mut left = area.take_left(r.w * 0.5 - 10.0);
         area.take_left(20.0);
         let mut right = area;
+        left = ui.room("effects left", left, ROOM);
         if heading(ui, left.take_top(22.0), "Glow and halation", "glow") {
             c.glow = Glow::default();
         }
@@ -2263,6 +2283,7 @@ impl App {
         if ui.toggle(row.column(1, 2, 6.0), "Find haze", found) {
             c.dehaze.color = [0.0; 3];
         }
+        ui.d.pop_clip();
         // Three headings, twelve rows and what lies between them, and the last tools.
         let height = 3.0 * 22.0
             + 12.0 * 24.0
@@ -2906,32 +2927,34 @@ impl App {
                 Some(&mut k.qualifier_adds),
             ),
         ];
+        // The rows become narrower if they do not fit.
+        let k = (r.w / 484.0).min(1.0);
         for (name, paths, (gain, offset, invert), adds) in sources {
             let mut row = r.take_top(28.0);
-            ui.note(row.take_left(96.0), name, Align::Left);
-            let cell = row.take_left(116.0);
+            ui.note(row.take_left(96.0 * k), name, Align::Left);
+            let cell = row.take_left(116.0 * k);
             ui.field(cell, "Gain", paths[0], gain, &number(0.0, 1.0, 1.0));
-            row.take_left(12.0);
-            let cell = row.take_left(116.0);
+            row.take_left(12.0 * k);
+            let cell = row.take_left(116.0 * k);
             ui.field(cell, "Offset", paths[1], offset, &number(-1.0, 1.0, 0.0));
-            row.take_left(12.0);
-            ui.check(row.take_left(72.0), "Invert", invert);
+            row.take_left(12.0 * k);
+            ui.check(row.take_left(72.0 * k), "Invert", invert);
             if let Some(adds) = adds {
                 ui.check(row, "Add", adds);
             }
         }
         r.take_top(4.0);
         let mut row = r.take_top(24.0);
-        ui.note(row.take_left(96.0), "Put over input", Align::Left);
+        ui.note(row.take_left(96.0 * k), "Put over input", Align::Left);
         let now = BlendMode::ALL.iter().position(|m| *m == c.blend);
         let modes = || BlendMode::ALL.map(|m| m.name().to_owned()).to_vec();
         let shown = c.blend.name();
-        if let Some(i) = ui.dropdown(row.take_left(150.0), "node blend", shown, modes, now) {
+        if let Some(i) = ui.dropdown(row.take_left(150.0 * k), "node blend", shown, modes, now) {
             c.blend = BlendMode::ALL[i];
         }
-        row.take_left(12.0);
+        row.take_left(12.0 * k);
         for (on, name) in c.channels.iter_mut().zip(["Red", "Green", "Blue"]) {
-            ui.check(row.take_left(68.0), name, on);
+            ui.check(row.take_left(68.0 * k), name, on);
         }
         r.take_top(4.0);
         let rows = if c.matte.path.is_empty() { 52.0 } else { 80.0 };
@@ -3187,6 +3210,9 @@ impl App {
             }
         }
         r.take_top(8.0);
+        // Distortions scroll on their own, and the others are short.
+        let least = if self.framing == 3 { ROOM - 32.0 } else { 0.0 };
+        let mut r = ui.room(("sizing", self.framing), r, least);
         match self.framing {
             0 => self.clip_sizing(ui, s, r),
             1 => {
@@ -3207,6 +3233,7 @@ impl App {
             4 => self.stereo(ui, s, r),
             _ => distort(ui, r, &mut c.distort),
         }
+        ui.d.pop_clip();
     }
 
     fn stereo(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect) {
@@ -3614,31 +3641,34 @@ fn hdr(ui: &mut Ui, r: Rect, h: &mut HdrWheels, added: &mut bool) {
     let mut r = r;
     let neutral = HdrWheels::default();
     let row = r.take_top(24.0);
+    // All of the row becomes narrower if it does not fit.
+    let k = (row.w / 590.0).min(1.0);
     ui.field(
-        rect(row.x, row.y, 124.0, 24.0),
+        rect(row.x, row.y, 124.0 * k, 24.0),
         "Contrast",
         "hdr.contrast",
         &mut h.contrast,
         &number(0.0, 2.0, 1.0).speed(0.001),
     );
     ui.field(
-        rect(row.x + 132.0, row.y, 104.0, 24.0),
+        rect(row.x + 132.0 * k, row.y, 104.0 * k, 24.0),
         "Pivot",
         "hdr.pivot",
         &mut h.pivot,
         &number(-8.0, 8.0, 0.0).speed(0.02),
     );
-    if ui.button(rect(row.right() - 70.0, row.y, 70.0, 24.0), "Reset") {
+    let (reset, wide) = (70.0 * k, 148.0 * k);
+    if ui.button(rect(row.right() - reset, row.y, reset, 24.0), "Reset") {
         *h = HdrWheels::default();
     }
     ui.field(
-        rect(row.right() - 226.0, row.y, 148.0, 24.0),
+        rect(row.right() - 226.0 * k, row.y, wide, 24.0),
         "Black offset",
         "hdr.black_offset",
         &mut h.black_offset,
         &number(-1.0, 1.0, 0.0).decimals(3).speed(0.001),
     );
-    let pages = rect(row.right() - 338.0, row.y, 104.0, 24.0);
+    let pages = rect(row.right() - 338.0 * k, row.y, 104.0 * k, 24.0);
     if ui.toggle(pages, "Added zones", *added) {
         *added ^= true;
     }
@@ -3804,7 +3834,12 @@ fn mixer(ui: &mut Ui, r: Rect, m: &mut RgbMixer) {
     if ui.button(rect(row.right() - 100.0, row.y, 100.0, 24.0), "Reset") {
         *m = RgbMixer::default();
     }
-    let swaps = rect(row.x + 330.0, row.y, row.w - 440.0, 24.0);
+    // Below the sliders if the row has no place left.
+    let swaps = if row.w < 660.0 {
+        rect(row.x, row.y + 160.0, row.w.min(280.0), 24.0)
+    } else {
+        rect(row.x + 330.0, row.y, row.w - 440.0, 24.0)
+    };
     if ui.button(swaps.column(0, 3, 6.0), "Swap R G") {
         std::mem::swap(&mut m.red, &mut m.green);
     }
@@ -4098,6 +4133,8 @@ fn detail(
     let path = "original_detail.keep";
     ui.field(row.column(1, 2, 8.0), "Keep own", path, &mut t.keep, &n);
     ui.d.pop_clip();
+    // The caller takes back this clip, after what it adds below.
+    right = ui.room(("detail right", *tool), right, ROOM);
     let row = right.take_top(22.0);
     let names = rect(row.x, row.y, row.w - 26.0, row.h);
     for (i, name) in ["Blur", "Texture", "Camera", "Shake"]
