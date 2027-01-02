@@ -416,7 +416,7 @@ methods! {
         }
         data(out)
     };
-    /// Change parameters of a corrector or effect node. `params` is a partial object merged into the node, for example `{"primaries": {"contrast": 1.15, "gain": {"r": 1.05}}, "curves": {"master": [[0,0],[0.5,0.55],[1,1]]}}`. Lists are replaced whole. Unknown names and values out of range are refused and leave the node unchanged. With `frame`, changed parameters that have keyframes are keyed there; without it, keyframes go on hiding the new value.
+    /// Change parameters of a corrector or effect node. `params` is a partial object merged into the node, for example `{"primaries": {"contrast": 1.15, "gain": {"r": 1.05}}, "curves": {"master": [[0,0],[0.5,0.55],[1,1]]}}`. Lists are replaced whole. Unknown names and values out of range are refused and leave the node unchanged. In the empty grade of a group or timeline this adds node 1. With `frame`, changed parameters that have keyframes are keyed there; without it, keyframes go on hiding the new value.
     edit adjust_node(AdjustNode) = |s, p| {
         let t = target(p.clip, p.scope);
         let params = Value::Object(p.params);

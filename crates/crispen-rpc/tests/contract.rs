@@ -140,6 +140,39 @@ fn false_color_tells_how_a_shot_is_exposed() {
 }
 
 #[test]
+fn the_first_change_of_an_empty_grade_adds_its_node() {
+    let r = Running::start("first-node");
+    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
+    r.ok("update_clip", json!({"clip": clip, "group": "day"}));
+    let grey = |scope: &str, node: u32| {
+        json!({"clip": clip, "scope": scope, "node": node,
+            "params": {"primaries": {"saturation": 0.0}}})
+    };
+    let nodes = |scope: &str| {
+        let grade = r.ok("get_grade", json!({"clip": clip, "scope": scope}));
+        grade["nodes"].as_array().unwrap().len()
+    };
+    for scope in ["group-pre", "group-post", "timeline"] {
+        assert_eq!(nodes(scope), 0);
+        // Another node is a mistake, and so is a value that is refused.
+        let e = r.err("adjust_node", grey(scope, 2));
+        assert!(e.message.contains("no nodes yet"), "{}", e.message);
+        let mut wrong = grey(scope, 1);
+        wrong["params"]["primaries"]["saturation"] = json!(-50.0);
+        let e = r.err("adjust_node", wrong);
+        assert!(e.message.contains("saturation"), "{}", e.message);
+        assert_eq!(nodes(scope), 0);
+        r.ok("adjust_node", grey(scope, 1));
+        assert_eq!(nodes(scope), 1);
+        let p = decode(&r.dir, &r.ok("view_frame", json!({"clip": clip}))).at(50, 50);
+        assert!((p[0] - p[1]).abs() < 0.02, "{scope}: {p:?}");
+        // One step back takes the node away again.
+        r.ok("undo", json!({}));
+        assert_eq!(nodes(scope), 0);
+    }
+}
+
+#[test]
 fn an_agent_can_load_view_adjust_and_export() {
     let r = Running::start("flow");
     let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
