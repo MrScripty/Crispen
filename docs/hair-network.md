@@ -52,6 +52,12 @@ programs, as they left out large headphones. In 13 real clips the
 flicker of the edge, judged by how far a frame lies from the middle of its neighbors, was
 12.8 with Hair, 13.1 without and 14.6 in Resolve.
 
-What still goes wrong: faint lines near a person, such as twigs or a tent's edge, are
-sometimes taken for hair, and dark sunglasses can get a hole. That is why it is off
+The network alone also marks faint lines far from the object. So what it adds only counts
+if it is connected to the object: in blocks of a few pixels, a strand is as strong as the
+faintest block on its way there. In 130 selections from 30 real shots this took away nine
+tenths of what was added away from the outline. On the 17 pictures with known transparency
+it cost at most 0.04 percent of the key.
+
+What still goes wrong: lines that touch a person, such as twigs or a tent's edge, are
+sometimes taken for hair, and dark sunglasses or even sky can get a hole. That is why it is off
 unless you turn it on.

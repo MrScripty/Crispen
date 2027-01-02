@@ -712,6 +712,14 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let fit = soft(1);
                 [(dot(rgb(fit), rgb(at(0))) + fit[3]).clamp(0.0, 1.0); 4]
             }
+            Op::StrandGrid => strand_grid([src[0], src[1]], p.u[0], x, y),
+            Op::StrandReach => strand_reach(src[0], p.u[0] as i32, x, y),
+            Op::StrandKeep => {
+                let (before, after) = (at(0)[0], at(1)[0]);
+                let least = before.min(after);
+                let added = (after - before).max(0.0);
+                [least + added * strand_near(src, x, y); 4]
+            }
             Op::Depth => [depth(q, p, src, site); 4],
             Op::DepthRange => {
                 let d = at(0)[0];
@@ -1360,6 +1368,62 @@ fn reaches_border(q: Params, colors: &Image, p: &Pass, x: u32, y: u32) -> bool {
     let [i, j] = there.map(|v| (v + 0.5).floor() as i32);
     let (here, inside) = (colors.at(x, y), colors.clamped(i, j));
     (0..3).map(|c| (here[c] - inside[c]).abs()).sum::<f32>() < 3.0 * SAME
+}
+
+fn strand_grid([before, after]: [&Image; 2], block: u32, x: u32, y: u32) -> [f32; 4] {
+    let (mut sure, mut most) = (0.0f32, 0.0f32);
+    for j in y * block..((y + 1) * block).min(after.height) {
+        for i in x * block..((x + 1) * block).min(after.width) {
+            let k = before.at(i, j)[0];
+            sure = sure.max(k);
+            most = most.max(after.at(i, j)[0]).max(ramp(0.4, 0.6, k));
+        }
+    }
+    [most.min(ramp(0.4, 0.6, sure)), most, 0.0, 0.0]
+}
+
+/// A strand holds as well as its weakest place.
+fn strand_reach(grid: &Image, steps: i32, x: u32, y: u32) -> [f32; 4] {
+    const WAYS: [[i32; 2]; 8] = [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+        [1, -1],
+        [-1, 0],
+        [0, -1],
+        [-1, -1],
+        [-1, 1],
+    ];
+    let [mut reached, most, ..] = grid.at(x, y);
+    for [i, j] in WAYS {
+        let mut way = most;
+        for n in 1..=steps {
+            if way <= reached {
+                break;
+            }
+            let [there, holds, ..] = grid.clamped(x as i32 + i * n, y as i32 + j * n);
+            reached = reached.max(way.min(there));
+            way = way.min(holds);
+        }
+    }
+    [reached, most, 0.0, 0.0]
+}
+
+/// Whether something that holds on to the object is close to a pixel, from 0 to 1.
+fn strand_near(src: [&Image; 4], x: u32, y: u32) -> f32 {
+    let (fine, grid) = (src[1], src[2]);
+    let u = (x as f32 + 0.5) * grid.width as f32 / fine.width as f32 - 0.5;
+    let v = (y as f32 + 0.5) * grid.height as f32 / fine.height as f32 - 0.5;
+    let (i, j) = (u.floor(), v.floor());
+    let (s, t) = (u - i, v - j);
+    let around = |i: i32, j: i32| {
+        let all = (-1..=1).flat_map(|b| (-1..=1).map(move |a| (a, b)));
+        all.map(|(a, b)| grid.clamped(i + a, j + b)[0])
+            .fold(0.0, f32::max)
+    };
+    let (i, j) = (i as i32, j as i32);
+    let row = |j: i32| around(i, j) * (1.0 - s) + around(i + 1, j) * s;
+    ramp(0.1, 0.3, row(j) * (1.0 - t) + row(j + 1) * t)
 }
 
 fn object(q: Params, colors: &Image, p: &Pass, x: u32, y: u32) -> f32 {
@@ -2202,4 +2266,44 @@ fn temporal(src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f32; 4] {
         (s[2] + l + cb) * k,
         center[3],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strands_count_as_far_as_they_hold_on_to_the_object() {
+        // A disc, a bent strand that starts at it, one with a faint place in the middle,
+        // and a line that touches nothing.
+        let disc = |x: u32, y: u32| (x as f32 - 60.0).hypot(y as f32 - 60.0) < 30.0;
+        let image = |f: &dyn Fn(u32, u32) -> f32| Image::from_fn(320, 160, |x, y| [f(x, y); 4]);
+        let before = image(&|x, y| disc(x, y) as u8 as f32);
+        let after = image(&|x, y| match (x, y) {
+            _ if disc(x, y) => 1.0,
+            (85..=200, 60) | (200, 60..=140) => 0.7,
+            (150..=165, 40) => 0.05,
+            (80..=250, 40) => 0.7,
+            (20..=300, 150) => 0.9,
+            _ => 0.0,
+        });
+        let block = 4;
+        let small = |f: &dyn Fn(u32, u32) -> [f32; 4]| Image::from_fn(80, 40, f);
+        let mut grid = small(&|x, y| strand_grid([&before, &after], block, x, y));
+        for _ in 0..8 {
+            grid = small(&|x, y| strand_reach(&grid, 16, x, y));
+        }
+        let near = |x, y| strand_near([&before, &after, &grid, &grid], x, y);
+        assert_eq!(near(60, 60), 1.0);
+        // Around its corner to the end.
+        for (x, y) in [(95, 60), (198, 60), (200, 100), (200, 139)] {
+            assert_eq!(near(x, y), 1.0, "{x} {y}");
+        }
+        // Up to the faint place, and hardly beyond it.
+        assert_eq!(near(130, 40), 1.0);
+        assert!(near(240, 40) < 0.1, "{}", near(240, 40));
+        for x in [30, 100, 290] {
+            assert_eq!(near(x, 150), 0.0, "{x}");
+        }
+    }
 }

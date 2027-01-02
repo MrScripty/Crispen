@@ -612,8 +612,8 @@ Crispen differs from Resolve on purpose here:
   On 17 generated pictures of people that the network had not seen, the middle error was
   3.6 percent without Hair, 2.5 with it and 2.7 in Resolve, and Crispen came closer than
   Resolve on 12 of them. In 13 real clips the edges flickered a little less than in
-  Resolve. Faint lines near a person, such as twigs or a tent's edge, are
-  sometimes taken for hair, and dark sunglasses can get a hole.
+  Resolve. Only what is connected to the object counts as its hair, but twigs or a tent's
+  edge that touch a person are sometimes taken for it, and dark sunglasses can get a hole.
 - Resolve's mist is Crispen's sharpening with a `sharpen_mix` below 1. The tool
   called mist spreads light instead, like a filter in front of the lens.
 - Motion blur averages linear light along the path, as a camera does; Resolve
