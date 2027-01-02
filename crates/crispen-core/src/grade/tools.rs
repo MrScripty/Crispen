@@ -2759,6 +2759,30 @@ impl Prism {
 }
 
 params! {
+    /// Brings back fine detail of the picture as it came into the grade, which noise
+    /// reduction or smoothing took, in the color and contrast that it has by now.
+    OriginalDetail {
+        /// 1 gives the picture as much detail as the original has there; more exaggerates.
+        amount: f32 = 0.0,
+        /// The largest detail, in picture heights. Several times as large as what was lost.
+        size: f32 = 0.002,
+        /// 0..1, how much of its color comes along. Without it color noise stays out.
+        color: f32 = 1.0,
+        /// Detail that is fainter than this, such as noise, stays out. In the signal, where
+        /// 1 is its whole range.
+        over: f32 = 0.0,
+        /// 0..1, how much of the picture's own detail stays besides, for what only it has.
+        keep: f32 = 0.0,
+    }
+}
+
+impl OriginalDetail {
+    pub fn is_active(&self) -> bool {
+        self.amount > 0.0 && self.size > 0.0
+    }
+}
+
+params! {
     /// Takes away the purple and green halos that lenses leave beside bright things.
     Halos {
         /// 0..1, from blue violet to magenta.
@@ -3170,6 +3194,7 @@ params! {
         blur: BlurSharpen = BlurSharpen::default(),
         skin: SkinSmoothing = SkinSmoothing::default(),
         halos: Halos = Halos::default(),
+        original_detail: OriginalDetail = OriginalDetail::default(),
         dehaze: Dehaze = Dehaze::default(),
         lens_blur: LensBlur = LensBlur::default(),
         camera_blur: CameraBlur = CameraBlur::default(),
@@ -3386,6 +3411,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "blur": BlurSharpen,
         "skin": SkinSmoothing,
         "halos": Halos,
+        "original_detail": OriginalDetail,
         "dehaze": Dehaze,
         "lens_blur": LensBlur,
         "camera_blur": CameraBlur,

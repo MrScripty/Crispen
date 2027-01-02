@@ -113,6 +113,7 @@ and everything runs on the CPU.
   and kaleidoscope
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
+  the return of fine detail that these took, in the color and contrast of the finished grade;
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
@@ -528,6 +529,10 @@ Crispen differs from Resolve on purpose here:
   were added to pictures, not on real lenses or against Resolve.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch,
   Scanlines and Watercolor with fewer settings. The results were not compared.
+- **Original detail** is like Resolve's Detail Recovery, but always takes the detail from the
+  picture as it came into the grade, not from any other. It finds the contrast that the grade
+  has in each place from what both pictures share, which is only about right where a curve is
+  steep and the surroundings are even. The results were not compared.
 - The old television covers the signal, rolling, scan lines and tube of Resolve's Analog
   Damage. It adds the faults of tape, and leaves brightness, tint, vignette and weave to the
   other tools. It has no glow of a tube that is off, no colored lines and no mask of its own

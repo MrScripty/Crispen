@@ -155,6 +155,10 @@ crispen-rpc call get_exports
   0.4}`. A weak aerial: `{"enabled": true, "noise": 0.4, "ghost": 0.35, "roll_speed": 40}`. An
   old tube: `{"enabled": true, "lines": 0.6, "line_count": 240, "curve": 0.5}`.
 - `prism` spreads red and blue away from a `center`, and blurs: `{"distance": 0.02}`.
+- `original_detail` brings back fine detail of the picture as it came into the grade, after
+  noise reduction, smoothing or a style took it: `{"amount": 1.0}`. Set `size` to several
+  times what was lost, `over` to keep noise out (about 0.02) and `color` to 0 against color
+  noise. It may be in a later node than the tool that took the detail.
 - `halos` takes away the purple that lenses leave beside bright things: `{"purple": 1.0}`,
   and `green` likewise. `size` is at least the width of the halos in picture heights. Areas of
   such colors that are wider stay; set `keep` to 0 where halos meet, as between twigs.

@@ -3659,6 +3659,79 @@ fn a_picture_looks_painted_drawn_or_shown_on_a_screen() {
 }
 
 #[test]
+fn detail_comes_back_in_the_look_of_the_grade() {
+    // Fine cloth on the left, faint noise on the right, and a hard edge in the middle.
+    let src = Image::from_fn(320, 180, |x, y| {
+        let odd = (x * 7 + y * 13) % 5;
+        let v = match x {
+            0..160 => 0.35 + 0.02 * odd as f32,
+            _ => 0.7 + 0.002 * odd as f32,
+        };
+        [v, v * 0.8, v * 0.6, 1.0]
+    });
+    let grade = |c: &mut Corrector| {
+        c.primaries.contrast = 1.5;
+        c.primaries.saturation = 0.5;
+    };
+    // Node 1 smooths and node 2 grades.
+    let render = |smooth: f32, f: &dyn Fn(&mut OriginalDetail)| {
+        let mut g = edited(|c| c.blur.blur = [smooth; 3]);
+        let mut c = Corrector::default();
+        grade(&mut c);
+        f(&mut c.original_detail);
+        g.append(c);
+        working(&g, &src)
+    };
+    let graded = render(0.0, &|_| ());
+    let lost = render(0.004, &|_| ());
+    let back = render(0.004, &|t| (t.amount, t.size) = (1.0, 0.02));
+    // Apart from the edge, which is as far from both ends as the detail is large.
+    let off = |a: &Image, from: u32, to: u32| {
+        let all = (from..to).flat_map(|x| (20..160).map(move |y| (x, y)));
+        let sum = |(x, y)| {
+            (0..3)
+                .map(|c| (a.at(x, y)[c] - graded.at(x, y)[c]).powi(2))
+                .sum::<f32>()
+        };
+        let all: Vec<f32> = all.map(sum).collect();
+        (all.iter().sum::<f32>() / all.len() as f32).sqrt()
+    };
+    let (gone, left) = (off(&lost, 20, 140), off(&back, 20, 140));
+    // Here the grade is steeper than over the whole picture, which is all there is to tell.
+    assert!(left < 0.4 * gone, "{left} of {gone}");
+    // The edge is sharp again, without a rim beside it.
+    let (gone, left) = (off(&lost, 150, 170), off(&back, 150, 170));
+    assert!(left < 0.25 * gone, "{left} of {gone}");
+    // A picture that lost nothing stays.
+    let same = render(0.0, &|t| (t.amount, t.size) = (1.0, 0.02));
+    // One slope cannot follow a curved grade across a hard edge, so a little is off there.
+    for (from, to, most) in [(20, 130, 0.1), (130, 190, 0.2), (190, 300, 0.1)] {
+        let (off, usual) = (off(&same, from, to), off(&lost, 20, 140));
+        assert!(off < most * usual, "{from}: {off} of {usual}");
+    }
+    // Noise stays out, and cloth still comes back.
+    let over = render(0.004, &|t| (t.amount, t.size, t.over) = (1.0, 0.02, 0.01));
+    let uneven = |i: &Image, x: u32| {
+        let v: Vec<f32> = (0..50).map(|k| i.at(x + k % 7, 60 + k)[1]).collect();
+        let mean = v.iter().sum::<f32>() / 50.0;
+        (v.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 50.0).sqrt()
+    };
+    // The blur left a quarter of it.
+    assert!(uneven(&over, 240) < 0.35 * uneven(&back, 240));
+    assert!(uneven(&over, 60) > 0.8 * uneven(&back, 60));
+    // Without its color, all channels get the same.
+    let grey = render(0.004, &|t| (t.amount, t.size, t.color) = (1.0, 0.02, 0.0));
+    let added = |x, y| {
+        let (a, b) = (grey.at(x, y), lost.at(x, y));
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    };
+    for x in 60..70 {
+        let [r, g, b] = added(x, 90);
+        assert!((r - g).abs() < 1e-5 && (b - g).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn a_picture_comes_from_an_old_television() {
     // A red square on grey.
     let (w, h) = (320u32, 200u32);

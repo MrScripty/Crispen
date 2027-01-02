@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod cpu;
+mod detail;
 pub mod distort;
 pub mod edges;
 mod gate;

@@ -247,6 +247,13 @@ pub enum Op {
     /// Dirt and scratches on film. `u = [node, frame, seed]`, `f = [dirt, size in picture
     /// heights, scratches, share of bright ones]`.
     Damage,
+    /// Detail of the picture before the grade. See `detail.rs`.
+    DetailStat,
+    DetailFit,
+    DetailBest,
+    DetailFrom,
+    DetailLack,
+    DetailAdd,
     /// What is left of a television signal, and the screen that shows it. See `tv.rs`.
     TvBand,
     Tv,
@@ -851,6 +858,8 @@ struct Builder<'a> {
     /// The frame whose picture is complete. Tools that look at neighbours leave those
     /// neighbours as they are.
     now: u32,
+    /// The picture as it came into the graph, if one of its nodes needs that.
+    original: Option<TexId>,
     /// Graphs already applied, and the node each one ended at.
     done: Vec<(&'a NodeGraph, NodeId)>,
 }
@@ -936,6 +945,7 @@ pub fn plan<'a>(rq: &'a RenderRequest<'a>) -> Result<Plan, PlanError> {
         edges: Vec::new(),
         frame: rq.frame,
         now: rq.frame,
+        original: None,
         done: Vec::new(),
     };
     b.input_block = b.pack_input();
@@ -2457,6 +2467,62 @@ impl<'a> Builder<'a> {
         self.pass(Op::SkyJoin, &ids, size, &u, &[clean])
     }
 
+    fn original_detail(&mut self, t: &OriginalDetail, original: TexId, picture: TexId) -> TexId {
+        let size = self.size();
+        let sigma = self.pixels(t.size).max(0.5);
+        let sharp = [picture, original];
+        let soft = sharp.map(|i| {
+            let (i, sigma) = self.reduced(i, sigma);
+            self.mean_of(i, sigma, 0)
+        });
+        // Contrast is that of things larger than the detail.
+        let wide = 3.0 * sigma.max(1.0);
+        let near = self.contrast_means(soft, wide);
+        // Where everything nearby is even, a wide area tells.
+        let scale = self.textures[near[0]][1] as f32;
+        let far = near.map(|i| {
+            let (i, sigma) = self.reduced(i, 0.15 * scale);
+            self.mean_of(i, sigma, 0)
+        });
+        let full = self.contrast_means(sharp, wide);
+        let fits =
+            [near, far, full].map(|m| self.pass(Op::DetailFit, &m, self.textures[m[0]], &[], &[]));
+        let best = self.pass(Op::DetailBest, &fits, self.textures[fits[0]], &[], &[]);
+        let from = self.pass(Op::DetailFrom, &[original, soft[1], best], size, &[], &[]);
+        let lack = self.pass(
+            Op::DetailLack,
+            &[picture, soft[0], from],
+            size,
+            &[],
+            &[t.keep],
+        );
+        // Without a limit it does not matter how strong the detail is.
+        let near = if t.over > 0.0 {
+            let (near, s) = self.reduced(lack, 2.0 * sigma);
+            self.mean_of(near, s, 0)
+        } else {
+            lack
+        };
+        let f = [t.amount, t.color, t.over];
+        self.pass(Op::DetailAdd, &[picture, lack, near], size, &[], &f)
+    }
+
+    /// Averages of two pictures of the same size and of their products. Sigma is in pixels
+    /// of this picture.
+    fn contrast_means(&mut self, of: [TexId; 2], sigma: f32) -> [TexId; 4] {
+        let size = self.textures[of[0]];
+        let sigma = sigma * size[1] as f32 / self.size()[1] as f32;
+        let factor = (sigma / 2.0).floor().clamp(1.0, 16.0) as u32;
+        // Every other pixel tells as much about so many.
+        let step = if factor > 3 { 2 } else { 1 };
+        let small = size.map(|n| n.div_ceil(factor));
+        [0, 1, 2, 3].map(|what| {
+            let u = [what, factor, step];
+            let i = self.pass(Op::DetailStat, &of, small, &u, &[]);
+            self.mean_of(i, sigma / factor as f32, 0)
+        })
+    }
+
     fn without_halos(&mut self, picture: TexId, t: &Halos) -> TexId {
         let size = self.size();
         let sigma = self.pixels(t.size).max(0.5);
@@ -2889,6 +2955,13 @@ impl<'a> Builder<'a> {
         if let Some(a) = alpha {
             *uses.entry(a).or_default() += 1;
         }
+        let needed = |n: &&Node| match &n.kind {
+            NodeKind::Corrector { corrector } => corrector.original_detail.is_active(),
+            _ => false,
+        };
+        let original = order.iter().any(needed).then(|| self.realize(&source));
+        let source = original.map_or(source, Lazy::texture);
+        let before = std::mem::replace(&mut self.original, original);
         let mut values: HashMap<NodeId, Lazy> = HashMap::from([(INPUT, source)]);
         for n in order {
             // Anything read more than once is rendered once and shared.
@@ -2901,6 +2974,7 @@ impl<'a> Builder<'a> {
             let value = self.node(g, n, &values)?;
             values.insert(n.id, value);
         }
+        self.original = before;
         let key = alpha.map(|a| {
             let id = self.realize(&values[&a]);
             values.insert(a, Lazy::texture(id));
@@ -3667,6 +3741,9 @@ impl<'a> Builder<'a> {
             let limited = inputs.len() as u32 - 2;
             let f = [amount, c.blur.coring];
             g = self.pass(Op::Sharpen, &inputs, size, &[limited], &f);
+        }
+        if let Some(original) = self.original.filter(|_| c.original_detail.is_active()) {
+            g = self.original_detail(&c.original_detail, original, g);
         }
         if c.blur.blur.iter().any(|&r| r > 0.0) {
             let soft = self.blur(g, c.blur.blur.map(|r| self.pixels(r.max(0.0))));
@@ -4705,6 +4782,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.blur.blur.iter().any(|&r| r > 0.0)
         || c.skin.amount > 0.0
         || c.halos.is_active()
+        || c.original_detail.is_active()
         || c.dehaze.amount != 0.0
         || c.patch.enabled
         || c.lens_blur.radius > 0.0

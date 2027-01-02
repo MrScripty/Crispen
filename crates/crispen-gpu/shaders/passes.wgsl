@@ -2446,6 +2446,79 @@ fn sky_join(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(timeline, front * (1.0 - shares) + over * shares), sky.a));
 }
 
+// Detail of the picture before the grade. See `detail.rs`.
+@compute @workgroup_size(8, 8)
+fn detail_stat(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let step = A.u0.z;
+    let count = (A.u0.y + step - 1u) / step;
+    var sum = vec3<f32>(0.0);
+    for (var j = 0u; j < count; j++) {
+        for (var i = 0u; i < count; i++) {
+            let p = vec2<i32>(id.xy * A.u0.y + vec2<u32>(i, j) * step);
+            switch A.u0.x {
+                case 0u: { sum += load(t0, p).rgb; }
+                case 1u: { sum += load(t1, p).rgb; }
+                case 2u: { sum += load(t0, p).rgb * load(t1, p).rgb; }
+                default: { let b = load(t1, p).rgb; sum += b * b; }
+            }
+        }
+    }
+    put(id, vec4<f32>(sum / f32(count * count), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail_fit(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let a = textureLoad(t0, p, 0).rgb;
+    let b = textureLoad(t1, p, 0).rgb;
+    let spread = max(textureLoad(t3, p, 0).rgb - b * b, vec3<f32>(0.0));
+    let k = (textureLoad(t2, p, 0).rgb - a * b + 1e-9) / (spread + 1e-9);
+    let all = dot(LUMA, spread);
+    put(id, vec4<f32>(clamp(k, vec3<f32>(0.0), vec3<f32>(4.0)), all / (all + 1e-6)));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail_best(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let near = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let wide = soft(t1, id);
+    let full = soft(t2, id);
+    let large = mix(mix(vec3<f32>(1.0), wide.rgb, wide.a), near.rgb, near.a);
+    let share = full.rgb / max(large, vec3<f32>(1e-3));
+    let whole = full.a * vec3<f32>(ramp(0.45, 0.7, share.r), ramp(0.45, 0.7, share.g), ramp(0.45, 0.7, share.b));
+    put(id, vec4<f32>(mix(large, full.rgb, whole), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail_from(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0).rgb;
+    put(id, vec4<f32>((own - soft(t1, id).rgb) * soft(t2, id).rgb, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail_lack(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let own = textureLoad(t0, p, 0).rgb - soft(t1, id).rgb;
+    let d = textureLoad(t2, p, 0).rgb - (1.0 - A.f0.x) * own;
+    let light = dot(LUMA, d);
+    put(id, vec4<f32>(d, light * light));
+}
+
+@compute @workgroup_size(8, 8)
+fn detail_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let own = textureLoad(t0, vec2<i32>(id.xy), 0);
+    let d = textureLoad(t1, vec2<i32>(id.xy), 0).rgb;
+    let strong = max(soft(t2, id).a, 0.0) + 1e-12;
+    let light = dot(LUMA, d);
+    let k = A.f0.x * strong / (strong + A.f0.z * A.f0.z);
+    put(id, vec4<f32>(own.rgb + k * (light + A.f0.y * (d - light)), own.a));
+}
+
 // Old television. See `tv.rs`.
 fn tv_along(p: vec2<i32>, reach: i32, step: i32, sigma: f32) -> vec3<f32> {
     var sum = vec4<f32>(0.0);
