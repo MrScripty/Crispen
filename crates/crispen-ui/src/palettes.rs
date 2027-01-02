@@ -2516,10 +2516,18 @@ impl App {
         if let Some(i) = ui.dropdown(right, "sky-follow", ways[now].0, names, Some(now)) {
             t.follow = ways[i].1;
         }
+        if t.kind == SkyKind::Picture {
+            ui.check(
+                r.take_top(24.0),
+                "Large enough for the whole movement",
+                &mut t.fit,
+            );
+        }
         for (label, path, v, usual) in [
             ("Clean edges", "sky.clean", &mut t.clean, 1.0),
             ("Match color", "sky.match_color", &mut t.match_color, 0.0),
             ("Match light", "sky.match_light", &mut t.match_light, 0.0),
+            ("Close by", "sky.match_near", &mut t.match_near, 0.0),
         ] {
             let n = number(0.0, 1.0, usual);
             ui.slider(r.take_top(24.0), label, path, v, &n);
@@ -4774,10 +4782,10 @@ const DRAWN_SKY_HEIGHT: f32 = 15.0 * 24.0;
 
 fn sky_height(t: &Sky) -> f32 {
     let first = 22.0 + 24.0;
-    let rest = 6.0 * 24.0;
+    let rest = 7.0 * 24.0;
     match t.kind {
         SkyKind::None => first,
-        SkyKind::Picture => first + 24.0 + 44.0 + rest,
+        SkyKind::Picture => first + 24.0 + 44.0 + 24.0 + rest,
         SkyKind::Drawn => first + DRAWN_SKY_HEIGHT + rest,
     }
 }

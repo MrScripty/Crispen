@@ -557,9 +557,9 @@ Crispen differs from Resolve on purpose here:
   for the frequencies, as Resolve's JPEG Damage has.
 - Sky replacement follows the settings of Resolve's; the results were not compared. Ours
   takes the new sky from a file without extra nodes, and the old sky's light out of edges. It
-  has no automatic size for a moving sky, which is mirrored at its edges instead, and matches
-  the scene to the whole sky, not to parts of the horizon. Lens blur, distortion and grain of
-  the new sky are the node's other tools.
+  sizes a picture for the whole movement, and matches the scene to the whole sky or to the
+  part close by, whose reach is fixed where Resolve's can be set. Lens blur, distortion and
+  grain of the new sky are the node's other tools.
 - The frame tool covers Resolve's Film Gate, Drop Shadow and Blanking Fill, apart from
   stretching the edges of a picture into its bars. Prism Blur has its settings but the
   vignette, which is in the Film palette. The results were not compared.

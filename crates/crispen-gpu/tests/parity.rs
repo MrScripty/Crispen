@@ -638,6 +638,7 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.sky;
             (t.kind, t.drift, t.change, t.rotation) = (SkyKind::Drawn, 0.1, 0.1, 8.0);
             (t.sun, t.sun_size, t.match_color, t.match_light) = (8.0, 0.1, 0.7, 0.4);
+            t.match_near = 0.8;
             c.qualifier.enabled = true;
             c.qualifier.luminance.low = 0.5;
             c.qualifier.luminance.low_soft = 0.3;
@@ -646,6 +647,7 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.sky;
             (t.kind, t.path) = (SkyKind::Picture, "matte.png".into());
             (t.pan, t.zoom, t.rotation, t.flip) = (0.3, 0.4, 20.0, true);
+            t.fit = true;
             c.key.gain = 0.7;
         }),
         Case::new("large picture of a sky, blended", |c| {

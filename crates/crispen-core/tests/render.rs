@@ -4559,6 +4559,96 @@ fn what_stands_before_a_sky_changes_as_its_light_does() {
 }
 
 #[test]
+fn light_comes_from_the_sky_close_by() {
+    let src = Image::from_fn(320, 180, |_, y| {
+        let v = if y < 90 { 0.4 } else { 0.1 };
+        [v, v, v, 1.0]
+    });
+    // Bright and red on the left, dark on the right.
+    let sky = Image::from_fn(320, 180, |x, _| match x {
+        0..160 => [0.8, 0.4, 0.4, 1.0],
+        _ => [0.1, 0.1, 0.1, 1.0],
+    });
+    let render = |near: f32| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            c.windows = vec![upper_half()];
+            (c.sky.match_color, c.sky.match_light) = (1.0, 1.0);
+            c.sky.match_near = near;
+        });
+        with_sky(&g, &src, Some(&sky), 0, None).unwrap()
+    };
+    let whole = render(0.0);
+    assert!((whole.at(5, 100)[1] - whole.at(315, 100)[1]).abs() < 1e-4);
+    let near = render(1.0);
+    // At both sides the ground is what it would be under that part alone.
+    let (left, right) = (near.at(5, 100), near.at(315, 100));
+    for (got, want) in [(left, [0.2, 0.1, 0.1]), (right, [0.025; 3])] {
+        for c in 0..3 {
+            assert!((got[c] / want[c] - 1.0).abs() < 0.1, "{got:?} {want:?}");
+        }
+    }
+    // Between them it changes evenly, and the sky itself stays.
+    for x in 1..320 {
+        let (a, b) = (near.at(x - 1, 100)[1], near.at(x, 100)[1]);
+        assert!(b <= a + 1e-5 && a - b < 0.002, "{x}: {a} {b}");
+    }
+    assert!((near.at(5, 40)[0] - 0.8).abs() < 1e-3);
+    let half = render(0.5).at(315, 100)[1];
+    assert!(half > right[1] && half < whole.at(315, 100)[1]);
+}
+
+#[test]
+fn a_moving_sky_is_made_large_enough() {
+    let src = Image::from_fn(160, 90, |_, _| [0.3, 0.3, 0.3, 1.0]);
+    let sky = Image::from_fn(160, 90, |x, y| {
+        [x as f32 / 160.0, y as f32 / 90.0, 0.0, 1.0]
+    });
+    // The camera pans by a quarter of the width and tilts a little.
+    let path = (0..=10).map(|i| Pose {
+        dx: -0.04 * i as f32,
+        dy: 0.01 * i as f32,
+        ..Pose::STILL
+    });
+    let steady = Stabilizer {
+        enabled: false,
+        path: path.collect(),
+        ..Stabilizer::default()
+    };
+    let corners = |fit, angle| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            (c.sky.follow, c.sky.fit, c.sky.rotation) = (SkyFollow::Camera, fit, angle);
+        });
+        let (mut low, mut high) = ([1.0f32; 2], [0.0f32; 2]);
+        // How far the picture moves from one pixel to the next; mirrored it goes back.
+        let mut back = 0;
+        for frame in 0..=10 {
+            let o = with_sky(&g, &src, Some(&sky), frame, Some(&steady)).unwrap();
+            for y in [0, 89] {
+                for x in 0..160 {
+                    for c in 0..2 {
+                        low[c] = low[c].min(o.at(x, y)[c]);
+                        high[c] = high[c].max(o.at(x, y)[c]);
+                    }
+                    if x > 0 && o.at(x, y)[0] < o.at(x - 1, y)[0] - 1e-4 {
+                        back += 1;
+                    }
+                }
+            }
+        }
+        (low, high, back)
+    };
+    assert!(corners(false, 0.0).2 > 100);
+    // All of the width is used, and nothing is mirrored.
+    let (low, high, back) = corners(true, 0.0);
+    assert!(low[0] < 0.01 && high[0] > 0.98, "{low:?} {high:?}");
+    assert!(low[1] > 0.02 && high[1] < 0.97, "{low:?} {high:?}");
+    assert_eq!(back, 0);
+    assert_eq!(corners(true, 15.0).2, 0);
+}
+
+#[test]
 fn a_sky_moves_with_a_tracked_window_and_with_the_camera() {
     let src = Image::from_fn(160, 90, |_, _| [0.3, 0.3, 0.3, 1.0]);
     let sky = Image::from_fn(160, 90, |x, y| {
