@@ -11,14 +11,15 @@
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
+
+use crate::cuda::{Cuda, Raw, library};
 
 const API: u32 = 12;
 
 /// Frames an encoder works on at once.
 const DEPTH: usize = 4;
 
-type Raw = *mut c_void;
 type Call = unsafe extern "C" fn(Raw, Raw) -> c_int;
 type Call1 = unsafe extern "C" fn(Raw) -> c_int;
 
@@ -151,9 +152,6 @@ impl Block {
 
 /// The driver's entry points.
 struct Driver {
-    create_context: unsafe extern "C" fn(*mut Raw, u32, c_int) -> c_int,
-    destroy_context: Call1,
-    pop_context: Call1,
     open: Call,
     preset: PresetCall,
     initialize: Call,
@@ -177,36 +175,17 @@ impl Driver {
     }
 
     fn load() -> Option<Self> {
-        if size_of::<usize>() != 8 || cfg!(target_endian = "big") {
-            return None;
-        }
-        let names = if cfg!(windows) {
-            ["nvcuda.dll", "nvEncodeAPI64.dll"]
-        } else {
-            ["libcuda.so.1", "libnvidia-encode.so.1"]
-        };
-        // SAFETY: these are the driver's own libraries, which stay loaded, and
-        // the functions have the types NVIDIA documents.
+        let encoder = library(["libnvidia-encode.so.1", "nvEncodeAPI64.dll"])?;
+        // SAFETY: the functions have the types NVIDIA documents.
         unsafe {
-            let [cuda, encoder] = names.map(|n| {
-                let l = libloading::Library::new(n).ok()?;
-                Some(&*Box::leak(Box::new(l)))
-            });
-            let (cuda, encoder) = (cuda?, encoder?);
-            let start = cuda
-                .get::<unsafe extern "C" fn(u32) -> c_int>(b"cuInit\0")
-                .ok()?;
             let list = encoder.get::<Call1>(b"NvEncodeAPICreateInstance\0").ok()?;
             let mut f = Block::new(2552, version(2));
-            if start(0) != 0 || list(f.raw()) != 0 {
+            if list(f.raw()) != 0 {
                 return None;
             }
             let entry = |at: usize| Some(f.pointer(at)).filter(|p| !p.is_null());
             let call = |at| entry(at).map(|p| std::mem::transmute::<Raw, Call>(p));
             Some(Self {
-                create_context: *cuda.get(b"cuCtxCreate_v2\0").ok()?,
-                destroy_context: *cuda.get(b"cuCtxDestroy_v2\0").ok()?,
-                pop_context: *cuda.get(b"cuCtxPopCurrent_v2\0").ok()?,
                 open: call(240)?,
                 preset: std::mem::transmute::<Raw, PresetCall>(entry(320)?),
                 initialize: call(96)?,
@@ -237,56 +216,20 @@ const fn version_ext(of: u32) -> u32 {
     version(of) | 1 << 31
 }
 
-/// The card, set up for this program.
-struct Context {
-    driver: &'static Driver,
-    raw: Raw,
-}
-
-// SAFETY: a CUDA context may be used from any thread.
-unsafe impl Send for Context {}
-// SAFETY: as above.
-unsafe impl Sync for Context {}
-
-impl Context {
-    fn new() -> Option<Arc<Self>> {
-        const WAIT_WITHOUT_SPINNING: u32 = 4;
-        let driver = Driver::get()?;
-        let mut raw = null_mut();
-        // SAFETY: the pointers are valid for the calls. The new context is taken
-        // off this thread again, since only the encoders use it.
-        unsafe {
-            if (driver.create_context)(&mut raw, WAIT_WITHOUT_SPINNING, 0) != 0 {
-                return None;
-            }
-            let mut popped = null_mut::<c_void>();
-            (driver.pop_context)((&raw mut popped).cast());
-        }
-        Some(Arc::new(Self { driver, raw }))
-    }
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        // SAFETY: every session held a reference, so none is left.
-        unsafe { (self.driver.destroy_context)(self.raw) };
-    }
-}
-
 /// Up to `count` encoders with the same settings. None if there is no card that
 /// can do this; fewer if the driver allows no more.
 pub(crate) fn open(settings: &Settings, count: usize) -> Vec<Session> {
-    let Some(context) = Context::new() else {
+    let Some((cuda, driver)) = Cuda::get().zip(Driver::get()) else {
         return Vec::new();
     };
     (0..count)
-        .map_while(|_| Session::open(context.clone(), *settings))
+        .map_while(|_| Session::open(cuda, driver, *settings))
         .collect()
 }
 
 /// An encoder. It is used by one thread at a time.
 pub(crate) struct Session {
-    context: Arc<Context>,
+    driver: &'static Driver,
     raw: Raw,
     settings: Settings,
     /// Memory for a frame and for its result.
@@ -301,18 +244,17 @@ pub(crate) struct Session {
 unsafe impl Send for Session {}
 
 impl Session {
-    fn open(context: Arc<Context>, settings: Settings) -> Option<Self> {
-        let d = context.driver;
+    fn open(cuda: &Cuda, d: &'static Driver, settings: Settings) -> Option<Self> {
         let mut p = Block::new(1552, version(1));
         p.put(4, 1); // A CUDA device.
-        p.put_pointer(8, context.raw);
+        p.put_pointer(8, cuda.context);
         p.put(24, API);
         let mut raw = null_mut::<c_void>();
         // SAFETY: the structure and the pointer live through the call.
         let status = unsafe { (d.open)(p.raw(), (&raw mut raw).cast()) };
         // Even a failed call can leave something to close.
         let mut session = Self {
-            context,
+            driver: d,
             raw,
             settings,
             free: Vec::new(),
@@ -325,7 +267,7 @@ impl Session {
     }
 
     fn initialize(&mut self) -> Option<()> {
-        let (d, s) = (self.context.driver, self.settings);
+        let (d, s) = (self.driver, self.settings);
         let id = s.codec.id();
         // The preset, whose configuration starts at byte 8.
         let mut preset = Block::new(5128, version_ext(4));
@@ -415,7 +357,7 @@ impl Session {
         }
         // SAFETY: the library returns text that lasts until the next call.
         let text = unsafe {
-            let text = (self.context.driver.last_error)(self.raw);
+            let text = (self.driver.last_error)(self.raw);
             (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
         };
         let text = text.filter(|t| !t.is_empty()).unwrap_or_default();
@@ -476,7 +418,7 @@ impl Session {
         p.put(68, 1); // A whole frame, not a field.
         // SAFETY: the structure lives through the call, and the buffers belong
         // to this encoder.
-        let status = unsafe { (self.context.driver.encode)(self.raw, p.raw()) };
+        let status = unsafe { (self.driver.encode)(self.raw, p.raw()) };
         self.check(status, "encoding")?;
         self.taken += 1;
         self.busy.extend(self.free.pop());
@@ -484,7 +426,7 @@ impl Session {
     }
 
     fn fill(&self, input: Raw, frame: &[u8]) -> Result<(), String> {
-        let d = self.context.driver;
+        let d = self.driver;
         let mut p = Block::new(1544, version(1));
         p.put_pointer(8, input);
         // SAFETY: the structure lives through the call.
@@ -525,7 +467,7 @@ impl Session {
 
     /// Wait for the oldest frame under way. None if there is none.
     pub fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
-        let d = self.context.driver;
+        let d = self.driver;
         let Some(&[_, output]) = self.busy.front() else {
             return Ok(None);
         };
@@ -552,7 +494,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // The card must be done with the buffers before they go.
         while matches!(self.next(), Ok(Some(_))) {}
-        let d = self.context.driver;
+        let d = self.driver;
         // SAFETY: the buffers and the encoder are this session's, and none is
         // used after.
         unsafe {

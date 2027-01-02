@@ -202,18 +202,19 @@ Blackmagic RAW is developed by Blackmagic's library, loaded when the first clip 
 opened, into its own wide-gamut log encoding. From there it is a clip like any
 other. Raw settings are part of the clip, not of a grade.
 
-Video is decoded by an FFmpeg process that stays a few frames ahead. Its YUV
-planes go straight to the GPU and are converted there. Exports go the other way:
+Video is decoded by a decoder of the graphics card (below) or an FFmpeg process, which
+stays a few frames ahead. Its YUV planes go straight to the GPU and are converted there. Exports go the other way:
 the GPU packs the planes for the encoder (`to_yuv`, tested against
 `YuvFormat::encode`), and rendering, reading back and encoding overlap.
 Camera files store most frames as changes from earlier ones, so going back would start
 at a key frame for each. Instead a stretch of frames is kept and handed out in reverse,
-while the next process works on the stretch before.
+while the decoder works on the stretch before.
 
 An FFmpeg process of 4K HEVC keeps one to two gigabytes. All decoders of a program
 share a budget of a sixteenth of the memory (`crispen-io/src/running.rs`): the ones
 unused for longest end when another needs the room, and all after half a minute
-without use. The next frame starts one again.
+without use. The next frame starts one again. Those on the graphics card also share a
+budget of its memory.
 
 Log curves have no tag in video files. `crispen-io/src/camera.rs` reads them, and
 Sony's timecode, from the notes that Sony and Panasonic cameras add.
@@ -230,6 +231,14 @@ shaders decode them; anything the parser does not accept goes to FFmpeg. The
 encoder is a shader as well. It picks the quantizer of each slice so that the
 frame fits its size, starting from the choice for the frame before, and FFmpeg
 only puts the frames into the file and adds the sound.
+
+H.264 and H.265 in MP4 and QuickTime files also do without FFmpeg where an NVIDIA card can
+decode them. `mov.rs` finds the coded frames, which frame each one shows, and the ones
+that need no others. `nvdec.rs` hands them to the decoder library of the driver. So a jump
+only costs the frames since the last key frame, of which just the wanted ones leave the
+card. Starting FFmpeg and its decoder took most of the time before. Files that are
+fragmented, edited or uneven, a frame that is missing or damaged, and cards without room
+all lead back to FFmpeg. The card is set up once for decoding and encoding (`cuda.rs`).
 
 H.264 and H.265 are encoded by the library of NVIDIA's driver, which
 `crispen-io/src/nvenc.rs` calls directly. Going through FFmpeg took up to two

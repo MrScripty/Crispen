@@ -793,12 +793,11 @@ graded: 1.4 ms for one object with 15,000 triangles, 2.8 ms for 2,900 objects wi
 ProRes 422 and 4444, with or without transparency, are decoded and encoded on the
 graphics card. Interlaced files go through FFmpeg, which is slower.
 
-H.264 with 8 bits and H.265 with up to 10, both 4:2:0 and larger than HD, are decoded by
-the video unit of NVIDIA graphics cards, to exactly the same values as on the processor.
-On a busy machine, exporting UHD H.265 to the same format went from 34 to 55 frames per
-second, and a jump to another frame from about 1.2 to 0.8 seconds. Two clips at a time
-are decoded there; everything else, and every file the card cannot decode, on the
-processor.
+H.264 and H.265 in MP4 and QuickTime files, 4:2:0 and 4:2:2, are decoded by the video unit
+of NVIDIA graphics cards as far as the card can, to exactly the same values as on the
+processor. On a busy machine that gave 170 to 200 UHD frames of H.265 a second. A jump to
+another frame of a UHD camera file takes 0.04 to 0.2 seconds; through FFmpeg it took 0.45
+to 1.1. FFmpeg decodes everything else, and every file that the card cannot decode.
 
 ## Develop
 

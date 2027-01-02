@@ -7,6 +7,7 @@
 
 mod braw;
 mod camera;
+mod cuda;
 mod dpx;
 mod exr_file;
 mod find;
@@ -15,6 +16,7 @@ mod heif;
 pub mod icc;
 mod media;
 mod mov;
+mod nvdec;
 mod nvenc;
 mod raster;
 mod running;
