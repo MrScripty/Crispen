@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crispen_core::color::OutputTransform;
-use crispen_core::grade::{INPUT, NodeId, ObjectMask, ObjectPoint};
+use crispen_core::grade::{INPUT, NodeId, ObjectPoint};
 use crispen_core::track::{Pyramid, estimate};
 use crispen_core::{Depth, Image, Mask, Sizing};
 use crispen_segment::{
@@ -695,8 +695,8 @@ impl Work {
 const MISSES: usize = 12;
 
 /// The network that a node's object is found with.
-fn network(o: &ObjectMask) -> Network {
-    if o.better {
+fn network(better: bool) -> Network {
+    if better {
         Network::Large
     } else {
         Network::Small
@@ -769,6 +769,44 @@ impl Session {
         points: &[ObjectPoint],
         add: bool,
     ) -> Result<Arc<ObjectJob>> {
+        let better = self
+            .project()
+            .grade(t)?
+            .graph
+            .corrector(node)?
+            .object
+            .better;
+        self.select_with(t, node, frame, points, add, better)
+    }
+
+    /// Choose whether a node's object is found with the larger network. One that was
+    /// selected by points is found again on their frame. Other frames keep their outlines
+    /// until it is followed again.
+    pub fn select_better(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        better: bool,
+    ) -> Result<Option<Arc<ObjectJob>>> {
+        let object = &self.project().grade(t)?.graph.corrector(node)?.object;
+        if object.mask.is_empty() || object.points.is_empty() {
+            self.edit_node(t, node, None, |c| c.object.better = better)?;
+            return Ok(None);
+        }
+        let frame = object.frame;
+        self.select_with(t, node, frame, &[], true, better)
+            .map(Some)
+    }
+
+    fn select_with(
+        &mut self,
+        t: Target,
+        node: NodeId,
+        frame: u32,
+        points: &[ObjectPoint],
+        add: bool,
+        better: bool,
+    ) -> Result<Arc<ObjectJob>> {
         let info = self.media_info(t.clip)?;
         self.check_frame(&info, frame)?;
         let size = [info.width, info.height];
@@ -780,7 +818,7 @@ impl Session {
             .corrector(node)?
             .object
             .clone();
-        let network = network(&before);
+        let network = network(better);
         let refines = add && !before.mask.is_empty();
         let mut all = if refines && before.frame == frame {
             before.points
@@ -805,7 +843,7 @@ impl Session {
         self.edit_node(t, node, None, |c| {
             let o = &mut c.object;
             (o.enabled, o.mask, o.frame) = (true, mask.clone(), frame);
-            o.points = all.clone();
+            (o.points, o.better) = (all.clone(), better);
         })?;
         let points: Vec<_> = all
             .iter()
@@ -947,7 +985,7 @@ impl Session {
         let info = self.media_info(t.clip)?;
         self.check_frame(&info, from.max(to))?;
         let object = &self.project().grade(t)?.graph.corrector(node)?.object;
-        let (old, network) = (&object.mask, network(object));
+        let (old, network) = (&object.mask, network(object.better));
         let start = self.masks.get(t.clip, old, from);
         if start.ok_or_else(|| no_outline(from))?.coverage() == 0.0 {
             return Err(Error::Invalid(format!(
