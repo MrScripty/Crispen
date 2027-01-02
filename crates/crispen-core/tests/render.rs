@@ -1119,6 +1119,72 @@ impl MaskSource for Middle {
     }
 }
 
+/// An outline that lies these parts of the picture away from all borders.
+struct Inset(usize);
+
+impl MaskSource for Inset {
+    fn mask(&self, _: &str, _: u32) -> Option<Mask> {
+        let n = mask::MASK_SIZE;
+        let on = |i: usize| (self.0..n - self.0).contains(&i);
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| (on(i % n) && on(i / n)) as u8 as f32)
+            .collect();
+        Some(Mask::new(&values))
+    }
+}
+
+#[test]
+fn an_outline_that_almost_reaches_the_border_does_so() {
+    // The same color everywhere, so that the outline alone tells.
+    let src = Image::from_fn(1024, 1024, |_, _| [0.3, 0.35, 0.4, 1.0]);
+    let mut g = NodeGraph::default();
+    g.corrector_mut(1).unwrap().object.mask = "inset".into();
+    let matte = |by: usize| {
+        let rq = RenderRequest {
+            reach: &[],
+            graphs: &[&g],
+            luts: &LutLibrary::default(),
+            source_size: [1024, 1024],
+            output_size: [1024, 1024],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            dead: &[],
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &Inset(by),
+            frame: 0,
+            view: View::Matte { graph: 0, node: 1 },
+            frames: 1,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &src)
+    };
+    let places = [
+        [0, 0],
+        [512, 0],
+        [512, 1023],
+        [0, 512],
+        [1023, 512],
+        [1023, 1023],
+    ];
+    for by in [0, 1, 2] {
+        let m = matte(by);
+        for [x, y] in places {
+            assert!(m.at(x, y)[0] > 0.99, "{by} {x} {y}: {:?}", m.at(x, y));
+        }
+    }
+    // What ends farther inside is an edge of the object.
+    let m = matte(12);
+    for [x, y] in places {
+        assert!(m.at(x, y)[0] < 0.01, "{x} {y}: {:?}", m.at(x, y));
+    }
+}
+
 #[test]
 fn what_is_found_in_reduced_pictures_stays_in_place() {
     // Neither size can be divided evenly by what tools reduce it by.
