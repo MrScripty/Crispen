@@ -12,8 +12,8 @@ use crispen::core::grade::{
     LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
     NoiseReduction, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode, Rays,
     Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
-    SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Texture, TrailBlend, TrailKind,
-    Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
+    SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Television, Texture, TrailBlend,
+    TrailKind, Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2270,6 +2270,7 @@ impl App {
             + TRAILS_HEIGHT
             + PRISM_HEIGHT
             + GATE_HEIGHT
+            + tv_height(&c.tv)
             + HALOS_HEIGHT
             + sky_height(&c.sky);
         let offset = ui.scroll("effects", right, height);
@@ -2441,6 +2442,7 @@ impl App {
         right.take_top(3.0);
         gate(ui, right.take_top(GATE_HEIGHT), &mut c.gate);
         right.take_top(3.0);
+        television(ui, right.take_top(tv_height(&c.tv)), &mut c.tv);
         halos(ui, right.take_top(HALOS_HEIGHT), &mut c.halos);
         right.take_top(3.0);
         self.sky(ui, right, &mut c.sky);
@@ -4226,13 +4228,14 @@ fn camera_blur(ui: &mut Ui, r: Rect, c: &mut Corrector) {
     }
 }
 
-const STYLES: [(&str, StylizeKind); 6] = [
+const STYLES: [(&str, StylizeKind); 7] = [
     ("No style", StylizeKind::None),
     ("Paint", StylizeKind::Paint),
     ("Outlines", StylizeKind::Outlines),
     ("Relief", StylizeKind::Emboss),
     ("Pencil sketch", StylizeKind::Sketch),
     ("Scanlines", StylizeKind::Scanlines),
+    ("Watercolor", StylizeKind::Watercolor),
 ];
 /// A heading and five rows.
 const STYLIZE_HEIGHT: f32 = 22.0 + 5.0 * 24.0;
@@ -4248,7 +4251,11 @@ fn stylize(ui: &mut Ui, mut r: Rect, t: &mut Stylize) {
     if let Some(i) = ui.dropdown(row, "style", STYLES[now].0, names, Some(now)) {
         // Each style starts with what suits it.
         t.kind = STYLES[i].1;
-        t.size = if t.kind == K::Paint { 0.008 } else { 0.004 };
+        t.size = match t.kind {
+            K::Paint | K::Watercolor => 0.008,
+            _ => 0.004,
+        };
+        t.outline = if t.kind == K::Watercolor { 0.5 } else { 0.0 };
         t.angle = match t.kind {
             K::Emboss => 135.0,
             K::Sketch => 40.0,
@@ -4278,9 +4285,12 @@ fn stylize(ui: &mut Ui, mut r: Rect, t: &mut Stylize) {
     }
     let row = r.take_top(24.0);
     let (left, right) = (row.column(0, 2, 8.0), row.column(1, 2, 8.0));
-    if t.kind == K::Paint {
+    if matches!(t.kind, K::Paint | K::Watercolor) {
         let n = number(0.0, 1.0, 0.0);
         ui.field(left, "Outline", "stylize.outline", &mut t.outline, &n);
+        if t.kind == K::Watercolor {
+            return;
+        }
         let mut steps = t.steps as f32;
         let n = number(0.0, 24.0, 0.0).decimals(0).speed(0.1);
         ui.field(right, "Steps", "stylize.steps", &mut steps, &n);
@@ -4437,6 +4447,141 @@ fn prism(ui: &mut Ui, mut r: Rect, t: &mut Prism) {
         let path = format!("prism.center.{i}");
         ui.field(row.column(i, 2, 8.0), name, &path, &mut t.center[i], &n);
     }
+}
+
+/// Where a picture was broadcast, recorded or shown.
+fn sets() -> [(&'static str, Television); 5] {
+    let on = Television {
+        enabled: true,
+        ..Television::default()
+    };
+    [
+        ("Off", Television::default()),
+        ("Broadcast", on.clone()),
+        (
+            "Tape",
+            Television {
+                softness: 0.25,
+                color_softness: 0.7,
+                noise: 0.12,
+                wobble: 0.25,
+                tracking: 0.4,
+                dropouts: 0.4,
+                ..on.clone()
+            },
+        ),
+        (
+            "Weak aerial",
+            Television {
+                noise: 0.4,
+                color_noise: 0.2,
+                ghost: 0.35,
+                roll_speed: 40.0,
+                ..on.clone()
+            },
+        ),
+        (
+            "Old tube",
+            Television {
+                lines: 0.6,
+                line_count: 240,
+                curve: 0.5,
+                ..on
+            },
+        ),
+    ]
+}
+
+/// A heading and a row, and nine more while it is on. A little room follows.
+fn tv_height(t: &Television) -> f32 {
+    22.0 + 24.0 + 3.0 + if t.enabled { 9.0 * 24.0 } else { 0.0 }
+}
+
+fn television(ui: &mut Ui, mut r: Rect, t: &mut Television) {
+    if heading(ui, r.take_top(22.0), "Old television", "tv") {
+        *t = Television::default();
+    }
+    let sets = sets();
+    let now = sets.iter().position(|s| s.1 == *t);
+    let name = now.map_or("Own settings", |i| sets[i].0);
+    let names = || sets.iter().map(|s| s.0.to_owned()).collect();
+    if let Some(i) = ui.dropdown(r.take_top(24.0), "tv-set", name, names, now) {
+        *t = sets[i].1.clone();
+    }
+    // The rows have no room before the next frame.
+    if !t.enabled || r.h < 9.0 * 24.0 {
+        return;
+    }
+    let mut count = t.line_count as f32;
+    let mut seed = t.seed as f32;
+    let share = |usual| number(0.0, 1.0, usual);
+    let small = |most: f32, usual| number(-most, most, usual).decimals(3).speed(0.0005);
+    let fine = number(0.0005, 0.1, 0.003).decimals(4).speed(0.0001);
+    let whole = |least, most, usual| number(least, most, usual).decimals(0).speed(0.5);
+    let rows = [
+        ("Soft", "tv.softness", &mut t.softness, share(0.15)),
+        (
+            "Soft color",
+            "tv.color_softness",
+            &mut t.color_softness,
+            share(0.4),
+        ),
+        ("Snow", "tv.noise", &mut t.noise, share(0.05)),
+        (
+            "In color",
+            "tv.color_noise",
+            &mut t.color_noise,
+            share(0.05),
+        ),
+        ("Flakes", "tv.noise_size", &mut t.noise_size, fine),
+        (
+            "Color shift",
+            "tv.color_shift",
+            &mut t.color_shift,
+            small(0.2, 0.003),
+        ),
+        ("Ghost", "tv.ghost", &mut t.ghost, share(0.0)),
+        (
+            "Ghost at",
+            "tv.ghost_offset",
+            &mut t.ghost_offset,
+            small(0.5, 0.03),
+        ),
+        ("Wobble", "tv.wobble", &mut t.wobble, share(0.0)),
+        ("Torn", "tv.tracking", &mut t.tracking, share(0.0)),
+        ("Dropouts", "tv.dropouts", &mut t.dropouts, share(0.0)),
+        ("Curve", "tv.curve", &mut t.curve, share(0.0)),
+        ("Lines", "tv.lines", &mut t.lines, share(0.0)),
+        (
+            "Count",
+            "tv.line_count",
+            &mut count,
+            whole(1.0, 4000.0, 480.0),
+        ),
+        (
+            "Roll",
+            "tv.roll",
+            &mut t.roll,
+            number(-1e4, 1e4, 0.0).decimals(3).speed(0.002),
+        ),
+        (
+            "Speed",
+            "tv.roll_speed",
+            &mut t.roll_speed,
+            number(-100.0, 100.0, 0.0).decimals(1).speed(0.1),
+        ),
+        ("Bar", "tv.bar", &mut t.bar, share(0.08)),
+        ("Seed", "tv.seed", &mut seed, whole(0.0, 9999.0, 0.0)),
+    ];
+    let mut row = r;
+    for (i, (label, path, v, n)) in rows.into_iter().enumerate() {
+        if i % 2 == 0 {
+            row = r.take_top(24.0);
+        }
+        ui.field(row.column(i % 2, 2, 8.0), label, path, v, &n);
+    }
+    t.line_count = count.round().max(1.0) as u32;
+    t.seed = seed.round().max(0.0) as u32;
 }
 
 /// A heading and four rows.

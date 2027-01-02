@@ -1567,7 +1567,8 @@ fn stylize(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = bilinear(t2, at + vec2<f32>(apart, 0.0)).rgb;
     let u = bilinear(t2, at - vec2<f32>(0.0, apart)).rgb;
     let d = bilinear(t2, at + vec2<f32>(0.0, apart)).rgb;
-    let least = 0.2 * (1.0 - strength) * (1.0 - strength) + 0.01;
+    let faint = select(strength, 0.5, A.u0.x == 6u);
+    let least = 0.2 * (1.0 - faint) * (1.0 - faint) + 0.01;
     let steep = sqrt((r - l) * (r - l) + (d - u) * (d - u));
     let edges = smoothstep(vec3<f32>(least), vec3<f32>(2.5 * least), steep);
     let edge = max(edges.x, max(edges.y, edges.z));
@@ -1609,6 +1610,12 @@ fn stylize(@builtin(global_invocation_id) id: vec3<u32>) {
             let line = 0.5 + 0.5 * cos(TAU * fract(across));
             let hard = 0.5 * (1.0 - strength) + 0.02;
             o = black + (base - black) * (1.0 - smoothstep(0.5 - hard, 0.5 + hard, line));
+        }
+        case 6u: {
+            let q = at / max(0.5 * apart, 1.5);
+            let hollow = tv_cloud(q, 77u).x + tv_cloud(q / 3.1, 78u).y;
+            let thick = min(0.78 * (1.0 + 0.5 * strength * hollow + 0.6 * A.f0.w * edge), 0.95);
+            o = black + range * (1.0 - (1.0 - (base - black) / range) * thick);
         }
         default: {}
     }
@@ -2437,6 +2444,102 @@ fn sky_join(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if A.u0.y != 0u { front *= textureLoad(t3, vec2<i32>(0), 0).rgb; }
     put(id, vec4<f32>(encode(timeline, front * (1.0 - shares) + over * shares), sky.a));
+}
+
+// Old television. See `tv.rs`.
+fn tv_along(p: vec2<i32>, reach: i32, step: i32, sigma: f32) -> vec3<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var i = -reach; i <= reach; i++) {
+        let far = f32(i * step) / max(sigma, 1e-3);
+        sum += exp(-0.5 * far * far) * vec4<f32>(load(t0, p + vec2<i32>(i * step, 0)).rgb, 1.0);
+    }
+    return sum.rgb / sum.a;
+}
+
+@compute @workgroup_size(8, 8)
+fn tv_band(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let u = vec4<i32>(A.u0);
+    let c = tv_along(p, u.z, u.w, A.f0.y);
+    put(id, vec4<f32>(dot(LUMA, tv_along(p, u.x, u.y, A.f0.x)), c.br - dot(LUMA, c), 1.0));
+}
+
+fn tv_waver(at: f32, seed: u32) -> f32 {
+    let i = floor(at);
+    let n = vec2<i32>(i32(i), 0);
+    return mix(hash3(n, seed).x, hash3(n + vec2<i32>(1, 0), seed).x, ramp(0.0, 1.0, at - i));
+}
+
+fn tv_cloud(at: vec2<f32>, seed: u32) -> vec3<f32> {
+    let i = floor(at);
+    let n = vec2<i32>(i);
+    let s = ramp(0.0, 1.0, at.x - i.x);
+    let above = mix(hash3(n, seed), hash3(n + vec2<i32>(1, 0), seed), s);
+    let below = mix(hash3(n + vec2<i32>(0, 1), seed), hash3(n + vec2<i32>(1, 1), seed), s);
+    return mix(above, below, ramp(0.0, 1.0, at.y - i.y));
+}
+
+@compute @workgroup_size(8, 8)
+fn tv(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let s = A.u0.x;
+    let h = height();
+    let wide = f32(A.size.x) / h;
+    let black = P[s + 14u];
+    let white = P[s + 15u];
+    let range = white - black;
+    let seed = u32(P[s + 16u]) * 16u + u32(P[s + 17u]) * 0x9e37u;
+    let curve = P[s + 13u];
+
+    let here = site(id) / h - 0.5 * vec2<f32>(wide, 1.0);
+    let on = here * (1.0 + 0.35 * curve * dot(here, here)) / (1.0 + 0.0875 * curve);
+    let corner = 0.12 * curve;
+    let d = abs(on) - 0.5 * vec2<f32>(wide, 1.0) + corner;
+    let out = length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - corner;
+    let glass = select(1.0, clamp(0.5 - out * h * 0.5, 0.0, 1.0), curve > 0.0);
+    let turn = P[s + 9u];
+    var down = on.y + 0.5 + turn;
+    if turn > 0.0 { down -= floor(down); }
+    let count = P[s + 12u];
+    let line = down * count;
+
+    let low = P[s + 7u] * ramp(0.93, 0.985, down);
+    let shake = 0.02 * tv_waver(line / 24.0, seed) + 0.006 * tv_waver(line, seed + 1u);
+    let off = P[s + 6u] * shake + low * (0.12 + 0.15 * tv_waver(line * 0.5, seed + 2u));
+    let across = on.x + 0.5 * wide + off;
+    var luma = bilinear(t0, vec2<f32>(across, down) * h).x;
+    var color = bilinear(t0, vec2<f32>(across - P[s + 5u], down) * h).yz;
+    let ghost = P[s + 3u];
+    if ghost > 0.0 {
+        let other = bilinear(t0, vec2<f32>(across - P[s + 4u], down) * h).x - black;
+        luma = black + (luma - black + ghost * other) / (1.0 + ghost);
+    }
+
+    let grain = P[s + 2u];
+    luma += range * (P[s] + 0.5 * low) * tv_cloud(vec2<f32>(across / grain, line), seed + 3u).x;
+    color += range * P[s + 1u] * tv_cloud(vec2<f32>(across / (3.0 * grain), line * 0.5), seed + 4u).yz;
+
+    let cell = floor(vec2<f32>(across / 0.5, line * 0.5));
+    let streak = hash3(vec2<i32>(cell), seed + 5u) + 0.5;
+    if streak.x < 0.06 * P[s + 8u] {
+        let t = (across - (cell.x + 0.6 * streak.y) * 0.5) / (0.03 + 0.17 * streak.z);
+        let thick = 1.0 - abs(2.0 * (line * 0.5 - cell.y) - 1.0);
+        let k = ramp(0.0, 0.08, t) * (1.0 - ramp(0.3, 1.0, t)) * ramp(0.0, 0.6, thick);
+        luma = mix(luma, white, 0.9 * k);
+        color *= 1.0 - k;
+    }
+
+    let bar = 0.5 * P[s + 10u];
+    let dark = select(0.0, 1.0 - ramp(bar - 0.003, bar + 0.003, min(down, 1.0 - down)), bar > 0.0);
+    let seen = P[s + 11u] * ramp(1.5, 3.0, h / count);
+    let gap = 0.5 + 0.5 * cos(TAU * fract(line));
+    let full = 0.6 * clamp((luma - black) / range, 0.0, 1.0);
+    let light = glass * (1.0 - dark) * (1.0 - seen * gap * gap * (1.0 - full));
+    let red = luma + color.y;
+    let blue = luma + color.x;
+    let o = vec3<f32>(red, (luma - LUMA.r * red - LUMA.b * blue) / LUMA.g, blue);
+    put(id, vec4<f32>(black + (o - black) * light, 1.0));
 }
 
 // Purple and green halos beside bright things. See `halos.rs`.

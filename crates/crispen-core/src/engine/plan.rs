@@ -247,6 +247,9 @@ pub enum Op {
     /// Dirt and scratches on film. `u = [node, frame, seed]`, `f = [dirt, size in picture
     /// heights, scratches, share of bright ones]`.
     Damage,
+    /// What is left of a television signal, and the screen that shows it. See `tv.rs`.
+    TvBand,
+    Tv,
     /// Unsharp mask. Inputs: picture, blurred picture and, if `u = [1]`, where to
     /// sharpen. `f = [amount, coring]`.
     Sharpen,
@@ -1814,7 +1817,7 @@ impl<'a> Builder<'a> {
     fn stylize(&mut self, t: &Stylize, space: ColorSpace, picture: TexId) -> TexId {
         let mut size = self.pixels(t.size).max(0.5);
         let mut base = picture;
-        if t.kind == StylizeKind::Paint {
+        if matches!(t.kind, StylizeKind::Paint | StylizeKind::Watercolor) {
             // A large brush takes fewer samples than it has pixels.
             let most = super::stylize::BRUSH;
             let step = (size / most as f32).ceil().max(1.0);
@@ -1842,6 +1845,17 @@ impl<'a> Builder<'a> {
             signal(0.9),
         ];
         self.pass(Op::Stylize, &[picture, base, soft], self.size(), &u, &f)
+    }
+
+    fn television(&mut self, t: &Television, space: ColorSpace, picture: TexId) -> TexId {
+        let size = self.size();
+        let (u, f) = super::tv::bands(t, size[1] as f32);
+        let band = self.pass(Op::TvBand, &[picture], size, &u, &f);
+        let [black, white] = [0.0, 0.9].map(|v| space.transfer.encode(v));
+        let sheet = super::tv::sheet(t, self.frame, black, white);
+        let at = self.block(sheet.len());
+        self.put(at, &sheet);
+        self.pass(Op::Tv, &[band], size, &[at as u32], &[])
     }
 
     fn distort(&mut self, c: &Corrector, picture: TexId) -> TexId {
@@ -3733,6 +3747,11 @@ impl<'a> Builder<'a> {
             g = self.pass(Op::Damage, &[g], self.size(), &[b, self.frame, d.seed], &f);
         }
 
+        if c.tv.enabled {
+            let space = c.color_space.unwrap_or(self.rq.timeline);
+            g = self.television(&c.tv, space, g);
+        }
+
         let whole = c.flare.follow_window && selects;
         if c.flare.amount > 0.0 && !whole {
             g = self.flare(c, b, g, g, false);
@@ -4698,6 +4717,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.gate.enabled
         || c.sky.is_active()
         || c.damage.is_active()
+        || c.tv.enabled
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0

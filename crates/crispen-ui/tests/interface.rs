@@ -843,7 +843,7 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     assert!(lens.tilt && !lens.by_depth, "{lens:?}");
     // Below it a style is chosen, which shows its own settings.
     d.click(1077.0, 862.0);
-    d.click(985.0, 808.0);
+    d.click(985.0, 784.0);
     d.settle();
     d.shot("37b-styles");
     let style = d.grade().stylize;
@@ -880,9 +880,24 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
     d.input.mouse = [1080.0, 800.0];
     d.input.wheel = 121.0 / 48.0;
     d.settle();
-    d.click(1144.0, 765.0);
+    // The picture comes from an old tape.
+    d.click(1077.0, 908.0);
+    d.shot("37d-sets");
+    d.click(1077.0, 830.0);
+    d.settle();
+    d.shot("37d-tape");
+    let t = d.grade().tv;
+    assert!(t.enabled && t.dropouts > 0.0 && t.curve == 0.0, "{t:?}");
+    // Its own settings show below.
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -216.0 / 48.0;
+    d.settle();
+    d.shot("37d-settings");
+    d.input.wheel = 216.0 / 48.0;
+    d.settle();
+    d.click(1144.0, 716.0);
     d.shot("37d-shapes");
-    d.click(1144.0, 543.0);
+    d.click(1144.0, 494.0);
     d.settle();
     d.shot("37d-frame");
     let g = d.grade().gate;

@@ -653,6 +653,19 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.prism;
             (t.distance, t.smear, t.blur, t.center) = (0.06, 0.6, 0.004, [0.3, 0.6]);
         }),
+        Case::new("old television", |c| {
+            let t = &mut c.tv;
+            (t.enabled, t.ghost, t.wobble, t.tracking) = (true, 0.4, 0.8, 0.7);
+            (t.dropouts, t.lines, t.line_count, t.curve) = (0.6, 0.7, 30, 0.6);
+        }),
+        Case::new("rolling television", |c| {
+            let t = &mut c.tv;
+            (t.enabled, t.roll, t.color_softness, t.noise) = (true, 0.3, 1.0, 0.5);
+        }),
+        Case::new("watercolor", |c| {
+            let t = &mut c.stylize;
+            (t.kind, t.size, t.outline) = (StylizeKind::Watercolor, 0.03, 0.7);
+        }),
         Case::new("halos", |c| {
             (c.halos.purple, c.halos.green) = (1.0, 0.6);
             (c.halos.step, c.halos.keep) = (0.05, 0.3);
