@@ -1828,6 +1828,148 @@ fn stop_motion_holds_a_picture_and_keeps_the_nodes_before_it() {
     );
 }
 
+/// The light of a still graded with `edit`, all in sRGB.
+fn light_of(src: &Image, edit: impl FnOnce(&mut Corrector)) -> impl Fn(u32, u32) -> [f32; 3] {
+    let size = [src.width, src.height];
+    let out = of_clip(&edited(edit), size, 0, |_| src.clone());
+    move |x, y| {
+        let v = out.at(x, y);
+        [v[0], v[1], v[2]].map(|v| Transfer::Srgb.decode(v))
+    }
+}
+
+fn close(got: [f32; 3], want: [f32; 3]) {
+    let off = (0..3).map(|c| (got[c] - want[c]).abs()).fold(0.0, f32::max);
+    assert!(off < 3e-3, "{got:?} {want:?}");
+}
+
+#[test]
+fn a_gate_shows_the_picture_in_an_opening() {
+    // Left half dark, right half light.
+    let [dark, light] = [0.1, 0.5];
+    let t = Transfer::Srgb;
+    let src = Image::from_fn(320, 180, |x, _| {
+        let v = t.encode(if x < 160 { dark } else { light });
+        [v, v, v, 1.0]
+    });
+    let square = |g: &mut Gate| (g.enabled, g.ratio) = (true, 1.0);
+    let bars = light_of(&src, |c| {
+        square(&mut c.gate);
+        c.gate.color = [0.3, 0.3, 0.3];
+    });
+    // The opening reaches from 70 to 250.
+    for (x, want) in [
+        (69, 0.3),
+        (70, dark),
+        (159, dark),
+        (160, light),
+        (249, light),
+        (250, 0.3),
+    ] {
+        for y in [0, 90, 179] {
+            close(bars(x, y), [want; 3]);
+        }
+    }
+    // At half the size, the picture is as much smaller.
+    let small = light_of(&src, |c| {
+        square(&mut c.gate);
+        (c.gate.scale, c.gate.round) = (0.5, 1.0);
+    });
+    close(small(160, 44), [0.0; 3]);
+    close(small(150, 90), [dark; 3]);
+    close(small(200, 90), [light; 3]);
+    close(small(206, 90), [0.0; 3]);
+    // A circle has no corners: 32 and 32 away from the middle is outside of 45.
+    close(small(193, 123), [0.0; 3]);
+    close(small(190, 120), [light; 3]);
+    // Without a ratio, the opening has the shape of the clip.
+    let whole = light_of(&src, |c| c.gate.enabled = true);
+    for x in [0, 319] {
+        close(whole(x, 0), [if x == 0 { dark } else { light }; 3]);
+    }
+}
+
+#[test]
+fn bars_are_filled_and_a_picture_throws_a_shadow() {
+    let t = Transfer::Srgb;
+    // An old picture with black bars, darker on the left.
+    let src = Image::from_fn(320, 180, |x, _| {
+        let v = match x {
+            0..40 | 280.. => 0.0,
+            40..160 => 0.1,
+            _ => 0.5,
+        };
+        [t.encode(v), t.encode(v), t.encode(v), 1.0]
+    });
+    let filled = light_of(&src, |c| {
+        let g = &mut c.gate;
+        (g.enabled, g.ratio, g.fill) = (true, 240.0 / 180.0, GateFill::Picture);
+        (g.blur, g.fade) = (0.0, 0.0);
+    });
+    for x in 0..320 {
+        let want = if x < 160 { 0.1 } else { 0.5 };
+        close(filled(x, 90), [want; 3]);
+    }
+    let faded = light_of(&src, |c| {
+        let g = &mut c.gate;
+        (g.enabled, g.ratio, g.fill) = (true, 240.0 / 180.0, GateFill::Picture);
+        (g.blur, g.fade, g.color) = (0.0, 0.5, [0.2; 3]);
+    });
+    close(faded(20, 90), [0.15; 3]);
+    close(faded(60, 90), [0.1; 3]);
+    let lifted = light_of(&src, |c| {
+        let g = &mut c.gate;
+        (g.enabled, g.ratio, g.color) = (true, 240.0 / 180.0, [0.4; 3]);
+        (g.scale, g.shadow) = (0.5, 0.75);
+        (g.shadow_angle, g.shadow_distance, g.shadow_blur) = (-90.0, 0.1, 0.0);
+    });
+    // The picture ends at 135, and its shadow 18 pixels below that.
+    close(lifted(160, 40), [0.4; 3]);
+    close(lifted(160, 140), [0.1; 3]);
+    close(lifted(160, 152), [0.1; 3]);
+    close(lifted(160, 155), [0.4; 3]);
+    close(lifted(98, 90), [0.4; 3]);
+}
+
+#[test]
+fn a_prism_spreads_colors_away_from_a_point() {
+    let t = Transfer::Srgb;
+    // A white line 100 pixels right of the middle.
+    let src = Image::from_fn(320, 180, |x, _| {
+        let v = if (258..262).contains(&x) { 0.6 } else { 0.0 };
+        [t.encode(v), t.encode(v), t.encode(v), 1.0]
+    });
+    let middle = |light: &dyn Fn(u32, u32) -> [f32; 3], c: usize| {
+        let row: Vec<f32> = (200..320).map(|x| light(x, 90)[c]).collect();
+        let sum: f32 = row.iter().sum();
+        let at: f32 = row
+            .iter()
+            .zip(200..)
+            .map(|(v, x)| v * (x as f32 + 0.5))
+            .sum();
+        (at / sum, sum)
+    };
+    for (distance, smear) in [(0.1, 0.0), (0.1, 1.0), (-0.1, 0.5)] {
+        let out = light_of(&src, |c| {
+            (c.prism.distance, c.prism.smear) = (distance, smear)
+        });
+        let red = out(200, 90);
+        close(red, [0.0; 3]);
+        // The primaries of the timeline are not those of the display, so look at red and
+        // blue where the other is not.
+        let (r, b) = (middle(&out, 0).0, middle(&out, 2).0);
+        let gap = b - r;
+        assert!(
+            (gap - 200.0 * distance).abs() < 3.0,
+            "{distance} {smear}: red at {r}, blue at {b}"
+        );
+    }
+    let clear = light_of(&src, |c| c.prism.distance = 0.1);
+    let streaks = light_of(&src, |c| (c.prism.distance, c.prism.smear) = (0.1, 1.0));
+    let lit = |l: &dyn Fn(u32, u32) -> [f32; 3]| (200..320).filter(|x| l(*x, 90)[1] > 0.02).count();
+    assert!(lit(&streaks) > lit(&clear));
+}
+
 #[test]
 fn mist_spreads_light_without_adding_any() {
     let light = |i: &Image| -> f32 {

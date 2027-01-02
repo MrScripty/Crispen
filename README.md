@@ -115,7 +115,7 @@ and everything runs on the CPU.
   dirt and flicker removal; turning bands in skies back into gradients; taking back a camera's automatic exposure and white balance;
   patches that cover what a window, object or key selects and
   follow its track, with a place that Crispen finds or you drag; skin smoothing that keeps pores and edges; motion blur; sharpening,
-  also of edges alone so that grain stays as it is; blur, glow and halation, mist, grain;
+  also of edges alone so that grain stays as it is; blur, also as through a prism, glow and halation, mist, grain;
   dehaze, also with a picked haze color; lens blur with the discs of round, bladed,
   anamorphic and mirror lenses, also by depth or with a tilted focus that makes a view look like a small model; the blur of a camera that moves, zooms or
   rolls; a shaken camera, from a slow sway to jolts, whose edges stay out of sight; a mosaic of squares or hexagons that hides faces and number plates
@@ -123,6 +123,8 @@ and everything runs on the CPU.
   and the lines of an old screen
 - **Across time** trails of earlier frames, which can move, grow and turn, smears over several
   frames, lights that draw lines, and the uneven steps of stop motion
+- **Frame** the gates of film formats with round corners, black bars filled with the blurred
+  picture, and pictures that float above a background and throw a shadow
 - **Film look** subtractive richness, rosier or more golden skin, bleach bypass, fade, split tone, vignette, light
   flicker, gate weave, dirt and scratches, with looks to start from
 - **Screens** a key for green, blue and other screens that finds the screen itself, also
@@ -517,8 +519,11 @@ Crispen differs from Resolve on purpose here:
   per frame and looks at up to three. It does not remove purple halos around bright lights, which have
   another cause.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
-  and Scanlines with fewer settings. The results were not compared. Prism blur, watercolor,
-  drop shadows and replacing skies have no counterpart.
+  and Scanlines with fewer settings. The results were not compared. Watercolor and replacing
+  skies have no counterpart.
+- The frame tool covers Resolve's Film Gate, Drop Shadow and Blanking Fill, apart from
+  stretching the edges of a picture into its bars. Prism Blur has its settings but the
+  vignette, which is in the Film palette. The results were not compared.
 - Trails, smears and stop motion have the main settings of Resolve's Motion Trails, Smear and
   Stop Motion. Copies that leave the picture end at its edge, where Resolve can also repeat
   or mirror it. The results were not compared.

@@ -851,9 +851,9 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
         style.kind == StylizeKind::Sketch && style.angle == 40.0,
         "{style:?}"
     );
-    // At the end, other frames of the clip.
+    // Then other frames of the clip.
     d.input.mouse = [1080.0, 800.0];
-    d.input.wheel = -10.0;
+    d.input.wheel = -169.0 / 48.0;
     d.settle();
     d.click(1077.0, 838.0);
     d.click(985.0, 892.0);
@@ -867,6 +867,16 @@ fn a_lens_is_tilted_below_what_fits_in_the_palette() {
         t.kind == TrailKind::Trails && t.same_frame && t.turn > 1.0,
         "{t:?}"
     );
+    // At the end, a frame around the picture.
+    d.input.mouse = [1080.0, 800.0];
+    d.input.wheel = -10.0;
+    d.settle();
+    d.click(1144.0, 814.0);
+    d.click(1144.0, 592.0);
+    d.settle();
+    d.shot("37d-frame");
+    let g = d.grade().gate;
+    assert!(g.enabled && g.ratio == 4.0 / 3.0, "{g:?}");
 }
 
 #[test]

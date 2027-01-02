@@ -2733,6 +2733,67 @@ impl Trails {
     }
 }
 
+params! {
+    /// Spreads colors away from a point and blurs the picture, as a prism in front of the
+    /// lens does.
+    Prism {
+        /// How much larger blue is than green, and green than red: 0.02 by a fiftieth.
+        /// Below 0, red is the largest.
+        distance: f32 = 0.0,
+        /// 0..1: from three clear pictures to streaks that flow into each other.
+        smear: f32 = 0.5,
+        /// Of the whole picture, in picture heights.
+        blur: f32 = 0.0,
+        /// As fractions of the picture.
+        center: [f32; 2] = [0.5, 0.5],
+    }
+}
+
+impl Prism {
+    pub fn is_active(&self) -> bool {
+        self.distance != 0.0 || self.blur > 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateFill {
+    #[default]
+    Color,
+    /// The picture itself, larger and blurred.
+    Picture,
+}
+
+params! {
+    /// Shows the picture in an opening of another shape: the gate of a film camera, an old
+    /// picture whose bars are filled, or a picture that floats above its background.
+    Gate {
+        enabled: bool = false,
+        /// Width by height of the opening, or 0 for the shape of the clip.
+        ratio: f32 = 0.0,
+        /// Size of the opening with the picture in it; 1 is as large as fits.
+        scale: f32 = 1.0,
+        /// 0..1, how round the corners are.
+        round: f32 = 0.0,
+        /// Width of a soft edge, in picture heights.
+        soft: f32 = 0.0,
+        fill: GateFill = GateFill::Color,
+        /// Around the opening, as light: 0.18 is middle grey.
+        color: [f32; 3] = [0.0; 3],
+        /// 0..1, how much of the color lies over a fill with the picture.
+        fade: f32 = 0.3,
+        /// Of a fill with the picture, in picture heights.
+        blur: f32 = 0.03,
+        /// 0..1, how dark the shadow is that the picture throws on what is behind it.
+        shadow: f32 = 0.0,
+        /// Where the shadow falls, in degrees: 0 is right and 90 up, and how far, in
+        /// picture heights.
+        shadow_angle: f32 = -45.0,
+        shadow_distance: f32 = 0.01,
+        shadow_blur: f32 = 0.02,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MosaicCells {
@@ -2941,6 +3002,8 @@ params! {
         distort: Distort = Distort::default(),
         stylize: Stylize = Stylize::default(),
         trails: Trails = Trails::default(),
+        prism: Prism = Prism::default(),
+        gate: Gate = Gate::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -3152,6 +3215,8 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "distort": Distort,
         "stylize": Stylize,
         "trails": Trails,
+        "prism": Prism,
+        "gate": Gate,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,

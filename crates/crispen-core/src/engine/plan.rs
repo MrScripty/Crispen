@@ -224,6 +224,11 @@ pub enum Op {
     Stylize,
     /// Light from another frame, added to that of others. See `trails.rs`.
     Trail,
+    /// What lies behind the opening of a gate, and the picture in it. See `gate.rs`.
+    GateFill,
+    Gate,
+    /// Colors that lie apart as behind a prism.
+    Prism,
     /// Takes each pixel from another place. `u = [kind, edge, parts, sheet, length of the
     /// sheet]`, `f = [center, amount, size, angle, wave length, phase]` in picture heights.
     Distort,
@@ -1728,6 +1733,68 @@ impl<'a> Builder<'a> {
     fn light_place(&self, c: &Corrector, follow: bool, place: [f32; 2]) -> [f32; 2] {
         let window = c.windows.iter().find(|w| w.enabled).filter(|_| follow);
         window.map_or(place, |w| w.placed(self.frame).center)
+    }
+
+    fn prism(&mut self, t: &Prism, block: u32, picture: TexId) -> TexId {
+        let size = self.size();
+        let mut base = picture;
+        if t.blur > 0.0 {
+            let soft = self.blur(base, [self.pixels(t.blur); 3]);
+            base = self.upsample(soft);
+        }
+        let [w, h] = size.map(|n| n as f32);
+        let center = [t.center[0] * w, t.center[1] * h];
+        let far = center[0].abs().max((w - center[0]).abs());
+        let far = far.hypot(center[1].abs().max((h - center[1]).abs()));
+        let distance = t.distance.clamp(-0.2, 0.2);
+        let smear = distance.abs() * t.smear.clamp(0.0, 1.0);
+        // Far from the center, samples are at most three pixels apart.
+        let count = ((2.0 * smear * far / 3.0).ceil() as u32).clamp(1, 64);
+        let f = [center[0], center[1], distance, smear];
+        self.pass(Op::Prism, &[base], size, &[block, count], &f)
+    }
+
+    fn gate(&mut self, t: &Gate, block: u32, picture: TexId) -> TexId {
+        let size = self.size();
+        let source = self.rq.source_size;
+        let ratio = match t.ratio > 0.0 {
+            true => t.ratio,
+            false => source[0] as f32 / source[1].max(1) as f32,
+        };
+        let mut behind = picture;
+        let mut fade = 1.0;
+        if t.fill == GateFill::Picture {
+            fade = t.fade.clamp(0.0, 1.0);
+            let half = super::gate::opening(size, ratio);
+            let larger = [0, 1].map(|i| size[i] as f32 * 0.5 / half[i].max(0.5));
+            let f = [larger[0].max(larger[1]), half[0], half[1]];
+            behind = self.pass(Op::GateFill, &[picture], size, &[], &f);
+            let soft = self.blur(behind, [self.pixels(t.blur); 3]);
+            behind = self.upsample(soft);
+        }
+        let soft = self.pixels(t.soft);
+        let [w, h, radius] = super::gate::seen(t, size, ratio, soft);
+        let (up, right) = t.shadow_angle.to_radians().sin_cos();
+        let away = self.pixels(t.shadow_distance);
+        let at = self.block(13);
+        let [red, green, blue] = t.color;
+        let values = [
+            w,
+            h,
+            radius,
+            soft,
+            t.scale.clamp(0.05, 1.0),
+            fade,
+            t.shadow.clamp(0.0, 1.0),
+            right * away,
+            -up * away,
+            2.0 * self.pixels(t.shadow_blur),
+            red,
+            green,
+            blue,
+        ];
+        self.put(at, &values);
+        self.pass(Op::Gate, &[picture, behind], size, &[block, at as u32], &[])
     }
 
     fn stylize(&mut self, t: &Stylize, space: ColorSpace, picture: TexId) -> TexId {
@@ -3386,6 +3453,9 @@ impl<'a> Builder<'a> {
             let space = c.color_space.unwrap_or(self.rq.timeline);
             g = self.stylize(&c.stylize, space, g);
         }
+        if c.prism.is_active() {
+            g = self.prism(&c.prism, b, g);
+        }
         if c.camera_blur.is_active() {
             let m = &c.camera_blur;
             let center = self.light_place(c, m.follow_window, m.center);
@@ -3451,6 +3521,9 @@ impl<'a> Builder<'a> {
         let whole = c.flare.follow_window && selects;
         if c.flare.amount > 0.0 && !whole {
             g = self.flare(c, b, g, g, false);
+        }
+        if c.gate.enabled {
+            g = self.gate(&c.gate, b, g);
         }
         let mut inputs = [Some(source), Some(g), matte, key];
         for i in &mut inputs {
@@ -4391,6 +4464,8 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.distort.is_active()
         || c.stylize.is_active()
         || c.trails.is_active()
+        || c.prism.is_active()
+        || c.gate.enabled
         || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
