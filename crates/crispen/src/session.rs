@@ -1344,6 +1344,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("stylizing", c.stylize.is_active());
     drop("trails", c.trails.is_active());
     drop("old television", c.tv.enabled);
+    drop("original detail", c.original_detail.is_active());
     drop("halo removal", c.halos.is_active());
     drop("prism blur", c.prism.is_active());
     drop("gate", c.gate.enabled);
@@ -1384,6 +1385,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.distort, c.stylize, c.trails) = (d.distort, d.stylize, d.trails);
     (c.prism, c.gate, c.sky) = (d.prism, d.gate, d.sky);
     (c.halos, c.tv) = (d.halos, d.tv);
+    c.original_detail = d.original_detail;
     (c.skin, c.dehaze, c.lens_blur) = (d.skin, d.dehaze, d.lens_blur);
     (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);
     c.qualifier.finesse.strip_spatial();

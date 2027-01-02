@@ -780,6 +780,15 @@ fn sizes_of_texture_are_softened_together_and_alone() {
     assert!((t.coarse - t.tiny - coarse).abs() < 0.01, "{t:?}");
     d.settle();
     d.shot("34-texture");
+    // Detail of the original comes back, at the end of the left column.
+    d.input.mouse = [760.0, 800.0];
+    d.input.wheel = -20.0;
+    d.settle();
+    d.drag([752.0, 872.0], [777.0, 872.0]);
+    d.settle();
+    d.shot("34a-original");
+    let back = d.grade().original_detail;
+    assert!((0.5..1.5).contains(&back.amount), "{back:?}");
     // Color has sizes of its own.
     d.click(1172.0, 695.0);
     d.drag([1094.5, 771.0], [1060.0, 771.0]);

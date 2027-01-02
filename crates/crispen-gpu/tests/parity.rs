@@ -653,6 +653,15 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.prism;
             (t.distance, t.smear, t.blur, t.center) = (0.06, 0.6, 0.004, [0.3, 0.6]);
         }),
+        Case::new("original detail", |c| {
+            (c.noise_reduction.luma, c.primaries.gain.master) = (0.8, 1.4);
+            (c.original_detail.amount, c.original_detail.over) = (1.5, 0.01);
+        }),
+        Case::new("more original detail", |c| {
+            c.blur.sharpen = 1.0;
+            let t = &mut c.original_detail;
+            (t.amount, t.size, t.color, t.keep) = (1.0, 0.02, 0.3, 1.0);
+        }),
         Case::new("old television", |c| {
             let t = &mut c.tv;
             (t.enabled, t.ghost, t.wobble, t.tracking) = (true, 0.4, 0.8, 0.7);

@@ -10,8 +10,8 @@ use crispen::core::grade::{
     EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, Gate, GateFill, GhostShape,
     Glow, Grain, Halos, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels,
     LutRef, MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
-    NoiseReduction, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode, Rays,
-    Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
+    NoiseReduction, OriginalDetail, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode,
+    Rays, Reflections, RgbMixer, ScreenKey, SkinSmoothing, Sky, SkyFollow, SkyKind, SoftClip,
     SpaceTransform, Starburst, SteadyLight, Stylize, StylizeKind, Television, Texture, TrailBlend,
     TrailKind, Trails, WarpPin, Wheel, Window, WindowMode, WindowShape,
 };
@@ -3932,7 +3932,7 @@ fn detail(
     let has_ai = n.ai > 0.0;
     let ai_over_time = has_ai && n.ai_fast;
     let over_time = n.temporal_frames > 0 && !ai_over_time;
-    let mut height = 22.0 + 7.0 * 28.0 + 26.0 + 8.0 + 22.0 + 2.0 * 28.0;
+    let mut height = 22.0 + 7.0 * 28.0 + 26.0 + 2.0 * (8.0 + 22.0) + 2.0 * 28.0 + 4.0 * 28.0;
     height += if ai_over_time { 0.0 } else { 28.0 };
     height += if over_time { 80.0 } else { 0.0 };
     let offset = ui.scroll("detail", left, height);
@@ -4055,6 +4055,31 @@ fn detail(
         &mut c.skin.texture,
         &number(0.0, 1.0, 1.0),
     );
+    left.take_top(8.0);
+    if heading(ui, left.take_top(22.0), "Original detail", "original") {
+        c.original_detail = OriginalDetail::default();
+    }
+    let t = &mut c.original_detail;
+    for (label, path, v, n) in [
+        ("Bring back", "amount", &mut t.amount, number(0.0, 4.0, 0.0)),
+        (
+            "Size",
+            "size",
+            &mut t.size,
+            number(0.0, 0.02, 0.002).decimals(4).speed(0.00005),
+        ),
+        ("Color", "color", &mut t.color, number(0.0, 1.0, 1.0)),
+    ] {
+        let path = format!("original_detail.{path}");
+        ui.slider(left.take_top(28.0), label, &path, v, &n);
+    }
+    let row = left.take_top(28.0);
+    let faint = number(0.0, 1.0, 0.0).decimals(3).speed(0.0003);
+    let path = "original_detail.over";
+    ui.field(row.column(0, 2, 8.0), "Over", path, &mut t.over, &faint);
+    let n = number(0.0, 1.0, 0.0);
+    let path = "original_detail.keep";
+    ui.field(row.column(1, 2, 8.0), "Keep own", path, &mut t.keep, &n);
     ui.d.pop_clip();
     let row = right.take_top(22.0);
     let names = rect(row.x, row.y, row.w - 26.0, row.h);

@@ -605,6 +605,12 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
             Op::Gate => super::gate::gate(q, src, p, x, y),
             Op::HaloPack => super::halos::pack(src[0], p, x, y),
             Op::HaloEdge => super::halos::edge(src, x, y),
+            Op::DetailStat => super::detail::stat(src, p, x, y),
+            Op::DetailFit => super::detail::fit(src, x, y),
+            Op::DetailBest => super::detail::best(src, x, y),
+            Op::DetailFrom => super::detail::from(src, x, y),
+            Op::DetailLack => super::detail::lack(src, p, x, y),
+            Op::DetailAdd => super::detail::add(src, p, x, y),
             Op::HaloMend => super::halos::mend(src, p, x, y),
             Op::Prism => super::gate::prism(q, src[0], p, x, y),
             Op::Distort => {
