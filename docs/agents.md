@@ -198,8 +198,10 @@ crispen-rpc call get_exports
 - `find_cuts` tells where the shots of a finished film begin; repeat it until
   `complete` is true, then give its `cuts` to `split_clip`. It misses dissolves and
   may take a sudden movement for a cut, so look at the first frame of each shot.
-- `stabilize_clip` steadies a shaky clip; repeat it until `complete` is true.
-  Track windows after that, since steadying moves the picture under them.
+- `stabilize_clip` steadies a shaky clip; repeat it until `complete` is true. It measures
+  only the frames that the clip uses: after making a clip longer, call it again. It
+  enlarges by `most_zoom` at most, and takes out less of the shake where that is not
+  enough. Track windows after that, since steadying moves the picture under them.
 - `track_window` makes a window follow what is under it, also when a flat thing such as
   a sign, screen or wall turns away. Put the window on the thing itself, not on the
   background around it. If it wobbles on something round or with little texture, turn

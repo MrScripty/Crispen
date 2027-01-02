@@ -1697,6 +1697,82 @@ fn a_shaky_clip_is_analyzed_and_steadied() {
 }
 
 #[test]
+fn only_the_frames_in_use_are_measured() {
+    let d = Dir::new("part-of-a-file");
+    // Before the shot, the camera goes far away; within it, the light changes too.
+    let files = d.sequence(20, |n, x, y| {
+        let [dx, dy] = shake(n);
+        let far = if n < 8 { 300.0 } else { 0.0 };
+        let c = wall(x as f32 + dx + far, y as f32 + dy);
+        c.map(|v| v * (1.0 - 0.01 * n as f32))
+    });
+    let mut s = Session::new();
+    let clip = s.import(&files, None).unwrap();
+    let t = Target::clip(clip);
+    let use_frames = |s: &mut Session, range| {
+        s.edit(None, |p| {
+            p.clip_mut(clip)?.range = Some(range);
+            Ok(())
+        })
+        .unwrap()
+    };
+    use_frames(&mut s, [10, 15]);
+    let long = Duration::from_secs(60);
+    let all = s.analyze_movement(clip, long, None).unwrap();
+    assert_eq!((all.frames, all.of), (6, 6));
+    let light = s.measure_light(t, 1, 0, &mut None, long, None).unwrap();
+    assert_eq!((light.frames, light.of), (6, 6));
+    let measured = |s: &Session| {
+        let c = s.project().clip(clip).unwrap();
+        let steady = &c.grade().graph.corrector(1).unwrap().steady;
+        let path = &c.stabilizer;
+        let spans = [
+            (path.from, path.path.len()),
+            (steady.from, steady.stops.len()),
+        ];
+        (spans, c.framing(10, [320, 180]), path.path.clone())
+    };
+    let (spans, short, path) = measured(&s);
+    assert_eq!(spans, [(10, 6), (10, 6)]);
+
+    // A longer shot goes on from there at both ends, and agrees with one that was
+    // measured at once.
+    use_frames(&mut s, [8, 17]);
+    let some = s.analyzed(clip).unwrap();
+    assert_eq!((some.frames, some.of), (6, 10));
+    s.analyze_movement(clip, long, None).unwrap();
+    s.measure_light(t, 1, 0, &mut None, long, None).unwrap();
+    let (spans, _, longer) = measured(&s);
+    assert_eq!(spans, [(8, 10), (8, 10)]);
+    assert_eq!(longer[2..8], path[..]);
+    let mut other = Session::new();
+    let again = other.import(&files, None).unwrap();
+    other
+        .edit(None, |p| {
+            p.clip_mut(again)?.range = Some([8, 17]);
+            Ok(())
+        })
+        .unwrap();
+    other.analyze_movement(again, long, None).unwrap();
+    let at_once = &other.project().clip(again).unwrap().stabilizer.path;
+    for (a, b) in longer.iter().zip(at_once) {
+        let a = longer[0].inverse().then(a);
+        assert!((a.dx - b.dx).hypot(a.dy - b.dy) < 1e-3, "{a:?} {b:?}");
+    }
+
+    // Used shorter again, it is steadied as before.
+    use_frames(&mut s, [10, 15]);
+    assert_eq!(measured(&s).1, short);
+    assert!(s.analyzed(clip).unwrap().is_complete());
+    // Another part of the file begins anew.
+    use_frames(&mut s, [0, 3]);
+    assert_eq!(s.analyzed(clip).unwrap().frames, 0);
+    s.analyze_movement(clip, long, None).unwrap();
+    s.measure_light(t, 1, 9, &mut None, long, None).unwrap();
+    assert_eq!(measured(&s).0, [(0, 4), (0, 4)]);
+}
+
+#[test]
 fn a_matte_file_is_checked_and_used() {
     let d = Dir::new("matte");
     let mut s = Session::new();

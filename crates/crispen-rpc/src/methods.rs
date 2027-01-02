@@ -328,7 +328,7 @@ methods! {
         let all = &s.project().clip(p.clip)?.dead_pixels;
         data(json!({"covered": covered, "dead_pixels": all}))
     };
-    /// Steady a shaky clip: measures how the camera moved, then applies the clip's `stabilizer` settings, which `update_clip` changes. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `restart` measures again, for example after replacing the file.
+    /// Steady a shaky clip: measures how the camera moved in the frames that the clip uses, then applies the clip's `stabilizer` settings, which `update_clip` changes. Works for up to 20 seconds per call and returns `complete`; call it again while that is false. `restart` measures again, for example after replacing the file.
     edit stabilize_clip(StabilizeClip) = |s, p| {
         if p.restart {
             s.edit(None, |project| { project.clip_mut(p.clip)?.stabilizer.path.clear(); Ok(()) })?;
@@ -1052,7 +1052,8 @@ params! {
         raw: Option<Map<String, Value>>,
         /// Partial stabilizer settings: `enabled`, `mode` (`smooth`, or `lock`
         /// for a tripod), `smoothing` in frames, `strength` 0 to 1 and `fill`,
-        /// which enlarges the picture to hide its edges.
+        /// which enlarges the picture to hide its edges by up to `most_zoom`, 1 to 4.
+        /// Where that is not enough, less of the shake goes.
         stabilizer: Option<Map<String, Value>>,
     }
     StabilizeClip { clip: u32, #[serde(default)] restart: bool, }
@@ -1423,6 +1424,7 @@ fn clip_info(s: &mut Session, id: u32) -> Result<Value, RpcError> {
     let mut stabilizer = serde_json::to_value(&c.stabilizer).expect("plain data");
     // Hundreds of numbers that say little; their count says enough.
     stabilizer["analyzed"] = c.stabilizer.path.len().into();
+    stabilizer.as_object_mut().expect("a struct").remove("from");
     stabilizer.as_object_mut().expect("a struct").remove("path");
     let mut info = json!({
         "clip": c.id, "name": c.name, "color_space": c.source_space, "media": media,
@@ -1581,8 +1583,8 @@ fn update_clip(s: &mut Session, p: UpdateClip) -> Outcome {
                 .map_err(|e| crispen::Error::Invalid(format!("placement: {e}")))?;
         }
         if let Some(patch) = p.stabilizer {
-            if patch.contains_key("path") {
-                let e = "stabilizer: `path` is measured by stabilize_clip";
+            if ["path", "from"].iter().any(|k| patch.contains_key(*k)) {
+                let e = "stabilizer: `path` and `from` are measured by stabilize_clip";
                 return Err(crispen::Error::Invalid(e.into()));
             }
             let mut v = serde_json::to_value(&c.stabilizer).expect("plain data");

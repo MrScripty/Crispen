@@ -68,8 +68,10 @@ what is brighter or darker than both.
 
 The lens is corrected first, at the size of the source. The next pass places the
 source in the picture: it undoes the camera's shake, then applies the clip's
-sizing. What lies outside the source stays black whatever the grade. The stabilizer stores the measured path of the
-camera, not the corrections, so its settings can change without a new analysis.
+sizing. What lies outside the source stays black whatever the grade. The stabilizer
+stores the measured path of the camera, not the corrections, so its settings can change
+without a new analysis. Only the frames in use are measured, and only they count for
+what is smooth or how far the picture is enlarged.
 Mattes from other files are extra sources of the plan and get the same placement.
 
 An object mask is a small grid, 256 cells square, for each frame. It is a rough

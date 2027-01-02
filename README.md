@@ -107,7 +107,7 @@ and everything runs on the CPU.
   tracked window and go out with their light
 - **Framing** finding and covering dead pixels of the camera; lens correction (distortion,
   color fringes, which are also measured and removed by themselves, vignette); stabilizer
-  (smooth or locked); pan, zoom and rotation for a clip or inside one node;
+  (smooth or locked, with a limit to how far it enlarges); pan, zoom and rotation for a clip or inside one node;
   blanking; pins that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
   and kaleidoscope
 - **Detail** noise reduction, spatial, over time with motion compensation, and

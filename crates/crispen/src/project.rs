@@ -259,10 +259,19 @@ impl Clip {
         [a.min(end), b.clamp(a.min(end), end)]
     }
 
+    /// The stabilizer for the frames that are used.
+    pub fn steadied(&self) -> Stabilizer {
+        match self.range {
+            Some(range) => self.stabilizer.within(range),
+            None => self.stabilizer.clone(),
+        }
+    }
+
     /// Where a frame of this size lies in the picture.
     pub fn framing(&self, frame: u32, [w, h]: [u32; 2]) -> Framing {
-        let steady = self.stabilizer.corrections(w as f32 / h.max(1) as f32);
-        let at = (frame as usize).min(steady.len().saturating_sub(1));
+        let used = self.steadied();
+        let steady = used.corrections(w as f32 / h.max(1) as f32);
+        let at = used.index(frame);
         Framing {
             steady: steady.get(at).copied().unwrap_or(Pose::STILL),
             sizing: self.sizing,

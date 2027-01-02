@@ -773,6 +773,7 @@ impl Engine {
         };
         #[cfg(not(feature = "ofx"))]
         let reach = Vec::new();
+        let steadied = shot.clip.steadied();
         let request = RenderRequest {
             reach: &reach,
             graphs: &graphs.iter().map(|(_, g)| g).collect::<Vec<_>>(),
@@ -794,7 +795,7 @@ impl Engine {
                 shot.clip.lens
             },
             sizing,
-            stabilizer: (!o.unframed).then_some(&shot.clip.stabilizer),
+            stabilizer: (!o.unframed).then_some(&steadied),
             blanking: shot.blanking.filter(|_| !o.unframed && !o.timeline_signal),
             mattes: &mattes,
             masks: &shot.masks,

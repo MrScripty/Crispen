@@ -78,7 +78,7 @@ pub use project::{
 };
 pub use recovery::{Keeper, Lost, recovery_folder};
 pub use session::{NodePlacement, Session};
-pub use stabilize::{Analyzed, LightMeter};
+pub use stabilize::{Analyzed, LightMeter, known};
 pub use timeline::Placement;
 
 use std::path::PathBuf;

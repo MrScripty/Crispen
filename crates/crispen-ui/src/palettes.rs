@@ -2935,11 +2935,9 @@ impl App {
     fn steady_light(&mut self, ui: &mut Ui, s: &mut Session, mut r: Rect, l: &mut SteadyLight) {
         let mut row = r.take_top(26.0);
         let button = row.take_left(116.0);
-        let frames = self
-            .clip
-            .and_then(|c| s.media_info(c).ok())
-            .map_or(1, |m| m.frames);
-        let known = l.stops.len() as u32;
+        let span = self.clip.and_then(|c| s.used(c).ok()).unwrap_or_default();
+        let frames = span[1] - span[0] + 1;
+        let known = crispen::known(l.from, l.stops.len(), span);
         if self.metering.is_some() {
             let text = format!("Stop ({}%)", known * 100 / frames.max(1));
             if ui.toggle(button, &text, true) {
@@ -3406,8 +3404,7 @@ impl App {
         let Ok(before) = s.project().clip(clip).map(|c| c.stabilizer.clone()) else {
             return;
         };
-        let frames = s.media_info(clip).map_or(1, |m| m.frames);
-        let known = before.path.len() as u32;
+        let (known, frames) = s.analyzed(clip).map_or((0, 1), |a| (a.frames, a.of));
         let running = self.steadying.as_ref().is_some_and(|(c, _)| *c == clip);
         let text = match known {
             _ if frames < 2 => "A still picture does not shake.".to_owned(),
@@ -3464,7 +3461,17 @@ impl App {
             &mut next.strength,
             &number(0.0, 1.0, 1.0),
         );
-        ui.check(r.take_top(26.0), "Zoom to hide the edges", &mut next.fill);
+        let row = r.take_top(26.0);
+        ui.check(
+            row.column(0, 2, 12.0),
+            "Zoom to hide the edges",
+            &mut next.fill,
+        );
+        if next.fill {
+            let n = number(1.0, 4.0, 1.3).speed(0.002);
+            let field = row.column(1, 2, 12.0);
+            ui.field(field, "At most", "steady zoom", &mut next.most_zoom, &n);
+        }
         if next != before {
             let merge = App::merge_key(ui);
             let done = s.edit(merge.as_deref(), |p| {
