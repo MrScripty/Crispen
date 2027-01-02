@@ -179,7 +179,9 @@ crispen-rpc call get_exports
   or 0.15, and check that no water or haze of the same color goes with it. If the camera moves, track a window on
   something far away, turn the window off (`enabled`: false) and set `follow` to `window`;
   `fit` makes a picture large enough for the whole movement.
-- `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
+- `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2, and look at skies, where it
+  also brings out noise and the blocks of compression. `low` 0 and `high` 1 take in the
+  whole picture.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it
   until it is `complete`. Read `largest_drift_in_stops`: below 0.1 there was hardly

@@ -1837,16 +1837,16 @@ params! {
     /// far more than `midtone_detail`. All channels change by the same. High amounts
     /// leave halos at edges.
     ContrastPop {
-        /// −1..1. At 1 fine structure stands out five times as much, for looks that are
-        /// meant to be harsh; 0.2 is already plain to see. At −1 most of it is gone.
+        /// −1..1. At 1 structure stands out up to six times as much, for looks that are
+        /// meant to be harsh; 0.2 is already plain to see. At −1 it is gone.
         amount: f32 = 0.0,
         /// Up to how large structure is, as a fraction of the picture's longer side.
-        size: f32 = 0.03,
-        /// 0..1 brightness of the area where the range starts; 0 includes black.
+        size: f32 = 0.042,
+        /// 0..1 brightness where the range starts; 0 includes black.
         low: f32 = 0.3,
         /// 0..1 where it ends; 1 includes white.
         high: f32 = 0.7,
-        /// 0..1 how gently it fades beyond them.
+        /// 0..1 how gently it fades beyond them; 1 reaches as far as black and white.
         softness: f32 = 0.5,
     }
 }
@@ -1854,7 +1854,7 @@ params! {
 impl ContrastPop {
     /// What is added of the difference between a pixel and its area.
     pub fn gain(&self) -> f32 {
-        self.amount * if self.amount > 0.0 { 4.45 } else { 0.87 }
+        self.amount * if self.amount > 0.0 { 5.0 } else { 1.0 }
     }
 }
 

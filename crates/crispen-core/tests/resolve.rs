@@ -642,3 +642,44 @@ fn aces2_matches_opencolorio() {
         }
     }
 }
+
+/// Contrast pop of a ramp with stripes: the whole range, a part of it, and its upper half.
+#[test]
+fn contrast_pop_matches_resolve() {
+    const AT: [u32; 9] = [100, 160, 220, 300, 480, 660, 740, 800, 860];
+    // Below and above the ramp, in rows 270 and 272.
+    #[rustfmt::skip]
+    let cases = [
+        ([0.0, 1.0], [
+            [0.0619, 0.1308, 0.1996, 0.2914, 0.4978, 0.7043, 0.7960, 0.8649, 0.9337],
+            [0.0674, 0.1363, 0.2051, 0.2968, 0.5033, 0.7098, 0.8015, 0.8703, 0.9392],
+        ]),
+        ([0.3, 0.7], [
+            [0.0447, 0.1135, 0.1915, 0.2912, 0.4978, 0.7043, 0.7911, 0.8476, 0.9164],
+            [0.0847, 0.1535, 0.2100, 0.2968, 0.5033, 0.7100, 0.8097, 0.8876, 0.9564],
+        ]),
+        ([0.5, 1.0], [
+            [0.0447, 0.1135, 0.1823, 0.2792, 0.4978, 0.7043, 0.7960, 0.8649, 0.9337],
+            [0.0847, 0.1535, 0.2223, 0.3063, 0.5033, 0.7098, 0.8015, 0.8703, 0.9392],
+        ]),
+    ];
+    let chart = Image::from_fn(960, 540, |x, y| {
+        let stripe = if y / 2 % 2 == 0 { 0.02 } else { -0.02 };
+        let v = x as f32 / 959.0 * 1.1 - 0.05 + stripe;
+        [v, v, v, 1.0]
+    });
+    for ([low, high], rows) in cases {
+        let mut node = Corrector::default();
+        let p = &mut node.contrast_pop;
+        (p.amount, p.low, p.high) = (-1.0, low, high);
+        let space = ColorSpace::DAVINCI;
+        let out = render_view(node, &chart, space, space, None, View::Final);
+        for (y, row) in [270, 272].into_iter().zip(rows) {
+            for (x, expected) in AT.into_iter().zip(row) {
+                let v = out.at(x, y)[1];
+                let case = format!("{low} to {high} at {x}, {y}: {v} {expected}");
+                assert!((v - expected).abs() < 2e-4, "{case}");
+            }
+        }
+    }
+}

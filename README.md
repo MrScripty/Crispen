@@ -433,6 +433,7 @@ gain, saturation, hue and the RGB mixer still agree to below 0.0001.
 | Color slice: every control, alone and combined | below 0.0001 | 0.0015 |
 | Light rays, parallel and fading, with the settings converted | 0.01 of the brightest | 0.04 |
 | Light rays from a place, also converted | 0.02 to 0.03 of the brightest | 0.12 |
+| Contrast pop of a photo at its strongest, in 720p, HD, UHD and upright HD, and in seven ranges of brightness, where the result stays above black | below 0.0001 | 0.0008; up to 0.26 at an end of the range with softness 0 |
 | Blur, sharpening and mist, away from the border, with the settings converted | 0.0002 | 0.003 |
 
 Camera and display encodings agree to within 0.01 percent, apart from the choices
@@ -572,8 +573,9 @@ Crispen differs from Resolve on purpose here:
   The shine on ripples has no setting for its size, and ripples that overlap take a node each,
   where Resolve has five in one.
   The results were not compared.
-- Contrast pop does about four fifths of the same as Resolve's, judged by three real
-  shots at two strengths. How its sliders map to each other was not measured.
+- Contrast pop takes its size as a fraction of the picture: 0.12 · s^1.5 for Resolve's
+  setting s, so 0.042 for its 0.5. The other settings are the same. The two sizes are
+  rounded differently, which shows most in small pictures.
 - Adaptation leaves out Resolve's two methods with a curve for blue, and its Sharp
   method, which does not follow the published matrix. It adds CAT16.
 - White balance comes first in a node and works on light. In Resolve it follows color
@@ -790,7 +792,7 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Watercolor | 4.4 ms | 15 ms | 156 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
-| Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
+| Contrast pop | 1.3 ms | 5.6 ms | 26 ms |
 | Patch | 3.8 ms | 9.1 ms | 52 ms |
 | Motion blur | 5.9 ms | 13 ms | 71 ms |
 

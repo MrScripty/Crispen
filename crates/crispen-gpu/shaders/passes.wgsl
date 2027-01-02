@@ -239,7 +239,15 @@ fn tone_level(@builtin(global_invocation_id) id: vec3<u32>) {
     var x = soft(t0, id).rgb;
     if A.u0.y == 0u { x = before_tone(b, pu(b + N_FLAGS), to_node_space(b, x)); }
     let y = dot(LUMA, x);
-    put(id, vec4<f32>(y, y * y, 0.0, 1.0));
+    // Twice, as the passes for mattes look for it in the third.
+    put(id, vec4<f32>(y, y * y, y * y, 1.0));
+}
+
+// `inside` is how far between an end of a range and black or white.
+fn pop_fade(inside: f32, end: f32, softness: f32) -> f32 {
+    let wide = max(end * softness, 1e-4);
+    let u = clamp((inside - end) / wide + 1.0, 0.0, 1.0);
+    return u * (3.0 - 2.0 * sqrt(u));
 }
 
 @compute @workgroup_size(8, 8)
@@ -249,11 +257,11 @@ fn contrast_pop(@builtin(global_invocation_id) id: vec3<u32>) {
     let area = soft(t1, id).xy;
     let own = dot(LUMA, g);
     let y = area.x * own + area.y;
-    let fade = max(A.f0.w, 1e-4);
+    let between = 0.5 * (own + y);
     var part = 1.0;
-    if A.f0.y > 0.0 { part *= clamp((y - A.f0.y) / fade + 1.0, 0.0, 1.0); }
-    if A.f0.z < 1.0 { part *= clamp((A.f0.z - y) / fade + 1.0, 0.0, 1.0); }
-    let more = A.f0.x * part * part * (3.0 - 2.0 * part) * (own - y);
+    if A.f0.y > 0.0 { part *= pop_fade(between, A.f0.y, A.f0.w); }
+    if A.f0.z < 1.0 { part *= pop_fade(1.0 - between, 1.0 - A.f0.z, A.f0.w); }
+    let more = A.f0.x * part * (own - y);
     put(id, vec4<f32>(g + more, 1.0));
 }
 
@@ -420,6 +428,16 @@ fn tone_solve(@builtin(global_invocation_id) id: vec3<u32>) {
     let mean = textureLoad(t0, vec2<i32>(id.xy), 0).xy;
     let spread = max(mean.y - mean.x * mean.x, 0.0);
     let own = spread / (spread + A.f0.x);
+    put(id, vec4<f32>(own, mean.x * (1.0 - own), 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn pop_solve(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let mean = textureLoad(t0, vec2<i32>(id.xy), 0).xy;
+    let spread = max(mean.y - mean.x * mean.x, 0.0);
+    let edge = spread * (spread + A.f0.x);
+    let own = edge / max(edge + A.f0.y * textureLoad(t1, vec2<i32>(0), 0).x, 1e-12);
     put(id, vec4<f32>(own, mean.x * (1.0 - own), 0.0, 1.0));
 }
 
