@@ -8,6 +8,7 @@ mod gate;
 pub mod plan;
 pub mod point;
 mod shape;
+mod sky;
 mod stylize;
 pub mod texture;
 pub mod tiles;

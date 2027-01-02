@@ -128,6 +128,7 @@ fn compare(r: &mut Renderer, c: &Case, luts: &LutLibrary) -> Option<String> {
     let info = MatteInfo {
         size: [matte.width, matte.height],
         frames: 1,
+        space: ColorSpace::SRGB,
     };
     let rq = RenderRequest {
         reach: &[],
@@ -628,6 +629,25 @@ fn every_tool_matches_the_reference() {
         Case::new("distort, kaleidoscope", |c| {
             let t = &mut c.distort;
             (t.kind, t.angle, t.edge) = (DistortKind::Kaleidoscope, 20.0, DistortEdge::Stretch);
+        }),
+        Case::new("drawn sky", |c| {
+            let t = &mut c.sky;
+            (t.kind, t.drift, t.change, t.rotation) = (SkyKind::Drawn, 0.1, 0.1, 8.0);
+            (t.sun, t.sun_size, t.match_color, t.match_light) = (8.0, 0.1, 0.7, 0.4);
+            c.qualifier.enabled = true;
+            c.qualifier.luminance.low = 0.5;
+            c.qualifier.luminance.low_soft = 0.3;
+        }),
+        Case::new("picture of a sky", |c| {
+            let t = &mut c.sky;
+            (t.kind, t.path) = (SkyKind::Picture, "matte.png".into());
+            (t.pan, t.zoom, t.rotation, t.flip) = (0.3, 0.4, 20.0, true);
+            c.key.gain = 0.7;
+        }),
+        Case::new("large picture of a sky, blended", |c| {
+            let t = &mut c.sky;
+            (t.kind, t.path, t.zoom) = (SkyKind::Picture, "matte.png".into(), 2.5);
+            (c.blend, c.key.gain) = (BlendMode::Screen, 0.5);
         }),
         Case::new("prism", |c| {
             let t = &mut c.prism;

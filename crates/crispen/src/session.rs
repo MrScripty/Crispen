@@ -597,11 +597,15 @@ impl Session {
             return self.set_effect_params(t, node, patch, frame, merge);
         }
         let mut next = self.project.grade(t)?.graph.corrector(node)?.clone();
-        let before = next.matte.file();
+        let (before, skies) = (next.matte.file(), next.sky.file());
         merge_params(&mut next, patch)?;
         let file = next.matte.file();
         if file != before && !file.path.is_empty() {
             self.engine.check_matte(&file)?;
+        }
+        let sky = next.sky.file();
+        if sky != skies && !sky.path.is_empty() {
+            self.engine.info(Path::new(&sky.path))?;
         }
         self.edit(merge, |p| {
             p.grade_mut(t)?.change_node(node, frame, |kind| {
@@ -632,6 +636,15 @@ impl Session {
         self.edit_node(t, node, None, |c| {
             (c.matte.path, c.matte.enabled) = (path, true);
             c.matte.layer.clear();
+        })
+    }
+
+    /// Put the picture or video in a file where a node's key is.
+    pub fn use_sky(&mut self, t: Target, node: NodeId, file: &Path) -> Result<()> {
+        self.engine.info(file)?;
+        let path = file.to_string_lossy().into_owned();
+        self.edit_node(t, node, None, |c| {
+            (c.sky.path, c.sky.kind) = (path, SkyKind::Picture);
         })
     }
 
@@ -1332,6 +1345,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     drop("trails", c.trails.is_active());
     drop("prism blur", c.prism.is_active());
     drop("gate", c.gate.enabled);
+    drop("another sky", c.sky.is_active());
     drop("film damage", c.damage.is_active());
     drop("mosaic", c.mosaic.size > 0.0);
     drop("lens blur", c.lens_blur.radius > 0.0);
@@ -1366,7 +1380,7 @@ fn strip_spatial(c: &mut Corrector, dropped: &mut Vec<&'static str>) {
     (c.camera_blur, c.mosaic) = (d.camera_blur, d.mosaic);
     (c.camera_shake, c.damage) = (d.camera_shake, d.damage);
     (c.distort, c.stylize, c.trails) = (d.distort, d.stylize, d.trails);
-    (c.prism, c.gate) = (d.prism, d.gate);
+    (c.prism, c.gate, c.sky) = (d.prism, d.gate, d.sky);
     (c.skin, c.dehaze, c.lens_blur) = (d.skin, d.dehaze, d.lens_blur);
     (c.primaries.midtone_detail, c.primaries.tone_reach) = (0.0, 0.0);
     c.qualifier.finesse.strip_spatial();

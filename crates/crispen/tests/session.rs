@@ -1734,6 +1734,53 @@ fn a_matte_file_is_checked_and_used() {
 }
 
 #[test]
+fn another_sky_comes_from_a_file_and_stays_with_its_shot() {
+    let d = Dir::new("sky");
+    let mut s = Session::new();
+    let files = d.sequence(2, |_, _, _| [0.2, 0.3, 0.4]);
+    let clip = s.import(&files, None).unwrap();
+    let t = Target::clip(clip);
+    // Another size and encoding than the clip.
+    let path = d.0.join("sky.exr");
+    let red = vec![[0.4f32, 0.05, 0.05, 1.0]; 64 * 32];
+    let linear: ColorSpace = "acescg".parse().unwrap();
+    save(
+        &path,
+        StillFormat::Exr16,
+        64,
+        32,
+        &PixelBuffer::F32(red),
+        linear,
+    )
+    .unwrap();
+
+    let revision = s.revision();
+    let gone = json!({"sky": {"kind": "picture", "path": d.0.join("gone.png")}});
+    assert!(s.set_params(t, 1, &gone, None).is_err());
+    assert!(s.use_sky(t, 1, &d.0.join("gone.png")).is_err());
+    assert_eq!(s.revision(), revision);
+    s.use_sky(t, 1, &path).unwrap();
+    let here = json!({"windows": [{"shape": {"kind": "linear", "softness": [0, 0, 0, 0]}, "center": [0.0, 0.5],
+        "size": [0.5, 2.0]}]});
+    s.set_params(t, 1, &here, None).unwrap();
+    let o = render(&mut s, clip, 1);
+    let (left, right) = (o.at(40, 90), o.at(280, 90));
+    assert!(left[0] > 2.0 * left[1], "{left:?}");
+    assert!(right[2] > right[0], "{right:?}");
+
+    // A saved grade knows the file's name alone, and the node is off in another shot.
+    let grade = d.0.join("look.crispengrade");
+    s.save_grade(GradeSource::Clip(t, 1), &grade).unwrap();
+    let text = std::fs::read_to_string(&grade).unwrap();
+    assert!(text.contains("sky.exr"));
+    assert!(!text.contains(&*d.0.to_string_lossy()));
+    let off = s.load_grade(&grade, t, false).unwrap();
+    assert_eq!(off, [1]);
+    let c = s.project().grade(t).unwrap().graph.corrector(1).unwrap();
+    assert!(!c.sky.is_active() && c.sky.path.is_empty());
+}
+
+#[test]
 fn black_and_white_are_picked_from_the_picture() {
     let d = Dir::new("levels");
     let mut s = Session::new();

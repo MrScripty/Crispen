@@ -126,6 +126,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stylize, paint", |c| c.stylize.kind = StylizeKind::Paint),
         ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
         ("prism", |c| c.prism.distance = 0.02),
+        ("sky, drawn", |c| {
+            (c.sky.kind, c.sky.match_light) = (SkyKind::Drawn, 0.5);
+            c.qualifier.enabled = true;
+            c.qualifier.luminance.low = 0.5;
+        }),
         ("gate, filled", |c| {
             (c.gate.enabled, c.gate.ratio, c.gate.fill) = (true, 1.33, GateFill::Picture)
         }),

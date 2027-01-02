@@ -79,6 +79,8 @@ pub enum Ask {
     /// The folder for a file of every clip.
     ExportEach,
     Matte,
+    /// A picture or video that takes the place of a sky.
+    Sky,
     /// The other eye of a stereoscopic shot.
     RightEye,
     /// An edit list, then the folder that holds its media.
@@ -609,6 +611,7 @@ impl App {
                         .pick_file()),
                     Ask::Textures => one(d.set_title("Folder for the textures").pick_folder()),
                     Ask::ExportEach => one(d.set_title("Folder for the clips").pick_folder()),
+                    Ask::Sky => one(d.set_title("Choose a sky").pick_file()),
                     Ask::Matte => one(d.set_title("Choose a matte").pick_file()),
                     _ => one(d.set_title("Save as").set_file_name(name).save_file()),
                 };
@@ -720,6 +723,9 @@ impl App {
                     ..now.unwrap_or_default()
                 };
                 s.set_stereo(t.clip, Some(stereo), None)?;
+            }
+            (Ask::Sky, Some(t)) => {
+                s.use_sky(t, self.single(s)?, first)?;
             }
             (Ask::Matte, Some(t)) => {
                 s.use_matte(t, self.single(s)?, first)?;

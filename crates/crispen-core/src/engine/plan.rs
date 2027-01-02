@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::block::{
     self, AXIS_GRID, AXIS_TABLE, CURVE_SIZE, HUE_TABLE, SLICE_TABLE, WARP_HUES, WARP_SATS, film,
-    flag, input, light, node, output, stroke, window,
+    flag, input, light, node, output, sky, stroke, window,
 };
 use super::edges::{self, Tile};
 use super::texture;
@@ -224,6 +224,13 @@ pub enum Op {
     Stylize,
     /// Light from another frame, added to that of others. See `trails.rs`.
     Trail,
+    /// Another sky: a picture, a drawn one, its light where the key is full, the change of
+    /// light for what stands before it, and both together. See `sky.rs`.
+    SkyPicture,
+    SkyDraw,
+    SkyShare,
+    SkyGain,
+    SkyJoin,
     /// What lies behind the opening of a gate, and the picture in it. See `gate.rs`.
     GateFill,
     Gate,
@@ -296,7 +303,7 @@ pub enum Op {
     /// encoding, flare, whether the light counts]`.
     Flare,
     /// Join spatial results. Inputs: source, graded, matte, linked key.
-    /// `u = [node, has matte, has key]`.
+    /// `u = [node, has matte, has key, leave the graded one apart]`.
     Finish,
     /// Add to a picture what a branch changed. Inputs: sum so far, the branch's
     /// result, and what it began with.
@@ -479,17 +486,19 @@ pub struct Pass {
 /// A picture that a plan reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFrame {
-    /// A matte file, or `None` for the clip.
+    /// A matte file or another sky, or `None` for the clip.
     pub matte: Option<MatteFile>,
     pub frame: u32,
     pub texture: TexId,
 }
 
-/// Size and length of a file used as a matte.
+/// About a file used as a matte or as another sky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatteInfo {
     pub size: [u32; 2],
     pub frames: u32,
+    /// Of its colors.
+    pub space: ColorSpace,
 }
 
 /// A texture that has nothing to do with the picture, and so stays the same until the
@@ -769,7 +778,7 @@ pub struct RenderRequest<'a> {
     pub stabilizer: Option<&'a Stabilizer>,
     /// Width to height ratio outside which the finished picture is black.
     pub blanking: Option<f32>,
-    /// The files that [`ExternalMatte`]s refer to, by path.
+    /// The files that [`ExternalMatte`]s and [`Sky`]s refer to, by path.
     pub mattes: &'a HashMap<MatteFile, MatteInfo>,
     /// Outlines that [`ObjectMask`]s refer to.
     pub masks: &'a dyn MaskSource,
@@ -2254,29 +2263,204 @@ impl<'a> Builder<'a> {
         )
     }
 
-    /// The key read from a matte file, times a linked key if there is one.
-    fn matte_key(&mut self, m: &ExternalMatte, linked: Option<TexId>) -> Result<TexId, PlanError> {
-        let file = m.file();
+    /// A frame of another file. The last one is held.
+    fn file_frame(&mut self, file: MatteFile, delay: i32) -> Result<(TexId, MatteInfo), PlanError> {
         let missing = || PlanError::MissingMatte(file.clone());
         let info = *self.rq.mattes.get(&file).ok_or_else(missing)?;
         if info.size.contains(&0) || info.frames == 0 {
             return Err(missing());
         }
-        let frame = i64::from(self.frame) - i64::from(m.delay);
+        let frame = i64::from(self.frame) - i64::from(delay);
         let frame = frame.clamp(0, i64::from(info.frames) - 1) as u32;
         let same = |s: &&SourceFrame| s.frame == frame && s.matte.as_ref() == Some(&file);
-        let texture = match self.sources.iter().find(same) {
-            Some(s) => s.texture,
-            None => {
-                let texture = self.texture(info.size);
-                self.sources.push(SourceFrame {
-                    matte: Some(file.clone()),
-                    frame,
-                    texture,
-                });
-                texture
+        if let Some(s) = self.sources.iter().find(same) {
+            return Ok((s.texture, info));
+        }
+        let texture = self.texture(info.size);
+        self.sources.push(SourceFrame {
+            matte: Some(file),
+            frame,
+            texture,
+        });
+        Ok((texture, info))
+    }
+
+    /// From pixels to where they are in the sky, in picture heights from its middle. It
+    /// moves with a tracked window or with the camera.
+    fn sky_place(&self, c: &Corrector) -> Mat3 {
+        let [w, h] = self.size().map(|n| n as f64);
+        let own = [
+            [1.0 / h, 0.0, -0.5 * w / h],
+            [0.0, 1.0 / h, -0.5],
+            [0.0, 0.0, 1.0],
+        ];
+        let world = match c.sky.follow {
+            SkyFollow::Still => own,
+            SkyFollow::Window => {
+                let window = c.windows.iter().find(|w| !w.track.is_empty());
+                let sample = window.and_then(|w| Some((w, w.track_at(self.frame)?)));
+                let Some((window, t)) = sample else {
+                    return own;
+                };
+                let to = |v: [f32; 2]| {
+                    let [x, y] = v.map(f64::from);
+                    [(x - 0.5) * w / h, y - 0.5]
+                };
+                let was = to(window.center);
+                let now = to([window.center[0] + t.dx, window.center[1] + t.dy]);
+                let shift = |[x, y]: [f64; 2]| [[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]];
+                let back = math::mul(&math::inverse(&t.plane()), &shift(now.map(|v| -v)));
+                math::mul(&math::mul(&shift(was), &back), &own)
+            }
+            SkyFollow::Camera => {
+                let path = self.rq.stabilizer.map_or(&[][..], |s| &s.path);
+                let at = (self.frame as usize).min(path.len().saturating_sub(1));
+                let Some(pose) = path.get(at) else { return own };
+                let source = self.rq.source_size;
+                let size = source.map(|n| n as f32);
+                let whole = |m: [f32; 6]| {
+                    let [a, b, x, c, d, y] = m.map(f64::from);
+                    [[a, b, x], [c, d, y], [0.0, 0.0, 1.0]]
+                };
+                let [a, b, x, c, d, y, _] = self.framing().placement(source, self.size());
+                let seen = whole([a, b, x, c, d, y]);
+                let back = whole(pose.inverse().matrix(size));
+                let [w, h] = size.map(f64::from);
+                let middle = [
+                    [1.0 / h, 0.0, -0.5 * w / h],
+                    [0.0, 1.0 / h, -0.5],
+                    [0.0, 0.0, 1.0],
+                ];
+                math::mul(&middle, &math::mul(&back, &seen))
             }
         };
+        let s = &c.sky;
+        let (sin, cos) = f64::from(s.rotation).to_radians().sin_cos();
+        let k = 1.0 / f64::from(s.zoom.clamp(0.01, 100.0));
+        let flip = if s.flip { -k } else { k };
+        let turn = [
+            [cos * flip, sin * flip, 0.0],
+            [-sin * k, cos * k, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let [x, y] = [f64::from(s.pan) * w / h, f64::from(s.tilt)];
+        let moved = [[1.0, 0.0, -x], [0.0, 1.0, -y], [0.0, 0.0, 1.0]];
+        math::mul(&math::mul(&turn, &moved), &world)
+    }
+
+    /// The sky that takes the place of a node's picture, in the timeline's encoding.
+    fn sky(&mut self, c: &Corrector, node: usize) -> Result<TexId, PlanError> {
+        let (s, size, tl) = (&c.sky, self.size(), self.rq.timeline);
+        let place = self.sky_place(c);
+        let [w, h] = size.map(|n| n as f64);
+        if s.kind == SkyKind::Picture {
+            let (texture, info) = self.file_frame(s.file(), s.delay)?;
+            let [iw, ih] = info.size.map(f64::from);
+            // As large as it must be to cover the frame.
+            let k = ih.min(iw * h / w);
+            let on = [[k, 0.0, 0.5 * iw], [0.0, k, 0.5 * ih], [0.0, 0.0, 1.0]];
+            let m = math::mul(&on, &place);
+            let at = self.block(sky::LEN);
+            self.put_matrix(at + sky::PLACE, &m);
+            let shrink = m[0][0].hypot(m[1][0]).max(1.0) as f32;
+            let space = self.pack_space(s.color_space.unwrap_or(info.space));
+            let u = [at as u32, space as u32];
+            return Ok(self.pass(Op::SkyPicture, &[texture], size, &u, &[shrink]));
+        }
+        let to = math::to_f32(&Gamut::Rec709.convert_to(tl.gamut));
+        let light = |c: [f32; 3]| math::apply(&to, c);
+        let at = self.block(sky::LEN);
+        self.put_matrix(at + sky::PLACE, &place);
+        let wide = (w / h) as f32;
+        let values: [(usize, &[f32]); 17] = [
+            (sky::HORIZON, &[s.horizon - 0.5]),
+            (sky::HAZE, &[s.haze]),
+            (sky::ZENITH, &light(s.color)),
+            (sky::NEAR_HORIZON, &light(s.horizon_color)),
+            (sky::CLOUDS, &[s.clouds.clamp(0.0, 1.0)]),
+            (sky::CLOUD_COLOR, &light(s.cloud_color)),
+            (sky::COVER, &[s.cover.clamp(0.0, 1.0)]),
+            (sky::SOFT, &[s.softness.clamp(0.0, 1.0)]),
+            (sky::CLOUD_SIZE, &[s.cloud_size.max(0.01)]),
+            (sky::STRETCH, &[s.stretch.max(0.05)]),
+            (sky::DETAIL, &[0.3 + 0.45 * s.detail.clamp(0.0, 1.0)]),
+            (sky::DRIFT, &[s.drift * self.frame as f32]),
+            (sky::TIME, &[s.time + s.change * self.frame as f32]),
+            (
+                sky::SUN,
+                &[
+                    s.sun.max(0.0),
+                    (s.sun_center[0] - 0.5) * wide,
+                    s.sun_center[1] - 0.5,
+                ],
+            ),
+            (sky::SUN_SIZE, &[s.sun_size.max(1e-3)]),
+            (sky::SUN_COLOR, &light(s.sun_color)),
+            (sky::GLARE, &[s.glare]),
+        ];
+        for (slot, v) in values {
+            self.put(at + slot, v);
+        }
+        self.params[at + sky::PIXEL] = place[0][0].hypot(place[1][0]) as f32;
+        let u = [at as u32, node as u32];
+        let picture = self.base;
+        Ok(self.pass(Op::SkyDraw, &[picture], size, &u, &[]))
+    }
+
+    /// Put a graded sky, with the key in alpha, behind what stands before it.
+    fn join_sky(&mut self, s: &Sky, node: u32, picture: TexId, sky: TexId) -> TexId {
+        let size = self.size();
+        let clean = s.clean.clamp(0.0, 1.0);
+        let adapts = s.match_color > 0.0 || s.match_light > 0.0;
+        let (mut old, mut gain) = (picture, None);
+        if clean > 0.0 || adapts {
+            let light = self.pass(Op::SkyShare, &[picture, sky], size, &[node], &[]);
+            if clean > 0.0 {
+                // The sky close by, or what there is farther away.
+                let (small, sigma) = self.reduced(light, self.pixels(0.02).max(1.0));
+                let near = self.mean_of(small, sigma, 0);
+                let (small, sigma) = self.reduced(small, 5.0 * sigma);
+                let far = self.mean_of(small, sigma, 0);
+                let size = self.textures[near];
+                old = self.pass(Op::Lerp, &[near, far], size, &[], &[0.02]);
+            }
+            if adapts {
+                let new = self.pass(Op::SkyShare, &[sky, sky], size, &[node], &[]);
+                let means = [self.mean(light), self.mean(new)];
+                let f = [s.match_color, s.match_light].map(|v| v.clamp(0.0, 1.0));
+                gain = Some(self.pass(Op::SkyGain, &means, [1, 1], &[], &f));
+            }
+        }
+        let ids = [picture, sky, old, gain.unwrap_or(picture)];
+        let u = [node, gain.is_some() as u32];
+        self.pass(Op::SkyJoin, &ids, size, &u, &[clean])
+    }
+
+    /// A picture so small that a blur with this sigma, in pixels, takes few samples, and
+    /// sigma at that size.
+    fn reduced(&mut self, tex: TexId, sigma: f32) -> (TexId, f32) {
+        let factor = (sigma / 2.0).floor().clamp(1.0, 16.0) as u32;
+        if factor == 1 {
+            return (tex, sigma);
+        }
+        let size = self.textures[tex].map(|n| n.div_ceil(factor));
+        let small = self.pass(Op::Down, &[tex], size, &[factor], &[]);
+        (small, sigma / factor as f32)
+    }
+
+    /// The mean of a picture as a single pixel.
+    fn mean(&mut self, mut tex: TexId) -> TexId {
+        const FACTOR: u32 = 8;
+        while self.textures[tex] != [1, 1] {
+            let size = self.textures[tex].map(|n| n.div_ceil(FACTOR));
+            tex = self.pass(Op::Down, &[tex], size, &[FACTOR], &[]);
+        }
+        tex
+    }
+
+    /// The key read from a matte file, times a linked key if there is one.
+    fn matte_key(&mut self, m: &ExternalMatte, linked: Option<TexId>) -> Result<TexId, PlanError> {
+        let (texture, info) = self.file_frame(m.file(), m.delay)?;
         let texture = self.straighten(texture, false);
         // Stretched over the source, so a matte of another size still fits.
         let k: [f32; 2] =
@@ -3215,7 +3399,7 @@ impl<'a> Builder<'a> {
                         self.put_transfer(here + node::TF, self.rq.timeline);
                         clean = self.sweep(&way, at, here as u32, clean);
                     }
-                    return Ok(self.spatial_node(corrector, block, source, clean, key));
+                    return self.spatial_node(corrector, block, source, clean, key);
                 }
                 if key.is_some() {
                     let source = self.realize(first);
@@ -3341,7 +3525,7 @@ impl<'a> Builder<'a> {
         source: TexId,
         mut clean: TexId,
         key: Option<TexId>,
-    ) -> Lazy {
+    ) -> Result<Lazy, PlanError> {
         let size = self.size();
         let b = block as u32;
         let nr = &c.noise_reduction;
@@ -3413,6 +3597,10 @@ impl<'a> Builder<'a> {
         });
         if let (true, Some(covered)) = (c.patch.enabled, covered) {
             clean = self.patch(&c.patch, clean, covered);
+        }
+
+        if c.sky.is_active() {
+            clean = self.sky(c, block)?;
         }
 
         let mut g = match self.tone(c, block, clean) {
@@ -3533,8 +3721,17 @@ impl<'a> Builder<'a> {
             i.get_or_insert(source);
         }
         let ids = inputs.map(|i| i.expect("filled above"));
-        let u = [b, matte.is_some() as u32, key.is_some() as u32];
+        let apart = c.sky.is_active();
+        let u = [
+            b,
+            matte.is_some() as u32,
+            key.is_some() as u32,
+            apart as u32,
+        ];
         let mut done = self.pass(Op::Finish, &ids, size, &u, &[]);
+        if apart {
+            done = self.join_sky(&c.sky, b, source, done);
+        }
         if let Some(light) = rays {
             done = self.add_rays(&c.rays, b, done, light, true);
         }
@@ -3549,7 +3746,7 @@ impl<'a> Builder<'a> {
         if c.flare.amount > 0.0 && whole {
             done = self.flare(c, b, done, g, true);
         }
-        Lazy::texture(done)
+        Ok(Lazy::texture(done))
     }
 
     /// Gaussian blur; the result may be smaller than the input for wide radii.
@@ -3598,8 +3795,13 @@ impl<'a> Builder<'a> {
     // ── Packing ─────────────────────────────────────────────────────────────
 
     fn pack_input(&mut self) -> usize {
+        self.pack_space(self.rq.source_space)
+    }
+
+    /// From another color space to the timeline's.
+    fn pack_space(&mut self, src: ColorSpace) -> usize {
         let at = self.block(input::LEN);
-        let (src, tl) = (self.rq.source_space, self.rq.timeline);
+        let tl = self.rq.timeline;
         self.put_transfer(at + input::TF, src);
         self.put_matrix(at + input::MATRIX, &src.gamut.convert_to(tl.gamut));
         self.put_transfer(at + input::TL_TF, tl);
@@ -4469,6 +4671,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.trails.is_active()
         || c.prism.is_active()
         || c.gate.enabled
+        || c.sky.is_active()
         || c.damage.is_active()
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0

@@ -2757,6 +2757,110 @@ impl Prism {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum SkyKind {
+    #[default]
+    None,
+    /// From a file.
+    Picture,
+    /// With clouds and a sun, all set by numbers.
+    Drawn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkyFollow {
+    #[default]
+    Still,
+    /// The first tracked window of the node. One that is turned off can lead, too.
+    Window,
+    /// The camera's movement, once the clip was analyzed for the stabilizer.
+    Camera,
+}
+
+params! {
+    /// Puts another sky where the node's key is: select the sky with a window, the
+    /// qualifier or an object. The node's other tools grade the new sky.
+    Sky {
+        kind: SkyKind = SkyKind::None,
+        /// The picture or video to read, as large as it must be to cover the frame. Beyond
+        /// its edges it is mirrored. A shorter one holds its last frame.
+        path: String = String::new(),
+        /// How its colors are stored, or none for what the file itself says.
+        color_space: Option<ColorSpace> = None,
+        /// Frames by which it starts later than the clip.
+        delay: i32 = 0,
+
+        /// Fractions of the frame, to the right and down.
+        pan: f32 = 0.0,
+        tilt: f32 = 0.0,
+        /// Neutral 1.
+        zoom: f32 = 1.0,
+        /// Degrees, clockwise.
+        rotation: f32 = 0.0,
+        flip: bool = false,
+        follow: SkyFollow = SkyFollow::Still,
+
+        /// Of a drawn sky, high above and close to the horizon, as Rec.709 light: 1 is
+        /// white paper.
+        color: [f32; 3] = [0.1, 0.22, 0.5],
+        horizon_color: [f32; 3] = [0.55, 0.68, 0.85],
+        /// How far down the horizon is, as a fraction of the frame, and how far up its
+        /// color reaches, in picture heights.
+        horizon: f32 = 0.7,
+        haze: f32 = 0.25,
+        /// 0..1, how much of the clouds is seen, and how much of the sky they cover.
+        clouds: f32 = 1.0,
+        cover: f32 = 0.5,
+        cloud_color: [f32; 3] = [0.95, 0.95, 0.97],
+        /// 0..1, of their edges.
+        softness: f32 = 0.4,
+        /// How large clouds are, how much wider than deep, and how torn: 0..1.
+        cloud_size: f32 = 0.6,
+        stretch: f32 = 1.5,
+        detail: f32 = 0.6,
+        /// How far clouds move to the left in a frame, as part of their size.
+        drift: f32 = 0.0,
+        /// Other clouds for every number, and how much they change in a frame.
+        time: f32 = 0.0,
+        change: f32 = 0.0,
+        /// Light of the sun or moon; 0 is none. 1 is as bright as white paper.
+        sun: f32 = 0.0,
+        sun_center: [f32; 2] = [0.7, 0.3],
+        /// Radius in picture heights.
+        sun_size: f32 = 0.02,
+        sun_color: [f32; 3] = [1.0, 0.9, 0.75],
+        /// 0..1, how much light is seen around it.
+        glare: f32 = 0.03,
+
+        /// 0..1, how much of the old sky's light is taken out of edges that it shines
+        /// through, such as hair and leaves.
+        clean: f32 = 1.0,
+        /// 0..1, how much the color and the brightness of what stands before the sky change
+        /// as the sky does.
+        match_color: f32 = 0.0,
+        match_light: f32 = 0.0,
+    }
+}
+
+impl Sky {
+    pub fn is_active(&self) -> bool {
+        match self.kind {
+            SkyKind::None => false,
+            SkyKind::Picture => !self.path.is_empty(),
+            SkyKind::Drawn => true,
+        }
+    }
+
+    pub fn file(&self) -> MatteFile {
+        MatteFile {
+            path: self.path.clone(),
+            layer: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum GateFill {
     #[default]
     Color,
@@ -3004,6 +3108,7 @@ params! {
         trails: Trails = Trails::default(),
         prism: Prism = Prism::default(),
         gate: Gate = Gate::default(),
+        sky: Sky = Sky::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -3217,6 +3322,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "trails": Trails,
         "prism": Prism,
         "gate": Gate,
+        "sky": Sky,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,
