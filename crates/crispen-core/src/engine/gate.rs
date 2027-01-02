@@ -59,7 +59,7 @@ pub(super) fn gate(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f3
     let at = [x as f32 + 0.5 - middle[0], y as f32 + 0.5 - middle[1]];
     let half = [g[0], g[1]];
     let (radius, soft, scale) = (g[2], g[3].max(1.0), g[4]);
-    let light = |v: [f32; 4]| point::timeline_decode(q, b, rgb(v));
+    let light = |v: [f32; 4]| point::node_decode(q, b, rgb(v));
     let own = src[0].bilinear(middle[0] + at[0] / scale, middle[1] + at[1] / scale);
     let (fade, shadow) = (g[5], g[6]);
     let color = [g[10], g[11], g[12]];
@@ -74,7 +74,7 @@ pub(super) fn gate(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f3
         let back = back[c] * deep;
         back + (front[c] - back) * there
     });
-    let out = point::timeline_encode(q, b, sum);
+    let out = point::node_encode(q, b, sum);
     [out[0], out[1], out[2], src[0].at(x, y)[3]]
 }
 
@@ -91,9 +91,9 @@ pub(super) fn prism(q: Params, src: &Image, p: &Pass, x: u32, y: u32) -> [f32; 4
         for (c, sum) in sum.iter_mut().enumerate() {
             let larger = 1.0 + (c as f32 - 1.0) * p.f[2] + along * p.f[3];
             let v = src.bilinear(center[0] + at[0] / larger, center[1] + at[1] / larger);
-            *sum += point::timeline_decode(q, b, rgb(v))[c];
+            *sum += point::node_decode(q, b, rgb(v))[c];
         }
     }
-    let out = point::timeline_encode(q, b, sum.map(|v| v / n as f32));
+    let out = point::node_encode(q, b, sum.map(|v| v / n as f32));
     [out[0], out[1], out[2], src.at(x, y)[3]]
 }

@@ -3978,3 +3978,48 @@ fn only_edges_are_sharpened() {
     let gained = (step(&only) - height) / (step(&all) - height);
     assert!(gained > 0.85, "{gained}");
 }
+
+#[test]
+fn light_stays_the_same_in_a_node_with_its_own_color_space() {
+    // Tools that mix light must read it with the curve of the node's space. The picture is
+    // smooth, as signals between two pixels do depend on the curve.
+    let src = Image::from_fn(96, 54, |x, y| {
+        let wave = |v: u32, n: f32| 0.5 - 0.5 * (v as f32 / n * std::f32::consts::TAU).cos();
+        let v = 0.2 + 0.5 * wave(x, 32.0);
+        [v, 0.5 * v + 0.3 * wave(y, 27.0), 0.3, 1.0]
+    });
+    type Set = fn(&mut Corrector);
+    let tools: [(&str, Set); 4] = [
+        ("camera blur", |c| c.camera_blur.zoom = 0.3),
+        ("prism", |c| (c.prism.distance, c.prism.smear) = (0.1, 1.0)),
+        ("gate", |c| {
+            (c.gate.enabled, c.gate.scale, c.gate.soft) = (true, 0.7, 0.2);
+            (c.gate.fill, c.gate.fade) = (GateFill::Picture, 0.0);
+            c.gate.blur = 0.0;
+        }),
+        ("camera shake", |c| {
+            (c.camera_shake.pan, c.camera_shake.shutter) = (0.3, 1.0);
+            c.camera_shake.period = 3.0;
+        }),
+    ];
+    for (name, set) in tools {
+        let want = working(&edited(set), &src);
+        let got = working(
+            &edited(|c| {
+                set(c);
+                c.color_space = Some(ColorSpace {
+                    transfer: Transfer::Srgb,
+                    ..ColorSpace::DAVINCI
+                });
+            }),
+            &src,
+        );
+        assert_ne!(want.pixels, src.pixels, "{name}");
+        for (a, b) in got.pixels.iter().zip(&want.pixels) {
+            assert!(
+                (0..3).all(|c| (a[c] - b[c]).abs() < 3e-3),
+                "{name}: {a:?} {b:?}"
+            );
+        }
+    }
+}

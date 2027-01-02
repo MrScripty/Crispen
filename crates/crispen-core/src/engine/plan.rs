@@ -3210,7 +3210,10 @@ impl<'a> Builder<'a> {
                     if shake.is_active() && shake.shutter > 0.0 {
                         let way = way_of_shake(shake, self.frame as f32);
                         let at = [0.5 + sizing.pan, 0.5 + sizing.tilt];
-                        clean = self.sweep(&way, at, block as u32, clean);
+                        // Before the grade, a picture is not in the node's space yet.
+                        let here = self.block(node::LEN);
+                        self.put_transfer(here + node::TF, self.rq.timeline);
+                        clean = self.sweep(&way, at, here as u32, clean);
                     }
                     return Ok(self.spatial_node(corrector, block, source, clean, key));
                 }
