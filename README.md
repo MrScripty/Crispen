@@ -523,8 +523,8 @@ Crispen differs from Resolve on purpose here:
   per frame and looks at up to three. It does not remove purple halos around bright lights, which have
   another cause.
 - Styles cover the same ground as Resolve's Abstraction, Edge Detect, Emboss, Pencil Sketch
-  and Scanlines with fewer settings. The results were not compared. Watercolor and replacing
-  skies have no counterpart.
+  and Scanlines with fewer settings. The results were not compared. Watercolor has no
+  counterpart.
 - Sky replacement follows the settings of Resolve's; the results were not compared. Ours
   takes the new sky from a file without extra nodes, and the old sky's light out of edges. It
   has no automatic size for a moving sky, which is mirrored at its edges instead, and matches
