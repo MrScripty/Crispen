@@ -93,8 +93,12 @@ pub enum Op {
     /// of it at strong edges, little in texture. Input: averages of
     /// [`Op::ToneLevel`]. `f = [variance that counts as an edge]`.
     ToneSolve,
+    /// The same for contrast pop, where what counts as an edge depends on how uneven the
+    /// whole picture is. Inputs: averages of [`Op::ToneLevel`], the mean of
+    /// [`Op::MatteSpread`]. `f = [variance that is always small, share of the mean]`.
+    PopSolve,
     /// Structure of areas in a range of brightness. Inputs: picture, averages of
-    /// [`Op::ToneSolve`]. `f = [gain, low, high, fade]`.
+    /// [`Op::PopSolve`]. `f = [gain, low, high, softness]`.
     ContrastPop,
     /// How many of the pixels around one have its color, 0..1. `f = [step]`, the
     /// difference between two bands.
@@ -1110,8 +1114,9 @@ enum MatteCleaning {
 /// Differences in brightness that shadows, highlights and detail take for the edge
 /// of an area, squared, as in DaVinci Resolve.
 const TONE_EDGE: f32 = 0.01;
-/// The same for contrast pop, fitted to what DaVinci Resolve makes of real shots.
-const POP_EDGE: f32 = 0.014;
+/// What contrast pop takes for an edge, see [`Op::PopSolve`]. Measured in DaVinci
+/// Resolve, whose results these give to within rounding.
+const POP_EDGE: [f32; 2] = [0.002, 0.02];
 
 /// Differences in brightness and color that skin smoothing takes for a blemish
 /// and not for an edge.
@@ -2827,30 +2832,44 @@ impl<'a> Builder<'a> {
     fn tone(&mut self, c: &Corrector, block: usize, picture: TexId) -> Option<TexId> {
         looks_around(c).then(|| {
             let u = [block as u32, 0];
-            self.areas(picture, c.primaries.tone_reach, u, TONE_EDGE)
+            let reach = c.primaries.tone_reach;
+            let (mean, reach) = self.area_levels(picture, reach, 32, u);
+            let fit = self.pass(
+                Op::ToneSolve,
+                &[mean],
+                self.textures[mean],
+                &[],
+                &[TONE_EDGE],
+            );
+            self.box_average(fit, reach)
         })
     }
 
-    /// The brightness of areas, with [`Op::ToneLevel`] and its parameters.
-    fn areas(&mut self, picture: TexId, reach: f32, u: [u32; 2], edge: f32) -> TexId {
+    /// Averages of [`Op::ToneLevel`], with its parameters, in a smaller picture, and how
+    /// many pixels of that they reach. It is made smaller still if they would reach
+    /// farther than `most`.
+    fn area_levels(&mut self, picture: TexId, reach: f32, most: u32, u: [u32; 2]) -> (TexId, u32) {
         let size = self.size();
         let longer = size[0].max(size[1]) as f32;
         let reach = (reach.min(MAX_RADIUS) * longer).ceil() as u32;
-        let factor = (size[0] / 320).clamp(1, 4).max(reach / 32);
+        let factor = (size[0] / 320).clamp(1, 4).max(reach / most);
         let small = size.map(|s| (s / factor).max(1));
         let reach = (reach / factor).max(1);
         let level = self.pass(Op::ToneLevel, &[picture], small, &u, &[]);
-        let mean = self.box_average(level, reach);
-        let fit = self.pass(Op::ToneSolve, &[mean], small, &[], &[edge]);
-        self.box_average(fit, reach)
+        (self.box_average(level, reach), reach)
     }
 
-    /// Bring out the structure of areas in a range of brightness, or take it away.
+    /// Bring out the structure of areas in a range of brightness, or take it away, as
+    /// DaVinci Resolve does. Its filter weighs edges by the whole picture, like the
+    /// gradient domain guided filter (Kou, Chen, Wen and Li, 2015).
     fn contrast_pop(&mut self, p: &ContrastPop, picture: TexId) -> TexId {
-        let areas = self.areas(picture, p.size, [0, 1], POP_EDGE);
-        // Beyond the ends of the range by itself, the fade is as wide as in DaVinci Resolve.
-        let fade = 0.35 * p.softness.clamp(0.0, 1.0);
-        let f = [p.gain(), p.low, p.high, fade];
+        let (mean, reach) = self.area_levels(picture, p.size, 128, [0, 1]);
+        let small = self.textures[mean];
+        let spread = self.pass(Op::MatteSpread, &[mean], small, &[], &[]);
+        let all = self.mean(spread);
+        let fit = self.pass(Op::PopSolve, &[mean, all], small, &[], &POP_EDGE);
+        let areas = self.box_average(fit, reach);
+        let f = [p.gain(), p.low, p.high, p.softness.clamp(0.0, 1.0)];
         self.pass(Op::ContrastPop, &[picture, areas], self.size(), &[], &f)
     }
 

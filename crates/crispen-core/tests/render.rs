@@ -3546,10 +3546,11 @@ fn contrast_pop_keeps_to_its_range() {
     let strong = render(1.0);
     let part: Vec<f32> = (0..5).map(|f| structure(&strong, f)).collect();
     assert!((part[0] - 1.0).abs() < 0.01 && (part[4] - 1.0).abs() < 0.01);
-    assert!((4.2..5.5).contains(&part[2]), "{part:?}");
-    assert!((4.2..5.5).contains(&part[3]), "{part:?}");
+    // At most six times, where nothing of it is taken for an edge.
+    assert!((5.5..6.0).contains(&part[2]), "{part:?}");
+    assert!((5.5..6.0).contains(&part[3]), "{part:?}");
     let soft = render(-1.0);
-    assert!((0.1..0.35).contains(&structure(&soft, 2)));
+    assert!((0.0..0.1).contains(&structure(&soft, 2)));
 
     // Colors keep their differences, and far from an edge nothing changes.
     let [r, g, b, _] = strong.at(240 + 49, 70);

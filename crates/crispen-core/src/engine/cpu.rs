@@ -177,12 +177,20 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                     0 => point::tone_level(q, p.u[0] as usize, rgb(soft(0))),
                     _ => dot(LUMA, rgb(soft(0))),
                 };
-                [y, y * y, 0.0, 1.0]
+                // Twice, as the passes for mattes look for it in the third.
+                [y, y * y, y * y, 1.0]
             }
             Op::ToneSolve => {
                 let [y, square, ..] = at(0);
                 let spread = (square - y * y).max(0.0);
                 let own = spread / (spread + p.f[0]);
+                [own, y * (1.0 - own), 0.0, 1.0]
+            }
+            Op::PopSolve => {
+                let [y, square, ..] = at(0);
+                let spread = (square - y * y).max(0.0);
+                let edge = spread * (spread + p.f[0]);
+                let own = edge / (edge + p.f[1] * src[1].at(0, 0)[0]).max(1e-12);
                 [own, y * (1.0 - own), 0.0, 1.0]
             }
             Op::BandShare => {
@@ -264,15 +272,22 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let (g, [a, b, ..]) = (rgb(at(0)), soft(1));
                 let own = dot(LUMA, g);
                 let y = a * own + b;
-                let [gain, low, high, fade, ..] = p.f;
+                let [gain, low, high, softness, ..] = p.f;
+                // `inside` is how far between an end of the range and black or white.
+                let fade = |inside: f32, end: f32| {
+                    let wide = (end * softness).max(1e-4);
+                    let u = ((inside - end) / wide + 1.0).clamp(0.0, 1.0);
+                    u * (3.0 - 2.0 * u.sqrt())
+                };
+                let between = 0.5 * (own + y);
                 let mut part = 1.0;
                 if low > 0.0 {
-                    part *= ((y - low) / fade.max(1e-4) + 1.0).clamp(0.0, 1.0);
+                    part *= fade(between, low);
                 }
                 if high < 1.0 {
-                    part *= ((high - y) / fade.max(1e-4) + 1.0).clamp(0.0, 1.0);
+                    part *= fade(1.0 - between, 1.0 - high);
                 }
-                let more = gain * part * part * (3.0 - 2.0 * part) * (own - y);
+                let more = gain * part * (own - y);
                 with_alpha(g.map(|v| v + more), 1.0)
             }
             Op::Morph => morph(src[0], p, x, y),

@@ -25,7 +25,7 @@ use crate::trouble::{DeviceExt as _, Watch};
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const GROUP: u32 = 8;
 
-const OPS: [(Op, &str); 126] = [
+const OPS: [(Op, &str); 127] = [
     (Op::Resample, "resample"),
     (Op::Chain, "chain"),
     (Op::Qualify, "qualify_matte"),
@@ -39,6 +39,7 @@ const OPS: [(Op, &str); 126] = [
     (Op::Grade, "grade_only"),
     (Op::ToneLevel, "tone_level"),
     (Op::ToneSolve, "tone_solve"),
+    (Op::PopSolve, "pop_solve"),
     (Op::ContrastPop, "contrast_pop"),
     (Op::BandShare, "band_share"),
     (Op::BandSmooth, "band_smooth"),

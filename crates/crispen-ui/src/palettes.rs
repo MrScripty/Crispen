@@ -2312,7 +2312,7 @@ impl App {
             &SIGNED,
         );
         let rows = [right.take_top(24.0), right.take_top(24.0)];
-        let size = number(0.0, 0.2, 0.03).decimals(3).speed(0.0002);
+        let size = number(0.0, 0.2, 0.042).decimals(3).speed(0.0002);
         for (i, (label, name, v, n)) in [
             ("From", "low", &mut p.low, number(0.0, 1.0, 0.3)),
             ("To", "high", &mut p.high, number(0.0, 1.0, 0.7)),
