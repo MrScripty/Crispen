@@ -2248,6 +2248,41 @@ fn motion_blur(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(timeline, sum), own.a));
 }
 
+// Whether a value is over the least one. 0 takes everything.
+fn over_least(value: f32, least: f32) -> f32 {
+    return select(1.0, clamp((value - least) * 10.0 + 0.5, 0.0, 1.0), least > 0.0);
+}
+
+// Another picture in the light that was gathered. See `trails.rs`.
+@compute @workgroup_size(8, 8)
+fn trail(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let timeline = tf(A.u0.x + N_TL_TF);
+    let before = textureLoad(t1, vec2<i32>(id.xy), 0);
+    let own = decode(timeline, before.rgb);
+    var sum = vec4<f32>(own, 1.0);
+    if (A.u0.z & 1u) == 0u { sum = textureLoad(t0, vec2<i32>(id.xy), 0); }
+    let here = site(id);
+    let at = A.f0.w * here + A.f1.x * vec2<f32>(here.y, -here.x) + A.f1.yz;
+    let edge = min(at, vec2<f32>(A.size.xy) - at);
+    let signal = bilinear(t2, at).rgb;
+    let light = decode(timeline, signal);
+    let high = max(light.r, max(light.g, light.b));
+    let low = max(min(light.r, min(light.g, light.b)), 0.0);
+    let weight = A.f0.x * clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0)
+        * over_least(dot(LUMA, signal), A.f0.y)
+        * over_least(1.0 - low / max(high, 1e-6), A.f0.z);
+    if A.u0.y == 0u {
+        sum += vec4<f32>(light, 1.0) * weight;
+    } else if A.u0.y == 1u {
+        sum = vec4<f32>(max(sum.rgb, light * weight), sum.a);
+    } else {
+        sum = vec4<f32>(min(sum.rgb, mix(own, light, weight)), sum.a);
+    }
+    if (A.u0.z & 2u) == 0u { put(id, sum); return; }
+    put(id, vec4<f32>(encode(timeline, sum.rgb / sum.a), before.a));
+}
+
 @compute @workgroup_size(8, 8)
 fn eyes(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

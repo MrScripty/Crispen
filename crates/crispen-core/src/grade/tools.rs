@@ -2656,6 +2656,85 @@ impl Stylize {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum TrailKind {
+    #[default]
+    None,
+    /// Copies of earlier frames that fade.
+    Trails,
+    /// As much of the frames on both sides as of this one.
+    Smear,
+    /// Each picture stays for a few frames, as in stop motion.
+    Steps,
+}
+
+impl TrailKind {
+    pub const ALL: [TrailKind; 4] = [
+        TrailKind::None,
+        TrailKind::Trails,
+        TrailKind::Smear,
+        TrailKind::Steps,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrailBlend {
+    /// The average, as in a long exposure.
+    #[default]
+    Mix,
+    /// What is lighter stays, as when painting with light.
+    Lighter,
+    Darker,
+}
+
+impl TrailBlend {
+    pub const ALL: [TrailBlend; 3] = [TrailBlend::Mix, TrailBlend::Lighter, TrailBlend::Darker];
+}
+
+params! {
+    /// Effects across time. They mix light, not signal.
+    Trails {
+        kind: TrailKind = TrailKind::None,
+        /// 1 to 10: how many copies trail behind, how many frames smear on each side, or how
+        /// many frames a picture stays.
+        frames: u32 = 4,
+        blend: TrailBlend = TrailBlend::Mix,
+        /// For trails: 0..1, how strong each copy is next to the one before it.
+        fade: f32 = 0.7,
+        /// 0..1 in the timeline's signal: only what is brighter in other frames shows. 0 is
+        /// everything.
+        brighter: f32 = 0.0,
+        /// 0..1: only what has at least this saturation in other frames shows.
+        colorful: f32 = 0.0,
+        /// For trails: how far each copy lies from the one before it, in picture heights,
+        /// and where it lies, in degrees: 0 is right and 90 up.
+        pan: f32 = 0.0,
+        pan_angle: f32 = 0.0,
+        /// For trails: how much larger each copy is than the one before it, and how far it
+        /// is turned, in degrees clockwise.
+        zoom: f32 = 1.0,
+        turn: f32 = 0.0,
+        /// For trails: all copies show this frame, which also works on stills.
+        same_frame: bool = false,
+        /// For stop motion: 0..1, how uneven the steps are, and a frame that begins one.
+        uneven: f32 = 0.0,
+        start: u32 = 0,
+    }
+}
+
+impl Trails {
+    pub fn is_active(&self) -> bool {
+        match self.kind {
+            TrailKind::None => false,
+            TrailKind::Trails => self.fade > 0.0,
+            TrailKind::Smear => true,
+            TrailKind::Steps => self.frames > 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MosaicCells {
     #[default]
     Squares,
@@ -2861,6 +2940,7 @@ params! {
         camera_shake: CameraShake = CameraShake::default(),
         distort: Distort = Distort::default(),
         stylize: Stylize = Stylize::default(),
+        trails: Trails = Trails::default(),
         mosaic: Mosaic = Mosaic::default(),
         glow: Glow = Glow::default(),
         rays: Rays = Rays::default(),
@@ -3071,6 +3151,7 @@ pub fn tool_docs() -> Vec<ToolDoc> {
         "camera_shake": CameraShake,
         "distort": Distort,
         "stylize": Stylize,
+        "trails": Trails,
         "mosaic": Mosaic,
         "glow": Glow,
         "rays": Rays,

@@ -125,6 +125,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bands", |c| c.repair.bands = 0.004),
         ("stylize, paint", |c| c.stylize.kind = StylizeKind::Paint),
         ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
+        ("trails, 4 copies of one frame", |c| {
+            (c.trails.kind, c.trails.same_frame) = (TrailKind::Trails, true)
+        }),
         ("distort, ripples", |c| {
             c.distort.kind = DistortKind::Ripples
         }),
