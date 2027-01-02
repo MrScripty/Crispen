@@ -2548,6 +2548,8 @@ params! {
         /// Fractions of the picture's width and height.
         from: [f32; 2] = [0.5; 2],
         to: [f32; 2] = [0.5; 2],
+        /// A line from the pin before pulls the picture along its whole length, or holds it.
+        joined: bool = false,
     }
 }
 
@@ -2579,6 +2581,8 @@ params! {
         parts: u32 = 6,
         edge: DistortEdge = DistortEdge::Mirror,
         pins: Vec<DistortPin> = Vec::new(),
+        /// Lines between pins bend through them instead of having corners.
+        round: bool = false,
     }
 }
 

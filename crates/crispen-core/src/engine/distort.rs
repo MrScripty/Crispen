@@ -61,6 +61,54 @@ pub fn spline(points: &[([f32; 2], [f32; 2])]) -> Option<Vec<f32>> {
     Some(out)
 }
 
+/// `n - 1` evenly spaced pins on the line from the pin before to pin `i`.
+pub fn between(pins: &[DistortPin], i: usize, round: bool, n: u32) -> Vec<DistortPin> {
+    let (b, c) = (&pins[i - 1], &pins[i]);
+    let a = (i >= 2 && b.joined).then(|| &pins[i - 2]);
+    let d = pins.get(i + 1).filter(|d| d.joined);
+    let at = |t: f32, of: fn(&DistortPin) -> [f32; 2]| -> [f32; 2] {
+        let (p, q) = (of(b), of(c));
+        std::array::from_fn(|k| {
+            if !round {
+                return p[k] + (q[k] - p[k]) * t;
+            }
+            // Catmull–Rom. Beyond its ends a line goes on as its last piece.
+            let before = a.map_or(2.0 * p[k] - q[k], |a| of(a)[k]);
+            let after = d.map_or(2.0 * q[k] - p[k], |d| of(d)[k]);
+            let (start, end) = (0.5 * (q[k] - before), 0.5 * (after - p[k]));
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * p[k]
+                + (t3 - 2.0 * t2 + t) * start
+                + (3.0 * t2 - 2.0 * t3) * q[k]
+                + (t3 - t2) * end
+        })
+    };
+    (1..n)
+        .map(|j| j as f32 / n as f32)
+        .map(|t| DistortPin {
+            from: at(t, |p| p.from),
+            to: at(t, |p| p.to),
+            joined: false,
+        })
+        .collect()
+}
+
+/// Pins on all lines, close enough to act as one.
+fn along_lines(pins: &[DistortPin], round: bool, wide: f32) -> Vec<DistortPin> {
+    const MOST: f32 = 64.0;
+    const APART: f32 = 0.03;
+    let lines = || (1..pins.len()).filter(|&i| pins[i].joined);
+    let long = |i: usize| {
+        let (a, b) = (&pins[i - 1], &pins[i]);
+        let far = |p: [f32; 2], q: [f32; 2]| ((p[0] - q[0]) * wide).hypot(p[1] - q[1]);
+        far(a.from, b.from).max(far(a.to, b.to))
+    };
+    let apart = (lines().map(long).sum::<f32>() / MOST).max(APART);
+    lines()
+        .flat_map(|i| between(pins, i, round, (long(i) / apart).ceil() as u32))
+        .collect()
+}
+
 /// The sheet that a distortion's pins pull, for a picture `wide` times as wide as high.
 /// Empty if none of them does.
 pub fn sheet(d: &Distort, wide: f32) -> Vec<f32> {
@@ -68,9 +116,15 @@ pub fn sheet(d: &Distort, wide: f32) -> Vec<f32> {
         return Vec::new();
     }
     let corners = [[0.0; 2], [1.0, 0.0], [0.0, 1.0], [1.0; 2]];
-    let corners = corners.map(|at| DistortPin { from: at, to: at });
+    let corners = corners.map(|at| DistortPin {
+        from: at,
+        to: at,
+        joined: false,
+    });
+    let pins = &d.pins[..d.pins.len().min(Distort::MAX_PINS)];
+    let along = along_lines(pins, d.round, wide);
     let mut points: Vec<([f32; 2], [f32; 2])> = Vec::new();
-    for p in d.pins.iter().take(Distort::MAX_PINS).chain(&corners) {
+    for p in pins.iter().chain(&along).chain(&corners) {
         let to = [p.to[0] * wide, p.to[1]];
         let by = [(p.from[0] - p.to[0]) * wide, p.from[1] - p.to[1]];
         // One place can only come from one other.

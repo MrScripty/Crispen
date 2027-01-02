@@ -109,7 +109,7 @@ and everything runs on the CPU.
   color fringes, which are also measured and removed by themselves, vignette); removal of purple
   and green halos beside bright things; stabilizer
   (smooth or locked, with a limit to how far it enlarges); pan, zoom and rotation for a clip or inside one node;
-  blanking; pins that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
+  blanking; pins and lines that pull the picture like rubber; bulge, twirl, ripples, waves, mirror
   and kaleidoscope
 - **Detail** noise reduction, spatial, over time with motion compensation, and
   optionally with a neural network;
@@ -552,8 +552,9 @@ Crispen differs from Resolve on purpose here:
 - Trails, smears and stop motion have the main settings of Resolve's Motion Trails, Smear and
   Stop Motion. Copies that leave the picture end at its edge, where Resolve can also repeat
   or mirror it. The results were not compared.
-- Pins pull the picture as in point mode of Resolve's Warper, which can also be pulled along
-  drawn curves. Ripples have one round shape and no shine, where Resolve has seven shapes.
+- Pins and the lines between them pull the picture as in Resolve's Warper. Lines have corners
+  or are round, but no handles, and what a closed one surrounds is held nearly, not exactly.
+  Ripples have one round shape and no shine, where Resolve has seven shapes.
   The results were not compared.
 - Contrast pop does about four fifths of the same as Resolve's, judged by three real
   shots at two strengths. How its sliders map to each other was not measured.
@@ -765,6 +766,12 @@ kept the machine busy (`cargo run --release -p crispen-gpu --example bench`):
 | Band removal | 1.8 ms | 8.4 ms | 44 ms |
 | Stylize, paint | 2.6 ms | 12 ms | 83 ms |
 | Distort, 8 pins | 0.7 ms | 3.6 ms | 15 ms |
+| Distort, a line across the picture | 2.0 ms | 8.3 ms | 33 ms |
+| Purple halos | 2.0 ms | 5.1 ms | 17 ms |
+| Original detail | 4.3 ms | 16 ms | 75 ms |
+| Old television | 1.6 ms | 7.0 ms | 46 ms |
+| JPEG damage | 1.5 ms | 4.1 ms | 21 ms |
+| Watercolor | 4.4 ms | 15 ms | 156 ms |
 | Texture, one size | 1.3 ms | 7.9 ms | 18 ms |
 | Texture, all six sizes | 4.6 ms | 19 ms | 81 ms |
 | Contrast pop | 0.9 ms | 4.2 ms | 13 ms |
