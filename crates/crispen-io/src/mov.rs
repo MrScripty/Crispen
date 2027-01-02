@@ -1,5 +1,5 @@
-//! QuickTime files with ProRes: where their frames lie, so that they can be read
-//! without FFmpeg, and a stream of coded frames for FFmpeg to pack.
+//! QuickTime and MP4 files: where the frames of ProRes, H.264 and H.265 lie, so that they
+//! can be read without FFmpeg, and a stream of ProRes frames for FFmpeg to pack.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,13 +24,11 @@ impl Frames {
     pub fn open(path: &Path) -> Option<Self> {
         let mut file = File::open(path).ok()?;
         let moov = movie(&mut file)?;
-        let places = atoms(&moov)
-            .filter(|(kind, _)| *kind == b"trak")
-            .find_map(|(_, trak)| {
-                let media = find(trak, b"mdia")?;
-                (find(media, b"hdlr")?.get(8..12)? == b"vide").then_some((trak, media))
-            })
-            .and_then(|(trak, media)| places(trak, media))?;
+        let (trak, media) = video(&moov)?;
+        if edit(trak)?.is_some_and(|e| e.start != 0) {
+            return None;
+        }
+        let places = places(table(media)?)?;
         Some(Self { file, places })
     }
 
@@ -39,12 +37,204 @@ impl Frames {
     }
 
     pub fn read(&mut self, frame: u32) -> Option<Vec<u8>> {
-        let &(at, size) = self.places.get(frame as usize)?;
-        self.file.seek(SeekFrom::Start(at)).ok()?;
-        let mut data = Vec::with_capacity(size as usize);
-        let got = (&mut self.file).take(size as u64).read_to_end(&mut data);
-        (got.ok()? == size as usize).then_some(data)
+        let mut data = Vec::new();
+        read(&mut self.file, *self.places.get(frame as usize)?, &mut data)?;
+        Some(data)
     }
+}
+
+/// Replace `data` by what lies there.
+fn read(file: &mut File, (at, size): (u64, u32), data: &mut Vec<u8>) -> Option<()> {
+    data.clear();
+    data.reserve(size as usize);
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let got = file.take(size as u64).read_to_end(data);
+    (got.ok()? == size as usize).then_some(())
+}
+
+/// H.264 or H.265: where the coded frames lie, which frame each one shows, and which need
+/// no others.
+#[derive(Debug)]
+pub(crate) struct Groups {
+    file: File,
+    places: Vec<(u64, u32)>,
+    shows: Vec<u32>,
+    /// Frames that need no others and where they are among the coded ones, both rising.
+    keys: Vec<[u32; 2]>,
+    /// Bytes that tell how long a unit is.
+    length: usize,
+    /// What a decoder has to know first, as units of a byte stream.
+    head: Vec<u8>,
+    coded: Vec<u8>,
+}
+
+/// Comes ahead of every unit in a byte stream.
+const START: [u8; 4] = [0, 0, 0, 1];
+
+impl Groups {
+    /// `None` when the file is fragmented, edited or of another kind, or if its frames do
+    /// not follow each other at this rate.
+    pub fn open(path: &Path, fps: f64) -> Option<Self> {
+        let mut file = File::open(path).ok()?;
+        let moov = movie(&mut file)?;
+        let (trak, media) = video(&moov)?;
+        let table = table(media)?;
+        let places = places(table)?;
+        let count = places.len();
+        let second = clock(find(media, b"mdhd")?)? as f64;
+        let times = times(table, count)?;
+        let mut order: Vec<u32> = (0..count as u32).collect();
+        order.sort_by_key(|i| times[*i as usize]);
+        let first = times[order[0] as usize];
+        let even = |(n, i): (usize, &u32)| {
+            let at = (times[*i as usize] - first) as f64 / second * fps;
+            (at - n as f64).abs() < 0.3
+        };
+        if !order.iter().enumerate().all(even) {
+            return None;
+        }
+        if let Some(e) = edit(trak)? {
+            // It may only tell where the first frame is.
+            let whole = clock(find(&moov, b"mvhd")?)? as f64;
+            let frames = e.length as f64 / whole * fps;
+            if e.start as i64 != first || e.length != 0 && frames < count as f64 - 0.5 {
+                return None;
+            }
+        }
+        let mut shows = vec![0; count];
+        for (n, i) in order.iter().enumerate() {
+            shows[*i as usize] = n as u32;
+        }
+        let mut keys: Vec<[u32; 2]> = match find(table, b"stss") {
+            Some(t) => words(t, 1)?
+                .map(|n| {
+                    let i = n.checked_sub(1)?;
+                    Some([*shows.get(i as usize)?, i])
+                })
+                .collect::<Option<_>>()?,
+            None => shows.iter().zip(0..).map(|(n, i)| [*n, i]).collect(),
+        };
+        keys.sort_unstable();
+        if keys.first()?[1] != 0 || !keys.is_sorted_by_key(|k| k[1]) {
+            return None;
+        }
+        let (length, head) = settings(table)?;
+        Some(Self {
+            file,
+            places,
+            shows,
+            keys,
+            length,
+            head,
+            coded: Vec::new(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Where to begin among the coded frames to see this one. The first ones of some
+    /// cameras are shown before the key frame that they refer to.
+    pub fn start(&self, frame: u32) -> usize {
+        let after = self.keys.partition_point(|k| k[0] <= frame);
+        self.keys[after.max(1) - 1][1] as usize
+    }
+
+    /// The frame that one of the coded ones shows.
+    pub fn shows(&self, coded: usize) -> u32 {
+        self.shows[coded]
+    }
+
+    /// Units of a byte stream; `head` puts those first that a decoder has to know.
+    pub fn read(&mut self, coded: usize, head: bool, out: &mut Vec<u8>) -> Option<()> {
+        let place = *self.places.get(coded)?;
+        read(&mut self.file, place, &mut self.coded)?;
+        out.clear();
+        out.reserve(self.coded.len() + self.head.len() + 64);
+        if head {
+            out.extend(&self.head);
+        }
+        let mut rest = &self.coded[..];
+        while !rest.is_empty() {
+            let size = rest.get(..self.length)?;
+            let size = size.iter().fold(0, |n, b| n << 8 | *b as usize);
+            out.extend(START);
+            out.extend(rest.get(self.length..)?.get(..size)?);
+            rest = &rest[self.length + size..];
+        }
+        Some(())
+    }
+}
+
+/// When each coded frame is shown, in the units of its track.
+fn times(table: &[u8], count: usize) -> Option<Vec<i64>> {
+    let runs = |t| {
+        let w: Vec<u32> = words(t, 1)?.collect();
+        let runs = w.as_chunks::<2>().0.to_vec().into_iter();
+        // No more than there are frames, whatever the file says.
+        Some(runs.flat_map(move |[n, v]| std::iter::repeat_n(v, (n as usize).min(count))))
+    };
+    let mut at = 0i64;
+    let mut times: Vec<i64> = runs(find(table, b"stts")?)?
+        .take(count)
+        .map(|long| {
+            at += long as i64;
+            at - long as i64
+        })
+        .collect();
+    if times.len() != count {
+        return None;
+    }
+    if let Some(t) = find(table, b"ctts") {
+        let mut known = 0;
+        for (time, later) in times.iter_mut().zip(runs(t)?) {
+            // Negative in newer files.
+            *time += later as i32 as i64;
+            known += 1;
+        }
+        if known != count {
+            return None;
+        }
+    }
+    Some(times)
+}
+
+/// The length of the numbers ahead of units, and the units that describe the video.
+fn settings(table: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let list = find(table, b"stsd")?;
+    if words(list, 0)?.next()? != 1 {
+        return None;
+    }
+    let (_, entry) = atoms(list.get(8..)?).next()?;
+    let inside = entry.get(78..)?;
+    let mut head = Vec::new();
+    // Units of one kind, each after its length. Gives what follows them.
+    let mut take = |count: usize, mut rest| -> Option<&[u8]> {
+        for _ in 0..count {
+            let (size, more): (&[u8; 2], _) = <[u8]>::split_first_chunk(rest)?;
+            let (unit, more) = more.split_at_checked(u16::from_be_bytes(*size).into())?;
+            head.extend(START);
+            head.extend(unit);
+            rest = more;
+        }
+        Some(rest)
+    };
+    let length = if let Some(c) = find(inside, b"hvcC") {
+        let mut rest = c.get(23..)?;
+        for _ in 0..c[22] {
+            let count = u16::from_be_bytes(*rest.get(1..)?.first_chunk()?);
+            rest = take(count.into(), rest.get(3..)?)?;
+        }
+        c[21] & 3
+    } else {
+        let c = find(inside, b"avcC")?;
+        let rest = take((c.get(5)? & 31).into(), c.get(6..)?)?;
+        let (count, rest) = rest.split_first()?;
+        take((*count).into(), rest)?;
+        c[4] & 3
+    };
+    Some((length as usize + 1, head))
 }
 
 fn movie(file: &mut File) -> Option<Vec<u8>> {
@@ -100,16 +290,45 @@ fn words(data: &[u8], skip: usize) -> Option<impl Iterator<Item = u32>> {
     Some(words.iter().map(|w| u32::from_be_bytes(*w)))
 }
 
-fn places(trak: &[u8], media: &[u8]) -> Option<Vec<(u64, u32)>> {
-    // An edit may leave out or repeat frames.
-    if let Some(edits) = find(trak, b"edts").and_then(|e| find(e, b"elst")) {
-        let mut w = words(edits, 0)?;
-        let (count, _, start) = (w.next()?, w.next()?, w.next()?);
-        if edits.first() != Some(&0) || count != 1 || start != 0 {
-            return None;
-        }
-    }
-    let table = find(find(media, b"minf")?, b"stbl")?;
+/// The first video track, and its `mdia`.
+fn video(moov: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut tracks = atoms(moov).filter(|(kind, _)| *kind == b"trak");
+    tracks.find_map(|(_, trak)| {
+        let media = find(trak, b"mdia")?;
+        (find(media, b"hdlr")?.get(8..12)? == b"vide").then_some((trak, media))
+    })
+}
+
+fn table(media: &[u8]) -> Option<&[u8]> {
+    find(find(media, b"minf")?, b"stbl")
+}
+
+/// Units in a second, from `mvhd` or `mdhd`.
+fn clock(head: &[u8]) -> Option<u32> {
+    let skip = if *head.first()? == 1 { 4 } else { 2 };
+    words(head, skip)?.next().filter(|n| *n > 0)
+}
+
+struct Edit {
+    /// In units of the whole file.
+    length: u32,
+    /// In units of the track.
+    start: u32,
+}
+
+/// Which part of a track is shown, if it says so. `None` if there are several, as an edit
+/// may leave out or repeat frames.
+fn edit(trak: &[u8]) -> Option<Option<Edit>> {
+    let Some(edits) = find(trak, b"edts").and_then(|e| find(e, b"elst")) else {
+        return Some(None);
+    };
+    let mut w = words(edits, 0)?;
+    let (count, length, start) = (w.next()?, w.next()?, w.next()?);
+    let one = edits.first() == Some(&0) && count == 1 && start != u32::MAX;
+    one.then_some(Some(Edit { length, start }))
+}
+
+fn places(table: &[u8]) -> Option<Vec<(u64, u32)>> {
     let sizes = find(table, b"stsz")?;
     let mut w = words(sizes, 0)?;
     let (same, count) = (w.next()?, w.next()? as usize);
@@ -133,6 +352,10 @@ fn places(trak: &[u8], media: &[u8]) -> Option<Vec<(u64, u32)>> {
     // Each entry: first chunk, counted from 1, and frames in every chunk from it on.
     let runs: Vec<u32> = words(find(table, b"stsc")?, 1)?.collect();
     let runs = runs.as_chunks::<3>().0;
+    // All of them must have the same description.
+    if runs.iter().any(|r| r[2] != 1) {
+        return None;
+    }
     let mut run = 0;
     let mut sizes = sizes.into_iter();
     let mut out = Vec::with_capacity(count);
