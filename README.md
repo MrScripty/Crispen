@@ -836,4 +836,5 @@ them fail instead.
 
 ## License
 
-[MIT](LICENSE).
+Copyright 2026 Puma. [Apache License 2.0](LICENSE). Versions up to January 1,
+2027 came under the MIT license.

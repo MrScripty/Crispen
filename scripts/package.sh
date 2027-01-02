@@ -43,7 +43,7 @@ install -D -m 644 packaging/crispen.desktop "$tree/share/applications/crispen.de
 install -D -m 644 crates/crispen-ui/assets/icon.png \
     "$tree/share/icons/hicolor/512x512/apps/crispen.png"
 install -D -m 644 -t "$tree/share/doc/crispen" README.md CHANGELOG.md docs/agents.md
-install -D -m 644 LICENSE "$tree/share/doc/crispen/copyright"
+{ printf 'Crispen\nCopyright 2026 Puma\n\n'; cat LICENSE; } >"$tree/share/doc/crispen/copyright"
 install -D -m 644 crates/crispen/assets/UbuntuSans-LICENSE.txt \
     "$tree/share/doc/crispen/UbuntuSans-LICENSE.txt"
 python3 scripts/licenses.py x86_64-unknown-linux-gnu >"$tree/share/doc/crispen/packages.txt"
