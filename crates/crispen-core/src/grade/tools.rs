@@ -847,7 +847,8 @@ params! {
     MatteFinesse {
         /// 0..1 evens out the picture that the key is made from, for noise and
         /// the blocks of strong compression, and keeps its edges. What the node shows
-        /// stays sharp.
+        /// stays sharp. Noise goes best with 0.1 to 0.3; more evens out larger patches
+        /// but leaves more of the noise.
         pre_filter: f32 = 0.0,
         /// 0..1 evens out noise and keeps the edges that the picture has too.
         denoise: f32 = 0.0,

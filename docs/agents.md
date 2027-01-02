@@ -59,8 +59,10 @@ crispen-rpc call get_exports
   `screen.spare`. Leave tracking marks, stands and what lies beyond the screen out with
   windows, and reduce noise in a node before.
 - A key with a rough edge: raise `qualifier.finesse.edge_fit`, which fits the edge to
-  the picture; for an object or depth range that is `post_filter`. A noisy key: raise
-  `pre_filter` first. For the hair of a person or animal turn on `object.hair`.
+  the picture; for an object or depth range that is `post_filter`. A noisy key: set
+  `pre_filter` to 0.1 to 0.3 (more leaves more noise) and `denoise` to 0.1. If that is
+  not enough, reduce the noise in a node before: a node selects in the picture that enters
+  it, before its own noise reduction. For the hair of a person or animal turn on `object.hair`.
 - `select_face` limits a node to part of a face on the whole shot: `skin`, `eyes`,
   `lips`, `forehead`, `cheeks`, `chin`, `eyelids`, `under-eyes` or `teeth`.
   `retouch_face` adds a node with a light retouch for each of the `parts` you name, or
