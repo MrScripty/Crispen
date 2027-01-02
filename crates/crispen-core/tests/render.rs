@@ -1139,7 +1139,7 @@ fn an_outline_that_almost_reaches_the_border_does_so() {
     let src = Image::from_fn(1024, 1024, |_, _| [0.3, 0.35, 0.4, 1.0]);
     let mut g = NodeGraph::default();
     g.corrector_mut(1).unwrap().object.mask = "inset".into();
-    let matte = |by: usize| {
+    let matte = |src: &Image, by: usize| {
         let rq = RenderRequest {
             reach: &[],
             graphs: &[&g],
@@ -1162,7 +1162,7 @@ fn an_outline_that_almost_reaches_the_border_does_so() {
             frames: 1,
             keep_timeline: false,
         };
-        cpu::render(&plan(&rq).unwrap(), &src)
+        cpu::render(&plan(&rq).unwrap(), src)
     };
     let places = [
         [0, 0],
@@ -1172,17 +1172,30 @@ fn an_outline_that_almost_reaches_the_border_does_so() {
         [1023, 512],
         [1023, 1023],
     ];
-    for by in [0, 1, 2] {
-        let m = matte(by);
+    for by in [0, 1, 2, 3] {
+        let m = matte(&src, by);
         for [x, y] in places {
             assert!(m.at(x, y)[0] > 0.99, "{by} {x} {y}: {:?}", m.at(x, y));
         }
     }
     // What ends farther inside is an edge of the object.
-    let m = matte(12);
+    let m = matte(&src, 12);
     for [x, y] in places {
         assert!(m.at(x, y)[0] < 0.01, "{x} {y}: {:?}", m.at(x, y));
     }
+    // So is one close to the border, where another color begins.
+    let frame = Image::from_fn(1024, 1024, |x, y| {
+        let on = |v: u32| (12..1012).contains(&v);
+        match on(x) && on(y) {
+            true => [0.3, 0.35, 0.4, 1.0],
+            false => [0.7, 0.6, 0.3, 1.0],
+        }
+    });
+    let m = matte(&frame, 3);
+    for [x, y] in places {
+        assert!(m.at(x, y)[0] < 0.1, "{x} {y}: {:?}", m.at(x, y));
+    }
+    assert!(m.at(20, 512)[0] > 0.9 && m.at(512, 1003)[0] > 0.9);
 }
 
 #[test]

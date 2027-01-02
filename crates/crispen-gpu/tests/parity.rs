@@ -49,10 +49,13 @@ impl MaskSource for Disc {
             .map(|i| {
                 let at = |v: usize| v as f32 / n as f32 - 0.5;
                 let (x, y) = (at(i % n) - frame as f32 * 0.02, at(i / n));
-                (0.3 - x.hypot(y)) * 40.0 + 0.5
+                match id {
+                    "wide" => (x.abs().max(y.abs()) < 0.492) as u8 as f32,
+                    _ => (0.3 - x.hypot(y)) * 40.0 + 0.5,
+                }
             })
             .collect();
-        (id == "disc").then(|| Mask::new(&values))
+        (id == "disc" || id == "wide").then(|| Mask::new(&values))
     }
 
     /// A ball in front of a wall that recedes to the right.
@@ -863,6 +866,17 @@ fn every_tool_matches_the_reference() {
     let mut plain = Case::new("object", object);
     plain.tolerance = 2e-3;
     cases.push(plain);
+    for turned in [false, true] {
+        let mut wide = Case::new(format!("object at the border, turned: {turned}"), |c| {
+            object(c);
+            c.object.mask = "wide".into();
+        });
+        if turned {
+            wide.sizing = sized.sizing;
+        }
+        wide.tolerance = 2e-3;
+        cases.push(wide);
+    }
     // Sizes that what the tools reduce a picture by does not divide.
     for size in [[451, 271], [1001, 613]] {
         for blur in [0.0, 0.3] {
