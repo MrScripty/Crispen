@@ -1965,6 +1965,72 @@ fn object_fit(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(clamp(k, 0.0, 1.0)));
 }
 
+// What holds on to the object, see `strand_grid` and the two after it in `cpu.rs`.
+@compute @workgroup_size(8, 8)
+fn strand_grid(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let block = A.u0.x;
+    let first = id.xy * block;
+    let end = min(first + block, textureDimensions(t1));
+    var sure = 0.0;
+    var most = 0.0;
+    for (var j = first.y; j < end.y; j++) {
+        for (var i = first.x; i < end.x; i++) {
+            let k = textureLoad(t0, vec2<u32>(i, j), 0).x;
+            sure = max(sure, k);
+            most = max(max(most, textureLoad(t1, vec2<u32>(i, j), 0).x), ramp(0.4, 0.6, k));
+        }
+    }
+    put(id, vec4<f32>(min(most, ramp(0.4, 0.6, sure)), most, 0.0, 0.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn strand_reach(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    var ways = array<vec2<i32>, 8>(
+        vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1), vec2<i32>(1, -1),
+        vec2<i32>(-1, 0), vec2<i32>(0, -1), vec2<i32>(-1, -1), vec2<i32>(-1, 1),
+    );
+    let p = vec2<i32>(id.xy);
+    let here = textureLoad(t0, p, 0).xy;
+    var reached = here.x;
+    for (var w = 0; w < 8; w++) {
+        var way = here.y;
+        for (var n = 1; n <= i32(A.u0.x); n++) {
+            if way <= reached { break; }
+            let there = load(t0, p + ways[w] * n).xy;
+            reached = max(reached, min(way, there.x));
+            way = min(way, there.y);
+        }
+    }
+    put(id, vec4<f32>(reached, here.y, 0.0, 0.0));
+}
+
+fn strand_around(p: vec2<i32>) -> f32 {
+    var most = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) { most = max(most, load(t2, p + vec2<i32>(i, j)).x); }
+    }
+    return most;
+}
+
+@compute @workgroup_size(8, 8)
+fn strand_keep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let before = textureLoad(t0, p, 0).x;
+    let after = textureLoad(t1, p, 0).x;
+    if after <= before { put(id, vec4<f32>(after)); return; }
+    let size = vec2<f32>(textureDimensions(t2));
+    let at = (vec2<f32>(id.xy) + 0.5) * size / vec2<f32>(textureDimensions(t1)) - 0.5;
+    let i = vec2<i32>(floor(at));
+    let t = at - floor(at);
+    let above = mix(strand_around(i), strand_around(i + vec2<i32>(1, 0)), t.x);
+    let below = mix(strand_around(i + vec2<i32>(0, 1)), strand_around(i + vec2<i32>(1, 1)), t.x);
+    let near = ramp(0.1, 0.3, mix(above, below, t.y));
+    put(id, vec4<f32>(before + (after - before) * near));
+}
+
 @compute @workgroup_size(8, 8)
 fn fit_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }

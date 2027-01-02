@@ -353,6 +353,14 @@ pub enum Op {
     /// framed source, [`Op::Object`] averaged, the matte so far. `u = [number in
     /// [`Plan::edges`]]`.
     Edges,
+    /// What the network found in blocks: how much of it surely belongs to the object, and
+    /// the most there is. Inputs: matte before, matte after. `u = [block]`.
+    StrandGrid,
+    /// The first of both goes on along what the second holds, `u = [steps]` at a time.
+    StrandReach,
+    /// Takes away what the network added without a connection to the object. Inputs:
+    /// matte before, matte after, [`Op::StrandReach`].
+    StrandKeep,
     /// An outline as the key of the first image. `u = [invert, multiply with
     /// the image's own key]`.
     ObjectKey,
@@ -1403,7 +1411,15 @@ impl<'a> Builder<'a> {
         });
         self.edges.push(tiles);
         let u = [self.edges.len() as u32 - 1];
-        self.pass(Op::Edges, &[picture, within, k], size, &u, &[])
+        let fine = self.pass(Op::Edges, &[picture, within, k], size, &u, &[]);
+        // Hair holds on to the object. Lines that do not belong to something else.
+        let block = (1.33 * cell).round().clamp(1.0, 64.0) as u32;
+        let small = size.map(|n| n.div_ceil(block));
+        let mut grid = self.pass(Op::StrandGrid, &[k, fine], small, &[block], &[]);
+        for _ in 0..8 {
+            grid = self.pass(Op::StrandReach, &[grid], small, &[16], &[]);
+        }
+        self.pass(Op::StrandKeep, &[k, fine, grid], size, &[], &[])
     }
 
     /// The key of an object: its outline, times a linked key if there is one.
