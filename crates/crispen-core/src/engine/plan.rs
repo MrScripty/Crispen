@@ -1377,7 +1377,7 @@ impl<'a> Builder<'a> {
             1 => picture,
             _ => self.pass(Op::Down, &[picture], small, &[block], &[]),
         };
-        let within = self.pass(Op::Object, &[picture], small, &u, &on_small);
+        let within = self.pass(Op::Object, &[colors], small, &u, &on_small);
         let near = (OBJECT_NEAR * cell / block as f32).max(0.3);
         let within = self.average(within, near);
         let sides = self.pass(Op::ObjectSides, &[colors, within], small, &u, &on_small);
@@ -1414,7 +1414,6 @@ impl<'a> Builder<'a> {
         };
         let at = self.params.len();
         self.params.extend(mask.values());
-        reach_border(&mut self.params[at..]);
         let k = self.object_matte(at as u32, o.hair);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
         let k = self.fit_to_source(k, o.post_filter);
@@ -4953,25 +4952,6 @@ fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 5] {
         }
     }
     of(vectors[0])
-}
-
-/// The network often leaves out the last cells before the picture's border, where an object
-/// goes on beyond it. They get what is next to them.
-fn reach_border(outline: &mut [f32]) {
-    const DEEP: usize = 2;
-    let n = MASK_SIZE;
-    if outline.len() != n * n {
-        return;
-    }
-    for (along, across) in [(1, n), (n, 1)] {
-        for i in (0..n).map(|i| i * along) {
-            for k in 0..DEEP {
-                let (first, last) = (i + k * across, i + (n - 1 - k) * across);
-                outline[first] = outline[first].max(outline[i + DEEP * across]);
-                outline[last] = outline[last].max(outline[i + (n - 1 - DEEP) * across]);
-            }
-        }
-    }
 }
 
 /// Catmull–Rom surface through the values of a grid.

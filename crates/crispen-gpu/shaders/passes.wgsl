@@ -1889,9 +1889,23 @@ fn outline(at: vec2<f32>) -> f32 {
     );
 }
 
+// See `reaches_border` in `cpu.rs`.
+fn reaches_border(p: vec2<i32>) -> bool {
+    let at = on_outline(vec2<f32>(p) + 0.5);
+    let inner = clamp(at, vec2<f32>(3.5), vec2<f32>(f32(MASK_SIZE) - 3.5));
+    if all(inner == at) || off_source(at) || outline(inner) <= 0.5 { return false; }
+    let by = inner - at;
+    let m = vec4<f32>(A.f0.x, A.f0.y, A.f0.w, A.f1.x);
+    let step = vec2<f32>(m.w * by.x - m.y * by.y, m.x * by.y - m.z * by.x) / (m.x * m.w - m.y * m.z);
+    let there = vec2<i32>(floor(vec2<f32>(p) + step + 0.5));
+    let apart = abs(load(t0, p).rgb - load(t0, there).rgb);
+    return apart.r + apart.g + apart.b < 0.15;
+}
+
 @compute @workgroup_size(8, 8)
 fn object_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     if outside(id) { return; }
+    if reaches_border(vec2<i32>(id.xy)) { put(id, vec4<f32>(1.0)); return; }
     let block = A.u0.y;
     var sum = 0.0;
     for (var j = 0u; j < block; j++) {

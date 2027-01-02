@@ -702,7 +702,7 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let k = point::adjust_key(b[3], gain, offset, invert != 0.0);
                 with_alpha(rgb(a), point::mix_keys(p.u[0], a[3], k))
             }
-            Op::Object => [object(q, p, x, y); 4],
+            Op::Object => [object(q, src[0], p, x, y); 4],
             Op::ObjectSides => with_alpha(rgb(at(0)), object_side(p, at(1)[0], site)),
             Op::ObjectSolve => object_solve(q, p, [at(0), at(1), at(2), at(3)], site),
             Op::ObjectFit => {
@@ -1340,7 +1340,32 @@ fn outline(q: Params, mask: u32, [x, y]: [f32; 2]) -> f32 {
     row(j) * (1.0 - ty) + row(j + 1) * ty
 }
 
-fn object(q: Params, p: &Pass, x: u32, y: u32) -> f32 {
+/// The network often leaves out the last cells before the picture's border, where an
+/// object goes on beyond it. It does where the color stays the same.
+fn reaches_border(q: Params, colors: &Image, p: &Pass, x: u32, y: u32) -> bool {
+    const DEEP: f32 = 3.5;
+    const SAME: f32 = 0.05;
+    let at = on_outline(p, x as f32 + 0.5, y as f32 + 0.5);
+    let inner = at.map(|v| v.clamp(DEEP, MASK_SIZE as f32 - DEEP));
+    if inner == at || off_source(at) || outline(q, p.u[0], inner) <= 0.5 {
+        return false;
+    }
+    let by = [inner[0] - at[0], inner[1] - at[1]];
+    let [a, b, c, d] = [p.f[0], p.f[1], p.f[3], p.f[4]];
+    let whole = a * d - b * c;
+    let there = [
+        x as f32 + (d * by[0] - b * by[1]) / whole,
+        y as f32 + (a * by[1] - c * by[0]) / whole,
+    ];
+    let [i, j] = there.map(|v| (v + 0.5).floor() as i32);
+    let (here, inside) = (colors.at(x, y), colors.clamped(i, j));
+    (0..3).map(|c| (here[c] - inside[c]).abs()).sum::<f32>() < 3.0 * SAME
+}
+
+fn object(q: Params, colors: &Image, p: &Pass, x: u32, y: u32) -> f32 {
+    if reaches_border(q, colors, p, x, y) {
+        return 1.0;
+    }
     let block = p.u[1];
     let mut sum = 0u32;
     let place = |x: u32, i: u32| x as f32 + (i as f32 + 0.5) / block as f32;
