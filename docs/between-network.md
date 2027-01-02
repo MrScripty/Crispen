@@ -60,6 +60,10 @@ played no part while the network was made. Resolve is Studio 20.3.2.
 Fine detail is measured against the true picture, which has 1. On 36 other moments, by which
 the network was chosen, Speed Warp was also ahead by 0.1 dB.
 
+A classical method without learning, OpenCV's dense inverse search with both pictures mixed,
+comes to 33.8 dB here, as much as Speed Warp. It keeps less fine detail, 0.68, and mixing
+also averages noise away, which this measure rewards.
+
 Where it goes wrong:
 
 - Something large and close that crosses the picture very fast can break into blocks.
