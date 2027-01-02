@@ -170,8 +170,10 @@ crispen-rpc call get_exports
   either `{"kind": "picture", "path": "/skies/evening.exr"}` or a drawn one: `{"kind":
   "drawn", "cover": 0.6, "horizon": 0.55}`, with the `horizon` where it is in the picture. The
   node's other tools grade the new sky alone. Let the rest of the picture follow its light
-  with `match_color` and `match_light` of 0.3 to 0.6. If the camera moves, track a window on
-  something far away, turn the window off (`enabled`: false) and set `follow` to `window`.
+  with `match_color` and `match_light` of 0.3 to 0.6; with `match_near` at 1 each place follows
+  the sky closest to it, as below a low sun. If the camera moves, track a window on
+  something far away, turn the window off (`enabled`: false) and set `follow` to `window`;
+  `fit` makes a picture large enough for the whole movement.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

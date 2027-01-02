@@ -1119,6 +1119,72 @@ impl MaskSource for Middle {
     }
 }
 
+/// An outline that lies these parts of the picture away from all borders.
+struct Inset(usize);
+
+impl MaskSource for Inset {
+    fn mask(&self, _: &str, _: u32) -> Option<Mask> {
+        let n = mask::MASK_SIZE;
+        let on = |i: usize| (self.0..n - self.0).contains(&i);
+        let values: Vec<f32> = (0..n * n)
+            .map(|i| (on(i % n) && on(i / n)) as u8 as f32)
+            .collect();
+        Some(Mask::new(&values))
+    }
+}
+
+#[test]
+fn an_outline_that_almost_reaches_the_border_does_so() {
+    // The same color everywhere, so that the outline alone tells.
+    let src = Image::from_fn(1024, 1024, |_, _| [0.3, 0.35, 0.4, 1.0]);
+    let mut g = NodeGraph::default();
+    g.corrector_mut(1).unwrap().object.mask = "inset".into();
+    let matte = |by: usize| {
+        let rq = RenderRequest {
+            reach: &[],
+            graphs: &[&g],
+            luts: &LutLibrary::default(),
+            source_size: [1024, 1024],
+            output_size: [1024, 1024],
+            source_space: ColorSpace::SRGB,
+            timeline: ColorSpace::DAVINCI,
+            output: &OutputTransform::default(),
+            output_lut: None,
+            dead: &[],
+            lens: Lens::default(),
+            sizing: Sizing::default(),
+            stabilizer: None,
+            blanking: None,
+            mattes: &Default::default(),
+            masks: &Inset(by),
+            frame: 0,
+            view: View::Matte { graph: 0, node: 1 },
+            frames: 1,
+            keep_timeline: false,
+        };
+        cpu::render(&plan(&rq).unwrap(), &src)
+    };
+    let places = [
+        [0, 0],
+        [512, 0],
+        [512, 1023],
+        [0, 512],
+        [1023, 512],
+        [1023, 1023],
+    ];
+    for by in [0, 1, 2] {
+        let m = matte(by);
+        for [x, y] in places {
+            assert!(m.at(x, y)[0] > 0.99, "{by} {x} {y}: {:?}", m.at(x, y));
+        }
+    }
+    // What ends farther inside is an edge of the object.
+    let m = matte(12);
+    for [x, y] in places {
+        assert!(m.at(x, y)[0] < 0.01, "{x} {y}: {:?}", m.at(x, y));
+    }
+}
+
 #[test]
 fn what_is_found_in_reduced_pictures_stays_in_place() {
     // Neither size can be divided evenly by what tools reduce it by.
@@ -4556,6 +4622,96 @@ fn what_stands_before_a_sky_changes_as_its_light_does() {
     near(part(1.0, 1.0), [0.125, 0.0275, 0.05]);
     near(part(0.0, 1.0), [0.1 * luma / 0.4; 3]);
     near(part(1.0, 0.0), [0.5, 0.11, 0.2].map(|v| 0.1 * v / luma));
+}
+
+#[test]
+fn light_comes_from_the_sky_close_by() {
+    let src = Image::from_fn(320, 180, |_, y| {
+        let v = if y < 90 { 0.4 } else { 0.1 };
+        [v, v, v, 1.0]
+    });
+    // Bright and red on the left, dark on the right.
+    let sky = Image::from_fn(320, 180, |x, _| match x {
+        0..160 => [0.8, 0.4, 0.4, 1.0],
+        _ => [0.1, 0.1, 0.1, 1.0],
+    });
+    let render = |near: f32| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            c.windows = vec![upper_half()];
+            (c.sky.match_color, c.sky.match_light) = (1.0, 1.0);
+            c.sky.match_near = near;
+        });
+        with_sky(&g, &src, Some(&sky), 0, None).unwrap()
+    };
+    let whole = render(0.0);
+    assert!((whole.at(5, 100)[1] - whole.at(315, 100)[1]).abs() < 1e-4);
+    let near = render(1.0);
+    // At both sides the ground is what it would be under that part alone.
+    let (left, right) = (near.at(5, 100), near.at(315, 100));
+    for (got, want) in [(left, [0.2, 0.1, 0.1]), (right, [0.025; 3])] {
+        for c in 0..3 {
+            assert!((got[c] / want[c] - 1.0).abs() < 0.1, "{got:?} {want:?}");
+        }
+    }
+    // Between them it changes evenly, and the sky itself stays.
+    for x in 1..320 {
+        let (a, b) = (near.at(x - 1, 100)[1], near.at(x, 100)[1]);
+        assert!(b <= a + 1e-5 && a - b < 0.002, "{x}: {a} {b}");
+    }
+    assert!((near.at(5, 40)[0] - 0.8).abs() < 1e-3);
+    let half = render(0.5).at(315, 100)[1];
+    assert!(half > right[1] && half < whole.at(315, 100)[1]);
+}
+
+#[test]
+fn a_moving_sky_is_made_large_enough() {
+    let src = Image::from_fn(160, 90, |_, _| [0.3, 0.3, 0.3, 1.0]);
+    let sky = Image::from_fn(160, 90, |x, y| {
+        [x as f32 / 160.0, y as f32 / 90.0, 0.0, 1.0]
+    });
+    // The camera pans by a quarter of the width and tilts a little.
+    let path = (0..=10).map(|i| Pose {
+        dx: -0.04 * i as f32,
+        dy: 0.01 * i as f32,
+        ..Pose::STILL
+    });
+    let steady = Stabilizer {
+        enabled: false,
+        path: path.collect(),
+        ..Stabilizer::default()
+    };
+    let corners = |fit, angle| {
+        let g = edited(|c| {
+            picture_of_a_sky(c);
+            (c.sky.follow, c.sky.fit, c.sky.rotation) = (SkyFollow::Camera, fit, angle);
+        });
+        let (mut low, mut high) = ([1.0f32; 2], [0.0f32; 2]);
+        // How far the picture moves from one pixel to the next; mirrored it goes back.
+        let mut back = 0;
+        for frame in 0..=10 {
+            let o = with_sky(&g, &src, Some(&sky), frame, Some(&steady)).unwrap();
+            for y in [0, 89] {
+                for x in 0..160 {
+                    for c in 0..2 {
+                        low[c] = low[c].min(o.at(x, y)[c]);
+                        high[c] = high[c].max(o.at(x, y)[c]);
+                    }
+                    if x > 0 && o.at(x, y)[0] < o.at(x - 1, y)[0] - 1e-4 {
+                        back += 1;
+                    }
+                }
+            }
+        }
+        (low, high, back)
+    };
+    assert!(corners(false, 0.0).2 > 100);
+    // All of the width is used, and nothing is mirrored.
+    let (low, high, back) = corners(true, 0.0);
+    assert!(low[0] < 0.01 && high[0] > 0.98, "{low:?} {high:?}");
+    assert!(low[1] > 0.02 && high[1] < 0.97, "{low:?} {high:?}");
+    assert_eq!(back, 0);
+    assert_eq!(corners(true, 15.0).2, 0);
 }
 
 #[test]

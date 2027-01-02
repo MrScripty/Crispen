@@ -144,22 +144,37 @@ pub(super) fn share(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f
     ]
 }
 
-/// How much more light than the old sky the new one sends. Inputs: the mean of each. `f =
-/// [how much of the change in color, and of that in brightness]`.
-pub(super) fn gain(src: [&Image; 4], p: &Pass) -> [f32; 4] {
-    let (old, new) = (src[0].at(0, 0), src[1].at(0, 0));
+/// How much more light than the old sky the new one sends. Inputs: the mean of each, and
+/// what each is close by. `f = [how much of the change in color, and of that in brightness,
+/// how much of both comes from close by]`.
+pub(super) fn gain(src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f32; 4] {
+    let whole = [src[0].at(0, 0), src[1].at(0, 0)];
+    let far = change(whole, p.f[0], p.f[1]);
+    if p.f[2] <= 0.0 {
+        return [far[0], far[1], far[2], 1.0];
+    }
+    // Where no sky is close, it is the whole sky that counts.
+    let near = [0, 1].map(|i| {
+        let (near, all) = (src[i + 2].at(x, y), whole[i]);
+        std::array::from_fn(|c| near[c] + 0.02 * all[c])
+    });
+    let near = change(near, p.f[0], p.f[1]);
+    let [r, g, b] = std::array::from_fn(|c| far[c].powf(1.0 - p.f[2]) * near[c].powf(p.f[2]));
+    [r, g, b, 1.0]
+}
+
+/// The gain from one light to another, both times their weight.
+fn change([old, new]: [[f32; 4]; 2], color: f32, light: f32) -> Rgb {
     if old[3] < 1e-6 || new[3] < 1e-6 {
-        return [1.0; 4];
+        return [1.0; 3];
     }
     let [old, new] = [old, new].map(|m| rgb(m).map(|v| (v / m[3]).max(1e-4)));
     let sum = |v: Rgb| crate::math::dot(LUMA, v).max(1e-4);
     let whole = (sum(new) / sum(old)).clamp(1.0 / 16.0, 16.0);
-    let g = std::array::from_fn(|c| {
+    std::array::from_fn(|c| {
         let each = (new[c] / old[c] / whole).clamp(0.25, 4.0);
-        each.powf(p.f[0]) * whole.powf(p.f[1])
-    });
-    let [r, g, b] = g;
-    [r, g, b, 1.0]
+        each.powf(color) * whole.powf(light)
+    })
 }
 
 /// The new sky behind what stands before it. At a half covered edge, the old sky's light is
@@ -177,7 +192,10 @@ pub(super) fn join(q: Params, src: [&Image; 4], p: &Pass, x: u32, y: u32) -> [f3
         (y as f32 + 0.5) * src[2].height as f32 / size[1],
     );
     let gain = if p.u[1] != 0 {
-        src[3].at(0, 0)
+        src[3].bilinear(
+            (x as f32 + 0.5) * src[3].width as f32 / size[0],
+            (y as f32 + 0.5) * src[3].height as f32 / size[1],
+        )
     } else {
         [1.0; 4]
     };

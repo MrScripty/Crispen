@@ -2411,17 +2411,28 @@ fn sky_share(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(light, 1.0) * weight);
 }
 
-@compute @workgroup_size(1)
-fn sky_gain(@builtin(global_invocation_id) id: vec3<u32>) {
-    if outside(id) { return; }
-    let before = textureLoad(t0, vec2<i32>(0), 0);
-    let after = textureLoad(t1, vec2<i32>(0), 0);
-    if before.a < 1e-6 || after.a < 1e-6 { put(id, vec4<f32>(1.0)); return; }
+fn sky_change(before: vec4<f32>, after: vec4<f32>) -> vec3<f32> {
+    if before.a < 1e-6 || after.a < 1e-6 { return vec3<f32>(1.0); }
     let old = max(before.rgb / before.a, vec3<f32>(1e-4));
     let new_light = max(after.rgb / after.a, vec3<f32>(1e-4));
     let whole = clamp(max(dot(LUMA, new_light), 1e-4) / max(dot(LUMA, old), 1e-4), 0.0625, 16.0);
     let each = clamp(new_light / old / whole, vec3<f32>(0.25), vec3<f32>(4.0));
-    put(id, vec4<f32>(pow(each, vec3<f32>(A.f0.x)) * pow(whole, A.f0.y), 1.0));
+    return pow(each, vec3<f32>(A.f0.x)) * pow(whole, A.f0.y);
+}
+
+@compute @workgroup_size(8, 8)
+fn sky_gain(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let p = vec2<i32>(id.xy);
+    let before = textureLoad(t0, vec2<i32>(0), 0);
+    let after = textureLoad(t1, vec2<i32>(0), 0);
+    let far = sky_change(before, after);
+    if A.f0.z <= 0.0 { put(id, vec4<f32>(far, 1.0)); return; }
+    let near = sky_change(
+        textureLoad(t2, p, 0) + 0.02 * before,
+        textureLoad(t3, p, 0) + 0.02 * after,
+    );
+    put(id, vec4<f32>(pow(far, vec3<f32>(1.0 - A.f0.z)) * pow(near, vec3<f32>(A.f0.z)), 1.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -2442,7 +2453,7 @@ fn sky_join(@builtin(global_invocation_id) id: vec3<u32>) {
         let dark = max(front, vec3<f32>(0.0));
         front = select(front, mix(front, clamp(clean, vec3<f32>(0.0), dark), A.f0.x), front > vec3<f32>(0.0));
     }
-    if A.u0.y != 0u { front *= textureLoad(t3, vec2<i32>(0), 0).rgb; }
+    if A.u0.y != 0u { front *= soft(t3, id).rgb; }
     put(id, vec4<f32>(encode(timeline, front * (1.0 - shares) + over * shares), sky.a));
 }
 

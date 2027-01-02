@@ -1306,7 +1306,11 @@ impl<'a> Builder<'a> {
 
     /// Framing of the frame being processed.
     fn framing(&self) -> Framing {
-        let at = self.rq.stabilizer.map_or(0, |s| s.index(self.frame));
+        self.framing_at(self.rq.stabilizer.map_or(0, |s| s.index(self.frame)))
+    }
+
+    /// Framing of a place on the stabilizer's path.
+    fn framing_at(&self, at: usize) -> Framing {
         Framing {
             steady: self.steady.get(at).copied().unwrap_or(Pose::STILL),
             sizing: self.rq.sizing,
@@ -1409,6 +1413,7 @@ impl<'a> Builder<'a> {
         };
         let at = self.params.len();
         self.params.extend(mask.values());
+        reach_border(&mut self.params[at..]);
         let k = self.object_matte(at as u32, o.hair);
         let k = self.refine_matte(k, o.shrink_grow, o.blur);
         let k = self.fit_to_source(k, o.post_filter);
@@ -2343,20 +2348,21 @@ impl<'a> Builder<'a> {
         Ok((texture, info))
     }
 
-    /// From pixels to where they are in the sky, in picture heights from its middle. It
-    /// moves with a tracked window or with the camera.
-    fn sky_place(&self, c: &Corrector) -> Mat3 {
+    /// From pixels to where they were before the scene moved, in picture heights from the
+    /// middle. It moves with a tracked window or with the camera. `at` is a frame of the
+    /// window's track, or a place on the stabilizer's path.
+    fn sky_world(&self, c: &Corrector, at: u32) -> Mat3 {
         let [w, h] = self.size().map(|n| n as f64);
         let own = [
             [1.0 / h, 0.0, -0.5 * w / h],
             [0.0, 1.0 / h, -0.5],
             [0.0, 0.0, 1.0],
         ];
-        let world = match c.sky.follow {
+        match c.sky.follow {
             SkyFollow::Still => own,
             SkyFollow::Window => {
                 let window = c.windows.iter().find(|w| !w.track.is_empty());
-                let sample = window.and_then(|w| Some((w, w.track_at(self.frame)?)));
+                let sample = window.and_then(|w| Some((w, w.track_at(at)?)));
                 let Some((window, t)) = sample else {
                     return own;
                 };
@@ -2373,7 +2379,7 @@ impl<'a> Builder<'a> {
             SkyFollow::Camera => {
                 let pose = self.rq.stabilizer.and_then(|s| {
                     let first = s.path.first()?;
-                    Some(first.inverse().then(s.path.get(s.index(self.frame))?))
+                    Some(first.inverse().then(s.path.get(at as usize)?))
                 });
                 let Some(pose) = pose else { return own };
                 let source = self.rq.source_size;
@@ -2382,7 +2388,8 @@ impl<'a> Builder<'a> {
                     let [a, b, x, c, d, y] = m.map(f64::from);
                     [[a, b, x], [c, d, y], [0.0, 0.0, 1.0]]
                 };
-                let [a, b, x, c, d, y, _] = self.framing().placement(source, self.size());
+                let framing = self.framing_at(at as usize);
+                let [a, b, x, c, d, y, _] = framing.placement(source, self.size());
                 let seen = whole([a, b, x, c, d, y]);
                 let back = whole(pose.inverse().matrix(size));
                 let [w, h] = size.map(f64::from);
@@ -2393,16 +2400,70 @@ impl<'a> Builder<'a> {
                 ];
                 math::mul(&middle, &math::mul(&back, &seen))
             }
+        }
+    }
+
+    /// The part of the sky, turned as `turn` says, that is seen in any frame: its middle
+    /// and half its size.
+    fn sky_seen(&self, c: &Corrector, turn: &Mat3) -> [[f64; 2]; 2] {
+        let track = c.windows.iter().find(|w| !w.track.is_empty());
+        let all: Vec<u32> = match c.sky.follow {
+            SkyFollow::Still => vec![0],
+            SkyFollow::Window => {
+                track.map_or(vec![0], |w| w.track.iter().map(|s| s.frame).collect())
+            }
+            SkyFollow::Camera => {
+                let n = self.rq.stabilizer.map_or(1, |s| s.path.len().max(1));
+                (0..n as u32).collect()
+            }
         };
+        let [w, h] = self.size().map(|n| n as f64);
+        let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for at in all {
+            let m = math::mul(turn, &self.sky_world(c, at));
+            for [x, y] in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+                let [u, v, d] = [0, 1, 2].map(|i| m[i][0] * x + m[i][1] * y + m[i][2]);
+                // A plane that is seen from its side reaches far away.
+                let d = d.max(0.05);
+                for (i, v) in [u / d, v / d].into_iter().enumerate() {
+                    (low[i], high[i]) = (low[i].min(v), high[i].max(v));
+                }
+            }
+        }
+        let of = |f: fn(f64, f64) -> f64| [0, 1].map(|i| f(low[i], high[i]));
+        [of(|a, b| 0.5 * (a + b)), of(|a, b| 0.5 * (b - a))]
+    }
+
+    /// From pixels to where they are in the sky, in picture heights from its middle. A
+    /// picture of a sky reaches as far as `half` from there.
+    fn sky_place(&self, c: &Corrector, half: Option<[f64; 2]>) -> Mat3 {
+        let [w, h] = self.size().map(|n| n as f64);
+        let at = match (c.sky.follow, self.rq.stabilizer) {
+            (SkyFollow::Camera, Some(s)) => s.index(self.frame) as u32,
+            _ => self.frame,
+        };
+        let world = self.sky_world(c, at);
         let s = &c.sky;
         let (sin, cos) = f64::from(s.rotation).to_radians().sin_cos();
-        let k = 1.0 / f64::from(s.zoom.clamp(0.01, 100.0));
-        let flip = if s.flip { -k } else { k };
+        let flip = if s.flip { -1.0 } else { 1.0 };
         let turn = [
             [cos * flip, sin * flip, 0.0],
-            [-sin * k, cos * k, 0.0],
+            [-sin, cos, 0.0],
             [0.0, 0.0, 1.0],
         ];
+        let mut k = 1.0 / f64::from(s.zoom.clamp(0.01, 100.0));
+        let mut middle = [0.0; 2];
+        if let Some(half) = half.filter(|_| s.fit) {
+            let (at, seen) = self.sky_seen(c, &turn).into();
+            middle = at;
+            k *= (half[0] / seen[0]).min(half[1] / seen[1]);
+        }
+        let fit = [
+            [k, 0.0, -k * middle[0]],
+            [0.0, k, -k * middle[1]],
+            [0.0, 0.0, 1.0],
+        ];
+        let turn = math::mul(&fit, &turn);
         let [x, y] = [f64::from(s.pan) * w / h, f64::from(s.tilt)];
         let moved = [[1.0, 0.0, -x], [0.0, 1.0, -y], [0.0, 0.0, 1.0]];
         math::mul(&math::mul(&turn, &moved), &world)
@@ -2411,7 +2472,6 @@ impl<'a> Builder<'a> {
     /// The sky that takes the place of a node's picture, in the timeline's encoding.
     fn sky(&mut self, c: &Corrector, node: usize) -> Result<TexId, PlanError> {
         let (s, size, tl) = (&c.sky, self.size(), self.rq.timeline);
-        let place = self.sky_place(c);
         let [w, h] = size.map(|n| n as f64);
         if s.kind == SkyKind::Picture {
             let (texture, info) = self.file_frame(s.file(), s.delay)?;
@@ -2419,6 +2479,7 @@ impl<'a> Builder<'a> {
             // As large as it must be to cover the frame.
             let k = ih.min(iw * h / w);
             let on = [[k, 0.0, 0.5 * iw], [0.0, k, 0.5 * ih], [0.0, 0.0, 1.0]];
+            let place = self.sky_place(c, Some([0.5 * iw / k, 0.5 * ih / k]));
             let m = math::mul(&on, &place);
             let at = self.block(sky::LEN);
             self.put_matrix(at + sky::PLACE, &m);
@@ -2427,6 +2488,7 @@ impl<'a> Builder<'a> {
             let u = [at as u32, space as u32];
             return Ok(self.pass(Op::SkyPicture, &[texture], size, &u, &[shrink]));
         }
+        let place = self.sky_place(c, None);
         let to = math::to_f32(&Gamut::Rec709.convert_to(tl.gamut));
         let light = |c: [f32; 3]| math::apply(&to, c);
         let at = self.block(sky::LEN);
@@ -2486,9 +2548,19 @@ impl<'a> Builder<'a> {
             }
             if adapts {
                 let new = self.pass(Op::SkyShare, &[sky, sky], size, &[node], &[]);
-                let means = [self.mean(light), self.mean(new)];
-                let f = [s.match_color, s.match_light].map(|v| v.clamp(0.0, 1.0));
-                gain = Some(self.pass(Op::SkyGain, &means, [1, 1], &[], &f));
+                let [old, new_mean] = [self.mean(light), self.mean(new)];
+                let f = [s.match_color, s.match_light, s.match_near].map(|v| v.clamp(0.0, 1.0));
+                let near = if f[2] > 0.0 {
+                    [light, new].map(|t| {
+                        let (small, sigma) = self.reduced(t, self.pixels(0.25).max(1.0));
+                        self.mean_of(small, sigma, 0)
+                    })
+                } else {
+                    [old, new_mean]
+                };
+                let size = self.textures[near[0]];
+                let inputs = [old, new_mean, near[0], near[1]];
+                gain = Some(self.pass(Op::SkyGain, &inputs, size, &[], &f));
             }
         }
         let ids = [picture, sky, old, gain.unwrap_or(picture)];
@@ -4874,6 +4946,25 @@ fn slice_at(s: &ColorSlice, hue: f32) -> [f32; 5] {
         }
     }
     of(vectors[0])
+}
+
+/// The network often leaves out the last cells before the picture's border, where an object
+/// goes on beyond it. They get what is next to them.
+fn reach_border(outline: &mut [f32]) {
+    const DEEP: usize = 2;
+    let n = MASK_SIZE;
+    if outline.len() != n * n {
+        return;
+    }
+    for (along, across) in [(1, n), (n, 1)] {
+        for i in (0..n).map(|i| i * along) {
+            for k in 0..DEEP {
+                let (first, last) = (i + k * across, i + (n - 1 - k) * across);
+                outline[first] = outline[first].max(outline[i + DEEP * across]);
+                outline[last] = outline[last].max(outline[i + (n - 1 - DEEP) * across]);
+            }
+        }
+    }
 }
 
 /// Catmull–Rom surface through the values of a grid.

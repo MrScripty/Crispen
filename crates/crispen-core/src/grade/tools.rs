@@ -2854,6 +2854,9 @@ params! {
         rotation: f32 = 0.0,
         flip: bool = false,
         follow: SkyFollow = SkyFollow::Still,
+        /// Makes the picture of a moving sky just large enough, and places it so that none
+        /// of its edges is ever seen. Pan, tilt and zoom come on top.
+        fit: bool = false,
 
         /// Of a drawn sky, high above and close to the horizon, as Rec.709 light: 1 is
         /// white paper.
@@ -2894,6 +2897,9 @@ params! {
         /// as the sky does.
         match_color: f32 = 0.0,
         match_light: f32 = 0.0,
+        /// 0..1, how much of that comes from the sky close by, so that a place below a
+        /// bright part gets brighter than others, and not from the whole sky.
+        match_near: f32 = 0.0,
     }
 }
 
