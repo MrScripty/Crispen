@@ -309,7 +309,7 @@ methods! {
     };
     /// Remove a clip from the project. The file on disk is not touched.
     edit remove_clip(ClipOnly) = |s, p| { s.remove_clip(p.clip)?; ok() };
-    /// Change a clip's name, input color space, group, used frames, framing, lens correction or raw development. Sizing fields are pan and tilt (fractions of the frame), zoom, rotation (degrees), flip_x and flip_y. `raw` develops Blackmagic RAW differently: kelvin, tint, exposure (stops), iso and highlight_recovery; null returns a field to what the camera recorded. `placement` says how the clip sits among others in a joined export: speed (frames of the file per frame of the edit, below 0 backwards), and in frames gap (black before it), dissolve (out of the clip before) and fade_out (to black after it). `stabilizer` sets how a clip that `stabilize_clip` analyzed is steadied.
+    /// Change a clip's name, input color space, group, used frames, framing, lens correction or raw development. Sizing fields are pan and tilt (fractions of the frame), zoom, rotation (degrees), flip_x and flip_y. `raw` develops Blackmagic RAW differently: kelvin, tint, exposure (stops), iso and highlight_recovery; null returns a field to what the camera recorded. `placement` says how the clip sits among others in a joined export: speed (frames of the file per frame of the edit, below 0 backwards), between (what to show between two frames of the file: `nearest` repeats them, `blend` shows both, `motion` makes new ones in which things are on their way, best for slow motion), and in frames gap (black before it), dissolve (out of the clip before) and fade_out (to black after it). `stabilizer` sets how a clip that `stabilize_clip` analyzed is steadied.
     edit update_clip(UpdateClip) = update_clip;
     /// Find dead and stuck pixels of the camera, which show the same in every frame, and cover them before anything else is done to the picture. Keeps those that are already covered; `found` counts the new ones. Works only if the camera moves. The clip's `dead_pixels` list them, and `update_clip` can copy them to other clips of the same camera.
     edit find_dead_pixels(ClipOnly) = |s, p| {
@@ -416,7 +416,7 @@ methods! {
         }
         data(out)
     };
-    /// Change parameters of a corrector or effect node. `params` is a partial object merged into the node, for example `{"primaries": {"contrast": 1.15, "gain": {"r": 1.05}}, "curves": {"master": [[0,0],[0.5,0.55],[1,1]]}}`. Lists are replaced whole. Unknown names and values out of range are refused and leave the node unchanged. In the empty grade of a group or timeline this adds node 1. With `frame`, changed parameters that have keyframes are keyed there; without it, keyframes go on hiding the new value.
+    /// Change parameters of a corrector or effect node. `params` is a partial object merged into the node, for example `{"primaries": {"contrast": 1.15, "gain": {"r": 1.05}}, "curves": {"master": [[0,0],[0.5,0.55],[1,1]]}}`. Lists are replaced whole. Unknown names and values out of range are refused and leave the node unchanged. With `frame`, changed parameters that have keyframes are keyed there; without it, keyframes go on hiding the new value.
     edit adjust_node(AdjustNode) = |s, p| {
         let t = target(p.clip, p.scope);
         let params = Value::Object(p.params);
@@ -547,6 +547,25 @@ methods! {
 
     /// See a frame as an image. `view` is `final`, `ungraded`, or for one node: `node` (its output), `matte` (its key in grey) or `highlight` (what it affects). `compare` puts the ungraded frame on the left. `region` [x, y, width, height] in fractions zooms in. HDR and scene-referred outputs are shown rendered for sRGB. `false_color` shows brightness as colors instead: `exposure` counts stops of light in the scene from middle grey, `levels` percent of the output; the answer's `false_color.bands` tell what each color means and the `share` of the picture that has it. With view `ungraded`, `exposure` tells how the shot was exposed.
     read view_frame(ViewFrame) = view_frame;
+    /// See a frame of the edit: clips one after another with their `placement`, so with changed speeds, new frames between those of the file, gaps, dissolves and fades, as `start_export` with `followed_by` writes them. `frame` counts from the start of the edit. The answer tells its `length` and `fps`, and the `clip` and `clip_frame` that play there.
+    read view_edit(ViewEdit) = |s, p| {
+        let clips = match p.clips.is_empty() {
+            true => s.project().clips.iter().map(|c| c.id).collect(),
+            false => p.clips,
+        };
+        let film = s.film(&clips)?;
+        if p.frame >= film.length() {
+            return Err(invalid(format!("the edit has frames 0 to {}", film.length() - 1)));
+        }
+        let (o, space) = preview_options(s, FrameView::Final, p.max_size);
+        let f = s.render_film(&film, p.frame, &o)?;
+        let (clip, clip_frame) = film.at(p.frame).unzip();
+        let facts = json!({
+            "frame": p.frame, "length": film.length(), "fps": film.fps(),
+            "clip": clip, "clip_frame": clip_frame, "revision": s.revision(),
+        });
+        encode_frame(s, &f, p.format, space, facts)
+    };
     /// Exposure and color statistics of the finished frame per channel (red, green, blue, luma): percentiles, clipping, the direction and strength of any color cast, and the share of pixels with colors `outside` of Rec.709 and P3.
     read measure_frame(FrameOnly) = |s, p| {
         let f = s.render(p.clip, p.frame, &FrameOptions::fit(1920, 1920))?;
@@ -765,7 +784,7 @@ methods! {
             .or_else(|_| parse::<StillFormat>(p.format.into()).map(ExportFormat::Still))?;
         let burn_in = p.burn_in.map(|b| parse(b.into())).transpose()?.unwrap_or_default();
         let job = s.start_export(ExportRequest {
-            burn_in,
+            burn_in, at_speed: p.at_speed,
             clip: p.clip, followed_by: p.followed_by, path: p.path, format, range: p.range, output: None,
             fit: p.max_size.map(|m| [m, m]), eyes: eyes(p.eyes)?, overwrite: p.overwrite,
             light: match (p.light_level, p.measure_light) {
@@ -1044,7 +1063,7 @@ params! {
         /// First and last frame used, inclusive. An empty list uses the whole
         /// file. Frame numbers always count from the start of the file.
         range: Option<Vec<u32>>,
-        /// Partial placement: `speed`, `gap`, `dissolve` and `fade_out`.
+        /// Partial placement: `speed`, `between`, `gap`, `dissolve` and `fade_out`.
         placement: Option<Map<String, Value>>,
         /// Partial camera raw settings for Blackmagic RAW: `kelvin`, `tint`,
         /// `exposure` in stops, `iso` and `highlight_recovery`. Null goes back
@@ -1175,6 +1194,14 @@ params! {
         region: Option<[f32; 4]>,
         #[serde(default)] format: PictureFormat,
         false_color: Option<Bands>,
+    }
+    ViewEdit {
+        /// In this order; default all clips of the project.
+        #[serde(default)] clips: Vec<u32>,
+        #[serde(default)] frame: u32,
+        /// Longest side in pixels, 16 to 4096; default 1024.
+        max_size: Option<u32>,
+        #[serde(default)] format: PictureFormat,
     }
     FrameOnly { clip: u32, #[serde(default)] frame: u32, }
     ViewScope { clip: u32, #[serde(default)] frame: u32, scope_kind: Plot, }
@@ -1311,6 +1338,10 @@ params! {
         /// size. Sound comes from clips that play at their natural speed.
         #[serde(default)]
         followed_by: Vec<u32>,
+        /// Play a single clip at the speed in its `placement` too. `range` counts the
+        /// file's frames.
+        #[serde(default)]
+        at_speed: bool,
         /// First and last frame, inclusive. By default all that the clip uses.
         range: Option<[u32; 2]>,
         max_size: Option<u32>,

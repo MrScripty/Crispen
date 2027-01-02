@@ -140,39 +140,6 @@ fn false_color_tells_how_a_shot_is_exposed() {
 }
 
 #[test]
-fn the_first_change_of_an_empty_grade_adds_its_node() {
-    let r = Running::start("first-node");
-    let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
-    r.ok("update_clip", json!({"clip": clip, "group": "day"}));
-    let grey = |scope: &str, node: u32| {
-        json!({"clip": clip, "scope": scope, "node": node,
-            "params": {"primaries": {"saturation": 0.0}}})
-    };
-    let nodes = |scope: &str| {
-        let grade = r.ok("get_grade", json!({"clip": clip, "scope": scope}));
-        grade["nodes"].as_array().unwrap().len()
-    };
-    for scope in ["group-pre", "group-post", "timeline"] {
-        assert_eq!(nodes(scope), 0);
-        // Another node is a mistake, and so is a value that is refused.
-        let e = r.err("adjust_node", grey(scope, 2));
-        assert!(e.message.contains("no nodes yet"), "{}", e.message);
-        let mut wrong = grey(scope, 1);
-        wrong["params"]["primaries"]["saturation"] = json!(-50.0);
-        let e = r.err("adjust_node", wrong);
-        assert!(e.message.contains("saturation"), "{}", e.message);
-        assert_eq!(nodes(scope), 0);
-        r.ok("adjust_node", grey(scope, 1));
-        assert_eq!(nodes(scope), 1);
-        let p = decode(&r.dir, &r.ok("view_frame", json!({"clip": clip}))).at(50, 50);
-        assert!((p[0] - p[1]).abs() < 0.02, "{scope}: {p:?}");
-        // One step back takes the node away again.
-        r.ok("undo", json!({}));
-        assert_eq!(nodes(scope), 0);
-    }
-}
-
-#[test]
 fn an_agent_can_load_view_adjust_and_export() {
     let r = Running::start("flow");
     let clip = r.ok("import_media", json!({"path": r.picture()}))["clip"].clone();
@@ -433,8 +400,12 @@ fn an_agent_can_load_view_adjust_and_export() {
     let new = &cut["clips"][0]["clip"];
     let traced = r.ok("color_trace", json!({"path": old, "clips": [new]}));
     assert_eq!(&traced["matched"][0]["clip"], new, "{traced}");
-    let placed = json!({"clip": new, "placement": {"speed": 0.25, "gap": 2, "fade_out": 2}});
+    let placed = json!({"clip": new, "placement": {"speed": 0.25, "gap": 2, "fade_out": 2, "between": "motion"}});
     assert_eq!(r.ok("update_clip", placed)["placement"]["dissolve"], 0);
+    r.err(
+        "update_clip",
+        json!({"clip": new, "placement": {"between": "magic"}}),
+    );
     r.err(
         "update_clip",
         json!({"clip": new, "placement": {"speed": 0}}),
@@ -443,6 +414,16 @@ fn an_agent_can_load_view_adjust_and_export() {
     r.ok("set_frame_rate", json!({"fps": 25}));
     let joined = json!({"clip": new, "followed_by": [clip], "path": r.dir.join("all.####.png"), "format": "png8"});
     assert_eq!(r.ok("start_export", joined)["total"], 2 + 4 + 1);
+    let edit = |frame: u32| json!({"clips": [new, clip], "frame": frame, "max_size": 64});
+    let gap = r.ok("view_edit", edit(0));
+    assert_eq!((&gap["length"], &gap["fps"]), (&json!(7), &json!(25.0)));
+    assert_eq!(
+        (&gap["clip"], decode(&r.dir, &gap).at(20, 20)[0]),
+        (&json!(null), 0.0)
+    );
+    assert_eq!(&r.ok("view_edit", edit(5))["clip"], new);
+    assert_eq!(r.ok("view_edit", edit(6))["clip"], json!(clip));
+    r.err("view_edit", edit(7));
     let with = |burn_in: serde_json::Value| json!({"clip": clip, "path": r.dir.join("burn.####.png"), "format": "png8", "burn_in": burn_in});
     for wrong in [
         json!({"texts": [{"text": "{name}"}]}),

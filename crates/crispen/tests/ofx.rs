@@ -146,6 +146,7 @@ fn a_sequence_export_runs_effects_on_its_own_thread() {
             eyes: Eyes::default(),
             light: LightInfo::Unknown,
             burn_in: BurnIn::default(),
+            at_speed: false,
             overwrite: false,
         })
         .unwrap();

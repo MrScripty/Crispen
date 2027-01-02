@@ -582,7 +582,7 @@ impl Unet {
 }
 
 /// The shader that tells where a value lies.
-fn place(border: usize) -> String {
+pub(crate) fn place(border: usize) -> String {
     let place = include_str!("../shaders/denoise_place.wgsl");
     format!("const FOR_UNITS: bool = {};\n{place}", border > 0)
 }

@@ -14,6 +14,7 @@ use crispen_core::spare;
 use crispen_core::yuv::YuvFormat;
 use rayon::prelude::*;
 
+use crate::between::{Between, Gap};
 use crate::context::{Context, GpuError};
 use crate::edges::EdgeNetwork;
 use crate::prores::ProRes;
@@ -168,6 +169,7 @@ pub(crate) struct Pipelines {
     prores: OnceLock<ProRes>,
     lay_over: OnceLock<wgpu::ComputePipeline>,
     edges: Mutex<Option<Arc<EdgeNetwork>>>,
+    between: Mutex<Option<Arc<Between>>>,
 }
 
 impl Pipelines {
@@ -279,11 +281,20 @@ impl Pipelines {
             prores: OnceLock::new(),
             lay_over: OnceLock::new(),
             edges: Mutex::default(),
+            between: Mutex::default(),
             image_layout,
             scope_layout,
             pack_layout,
             yuv_layout,
         }
+    }
+
+    fn between(&self, ctx: &Context) -> Result<Arc<Between>, GpuError> {
+        let mut between = self.between.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(match &*between {
+            Some(b) => b.clone(),
+            None => between.insert(Arc::new(Between::new(ctx)?)).clone(),
+        })
     }
 
     /// The network for fine edges, made when it is first needed.
@@ -699,6 +710,16 @@ impl Renderer {
         let t = Arc::new(Target { texture, view });
         pool.push(t.clone());
         t
+    }
+
+    /// A frame to write to, with anything in it.
+    #[cfg(test)]
+    pub(crate) fn blank(&self, [width, height]: [u32; 2]) -> Frame {
+        Frame {
+            target: self.target([width, height]),
+            width,
+            height,
+        }
     }
 
     /// Submit a plan that needs one frame and no effects.
@@ -1318,6 +1339,72 @@ impl Renderer {
     /// Wait for a frame and copy it back as 16-bit RGBA.
     pub fn read_rgba16(&self, frame: &Frame) -> Result<Vec<u16>, GpuError> {
         self.watched(|| self.quantized(frame, 16, |b| copied(bytemuck::cast_slice(b))))
+    }
+
+    /// What lies between two frames of the same size, `moment` of the way from the first to
+    /// the last, with everything on its way. `light` says that the values are light and not
+    /// codes.
+    pub fn between(
+        &self,
+        frames: [&Frame; 2],
+        moment: f32,
+        light: bool,
+    ) -> Result<Frame, GpuError> {
+        self.gap(frames, moment, light, |b, gap| b.run(&self.ctx, gap))
+    }
+
+    /// Two frames of the same size that show through each other: the first alone at 0, the
+    /// last at 1. `limited` ones end at black and white before.
+    pub fn blend(
+        &self,
+        frames: [&Frame; 2],
+        moment: f32,
+        limited: bool,
+    ) -> Result<Frame, GpuError> {
+        self.gap(frames, moment, false, |b, gap| {
+            b.blend(&self.ctx, gap, limited);
+            Ok(())
+        })
+    }
+
+    fn gap(
+        &self,
+        [first, last]: [&Frame; 2],
+        moment: f32,
+        light: bool,
+        fill: impl FnOnce(&Between, &Gap) -> Result<(), GpuError>,
+    ) -> Result<Frame, GpuError> {
+        let size = [first.width, first.height];
+        if size != [last.width, last.height] {
+            return Err(GpuError::BadPixels);
+        }
+        self.watched(|| {
+            let target = self.target(size);
+            let gap = Gap {
+                first: first.view(),
+                last: last.view(),
+                size,
+                moment,
+                light,
+                to: &target.view,
+            };
+            fill(&*self.ctx.pipelines.between(&self.ctx)?, &gap)?;
+            Ok(Frame { target, ..*first })
+        })
+    }
+
+    pub fn black(&self, [width, height]: [u32; 2]) -> Result<Frame, GpuError> {
+        self.check_size([width, height])?;
+        self.watched(|| {
+            let target = self.target([width, height]);
+            let between = self.ctx.pipelines.between(&self.ctx)?;
+            between.black(&self.ctx, [width, height], &target.view);
+            Ok(Frame {
+                target,
+                width,
+                height,
+            })
+        })
     }
 
     /// The frame with small pictures over it, each with the place of its upper left corner.

@@ -176,6 +176,11 @@ impl Effects {
         self.unfinished
     }
 
+    /// Say that what was put together from several pictures lacks effects.
+    pub fn lacks_some(&mut self) {
+        self.unfinished = true;
+    }
+
     pub fn busy(&self) -> bool {
         self.running.as_ref().is_some_and(|r| !r.is_finished())
     }

@@ -41,14 +41,6 @@ pub enum NodePlacement {
     SplitterCombiner,
 }
 
-/// The grades of groups and of the timeline have no nodes at first. Whoever changes the
-/// first one gets it.
-fn start(g: &mut NodeGraph, node: NodeId) {
-    if g.nodes.is_empty() && node == 1 {
-        g.append(Corrector::default());
-    }
-}
-
 fn place(
     g: &mut NodeGraph,
     beside: NodeId,
@@ -562,9 +554,7 @@ impl Session {
         f: impl FnOnce(&mut Corrector),
     ) -> Result<()> {
         self.edit(merge, |p| {
-            let graph = &mut p.grade_mut(t)?.graph;
-            start(graph, node);
-            f(graph.corrector_mut(node)?);
+            f(p.grade_mut(t)?.graph.corrector_mut(node)?);
             Ok(())
         })
     }
@@ -603,12 +593,10 @@ impl Session {
         frame: Option<u32>,
         merge: Option<&str>,
     ) -> Result<()> {
-        let mut graph = self.project.grade(t)?.graph.clone();
-        start(&mut graph, node);
-        if graph.node(node)?.effect().is_some() {
+        if self.project.grade(t)?.graph.node(node)?.effect().is_some() {
             return self.set_effect_params(t, node, patch, frame, merge);
         }
-        let mut next = graph.corrector(node)?.clone();
+        let mut next = self.project.grade(t)?.graph.corrector(node)?.clone();
         let (before, skies) = (next.matte.file(), next.sky.file());
         merge_params(&mut next, patch)?;
         let file = next.matte.file();
@@ -620,9 +608,7 @@ impl Session {
             self.engine.info(Path::new(&sky.path))?;
         }
         self.edit(merge, |p| {
-            let grade = p.grade_mut(t)?;
-            start(&mut grade.graph, node);
-            grade.change_node(node, frame, |kind| {
+            p.grade_mut(t)?.change_node(node, frame, |kind| {
                 if let NodeKind::Corrector { corrector } = kind {
                     merge_params(corrector, patch)?;
                 }

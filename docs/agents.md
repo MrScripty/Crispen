@@ -68,7 +68,7 @@ crispen-rpc call get_exports
 - `match_clip` brings a shot close to another one. Pick frames that show the same
   things; where they differ much it changes little, so finish by eye. For a look over
   several shots, put them in a group (`update_clip`) and grade with `scope`
-  `group_post`. A group's grade starts without nodes; changing node 1 adds it.
+  `group_post`; a group's grade starts without nodes, so call `add_node` first.
 - `make_compound` folds nodes that belong together, such as all for the skin, into
   one with a name. `update_compound` turns all of them off to compare.
 - `save_grade` keeps a look under a name for every project, `list_grades` and
@@ -236,7 +236,9 @@ crispen-rpc call get_exports
   to look again.
 - `import_edit` turns an EDL, AAF or Final Cut XML into trimmed clips; read `missing`
   and `notes` in its answer. `placement` in `update_clip` holds a clip's speed,
-  gap and dissolve, which count in a joined export. `color_trace` brings the grades of the same shots from another
+  gap and dissolve, which count in a joined export. With `between` set to `motion`, slow
+  clips get new frames in which things are on their way; `start_export` with `at_speed`
+  does that for a single clip. `view_edit` shows any frame of the edit before. `color_trace` brings the grades of the same shots from another
   project file. Frame numbers always count from the start of the file, also in
   trimmed clips, whose used frames `range` shows.
 - `pick_black_point`, `pick_white_point` and `pick_white` (neutral) set a node

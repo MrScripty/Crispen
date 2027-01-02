@@ -1,5 +1,6 @@
 //! Clips one after another, as a joined export plays them.
 
+use crispen_core::edit::Between;
 use serde::{Deserialize, Serialize};
 
 use crate::project::ClipId;
@@ -12,6 +13,7 @@ use crate::{Error, Result};
 pub struct Placement {
     /// Frames of the file for each frame of the edit; below 0 it plays backwards.
     pub speed: f64,
+    pub between: Between,
     /// Frames of black before it.
     pub gap: u32,
     /// Frames over which it appears out of the clip before, or out of black after
@@ -26,6 +28,7 @@ impl Default for Placement {
     fn default() -> Self {
         Self {
             speed: 1.0,
+            between: Between::Nearest,
             gap: 0,
             dissolve: 0,
             fade_out: 0,
@@ -66,14 +69,30 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    /// The frame of the file to show, also a little after the clip's end.
-    fn frame(&self, k: u32) -> u32 {
+    /// What to show, also a little after the clip's end.
+    fn show(&self, k: u32) -> Shown {
         // Speeds are often ratios of frame counts and must hit whole frames.
-        let n = (k as f64 * self.placement.speed.abs() + 1e-6) as u32;
-        if self.placement.speed < 0.0 {
-            self.range[1].saturating_sub(n)
-        } else {
-            self.range[0].saturating_add(n).min(self.last)
+        let along = k as f64 * self.placement.speed.abs() + 1e-6;
+        let at = |n: u32| match self.placement.speed < 0.0 {
+            true => self.range[1].saturating_sub(n),
+            false => self.range[0].saturating_add(n).min(self.last),
+        };
+        let n = along as u32;
+        let (frame, next) = (at(n), at(n.saturating_add(1)));
+        let part = along.fract() as f32;
+        let whole = next == frame || !(0.01..0.99).contains(&part);
+        Shown {
+            clip: self.clip,
+            frame,
+            toward: match self.placement.between {
+                Between::Nearest => None,
+                _ if whole => None,
+                between => Some(Toward {
+                    frame: next,
+                    part,
+                    follow: between == Between::Motion,
+                }),
+            },
         }
     }
 
@@ -87,7 +106,34 @@ impl Part {
     }
 }
 
-type Source = Option<(ClipId, u32)>;
+/// A picture of a clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shown {
+    pub clip: ClipId,
+    pub frame: u32,
+    pub toward: Option<Toward>,
+}
+
+/// How far a picture is on the way to the next one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Toward {
+    pub frame: u32,
+    pub part: f32,
+    /// Things move on their way, instead of showing through each other.
+    pub follow: bool,
+}
+
+impl Shown {
+    pub fn whole(clip: ClipId, frame: u32) -> Self {
+        Self {
+            clip,
+            frame,
+            toward: None,
+        }
+    }
+}
+
+type Source = Option<Shown>;
 
 /// What an edit shows on a frame. `None` is black.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,7 +180,7 @@ impl Timeline {
         };
         let p = &self.parts[i];
         let k = t - p.start;
-        let show = |p: &Part, k| Some((p.clip, p.frame(k)));
+        let show = |p: &Part, k| Some(p.show(k));
         let left = |k: u32, of: u32| 1.0 - (k + 1) as f32 / (of + 1) as f32;
         if k >= p.length {
             let (k_after, of) = (k - p.length, p.tail(self.parts.get(i + 1)));
@@ -165,14 +211,16 @@ mod tests {
             gap,
             dissolve,
             fade_out,
+            ..Placement::default()
         };
+        let shown = |clip, frame| Some(Shown::whole(clip, frame));
         t.push(1, [10, 19], 25, Placement::default());
         t.push(2, [0, 9], 10, place(-2.0, 0, 3, 0));
         t.push(3, [4, 4], 10, place(1.0 / 6.0, 4, 1, 2));
         let starts: Vec<_> = t.parts.iter().map(|p| (p.start, p.length)).collect();
         assert_eq!((starts, t.length), (vec![(0, 10), (10, 5), (19, 6)], 27));
         let plain = |clip, frame| Moment {
-            picture: Some((clip, frame)),
+            picture: shown(clip, frame),
             under: None,
         };
         assert_eq!(t.at(0), plain(1, 10));
@@ -180,16 +228,54 @@ mod tests {
         let m = t.at(10);
         assert_eq!(
             (m.picture, m.under),
-            (Some((2, 9)), Some((Some((1, 20)), 0.75)))
+            (shown(2, 9), Some((shown(1, 20), 0.75)))
         );
         assert_eq!(t.at(13), plain(2, 3));
         assert_eq!(t.at(16).picture, None);
         assert_eq!(t.at(19).under, Some((None, 0.5)));
         assert_eq!(t.at(24), plain(3, 4));
         let end = t.at(26);
-        assert_eq!((end.picture, end.under.unwrap().0), (None, Some((3, 5))));
+        assert_eq!((end.picture, end.under.unwrap().0), (None, shown(3, 5)));
         // The clip before may have no more frames.
         t.parts[0].last = 19;
-        assert_eq!(t.at(12).under.unwrap().0, Some((1, 19)));
+        assert_eq!(t.at(12).under.unwrap().0, shown(1, 19));
+    }
+
+    #[test]
+    fn slow_clips_show_what_lies_between() {
+        let play = |speed, between| {
+            let mut t = Timeline::default();
+            let place = Placement {
+                speed,
+                between,
+                ..Placement::default()
+            };
+            t.push(1, [4, 6], 7, place);
+            let all = (0..t.length).map(|k| t.at(k).picture.unwrap());
+            let all = all.map(|s| (s.frame, s.toward.map(|t| (t.frame, t.part, t.follow))));
+            all.collect::<Vec<_>>()
+        };
+        let half = |to, follow| Some((to, 0.5, follow));
+        let near = |all: Vec<(u32, Option<(u32, f32, bool)>)>| {
+            let near = |p: f32| (p * 1000.0).round() / 1000.0;
+            let all = all.into_iter();
+            all.map(|(f, t)| (f, t.map(|(to, p, follow)| (to, near(p), follow))))
+                .collect::<Vec<_>>()
+        };
+        // The file ends with the sixth frame.
+        assert_eq!(
+            near(play(0.5, Between::Motion)),
+            [
+                (4, None),
+                (4, half(5, true)),
+                (5, None),
+                (5, half(6, true)),
+                (6, None),
+                (6, None)
+            ]
+        );
+        assert_eq!(near(play(-0.5, Between::Blend))[1], (6, half(5, false)));
+        assert!(play(0.5, Between::Nearest).iter().all(|f| f.1.is_none()));
+        assert!(play(-1.0, Between::Motion).iter().all(|f| f.1.is_none()));
     }
 }

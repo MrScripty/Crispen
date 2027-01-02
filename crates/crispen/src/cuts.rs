@@ -122,6 +122,7 @@ impl Session {
             let own = whole.placement;
             c.placement = Placement {
                 speed: own.speed,
+                between: own.between,
                 gap: if i == 0 { own.gap } else { 0 },
                 dissolve: if i == 0 { own.dissolve } else { 0 },
                 fade_out: if i == count - 1 { own.fade_out } else { 0 },

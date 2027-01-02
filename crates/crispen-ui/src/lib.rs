@@ -7,6 +7,7 @@ mod effects;
 pub mod gfx;
 mod nodes;
 mod palettes;
+mod reel;
 mod scene;
 mod scopes;
 pub mod surface;

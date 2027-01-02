@@ -77,6 +77,115 @@ fn extent(p: &Image, f: impl Fn(f32) -> bool) -> Option<[usize; 4]> {
 }
 
 #[test]
+fn slow_clips_get_frames_between() {
+    let dir = Dir::new("slow");
+    let (w, h) = (320, 180);
+    // Cloth that moves eight pixels to the right with every frame.
+    let cloth = |at: f32| {
+        let pixel = |i: usize| {
+            let (x, y) = ((i % w) as f32 - at * 8.0, (i / w) as f32);
+            let v = [0.0, 0.7, 1.9].map(|k| {
+                let wave = (x * 0.31 + k).sin() * (y * 0.23).cos() + (x * 0.13 - y * 0.17).sin();
+                0.5 + 0.2 * wave
+            });
+            [v[0], v[1], v[2], 1.0].map(|v| (v * 65535.0) as u16)
+        };
+        (0..w * h).map(pixel).collect::<Vec<_>>()
+    };
+    for n in 0..3 {
+        let file = dir.0.join(format!("shot.{n:04}.png"));
+        let px = PixelBuffer::U16(cloth(n as f32));
+        save(
+            &file,
+            StillFormat::Png16,
+            w as u32,
+            h as u32,
+            &px,
+            ColorSpace::SRGB,
+        )
+        .unwrap();
+    }
+    let mut s = Session::new();
+    let clip = s.import(&dir.0.join("shot.####.png"), None).unwrap();
+    let mut export = |between: Option<Between>| {
+        let speed = Placement {
+            speed: 0.5,
+            between: between.unwrap_or_default(),
+            // For a clip on its own these do not count.
+            gap: 3,
+            ..Placement::default()
+        };
+        s.edit(None, |p| {
+            p.clip_mut(clip)?.placement = speed;
+            Ok(())
+        })
+        .unwrap();
+        let name = format!("{between:?}.####.png");
+        let job = s.start_export(ExportRequest {
+            clip,
+            followed_by: Vec::new(),
+            path: dir.0.join(&name),
+            format: ExportFormat::Still(StillFormat::Png16),
+            range: None,
+            output: None,
+            fit: None,
+            eyes: Eyes::default(),
+            light: LightInfo::Unknown,
+            burn_in: BurnIn::default(),
+            at_speed: between.is_some(),
+            overwrite: false,
+        });
+        let job = job.unwrap();
+        while job.status().state == JobState::Running {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(job.status().state, JobState::Done);
+        let mut film = Media::open(&dir.0.join(&name)).unwrap();
+        let count = film.info().frames;
+        let off = move |n: u32, at: f32| {
+            let got = film.read(n).unwrap().to_image().pixels;
+            let wanted = cloth(at);
+            let inside = |i: &usize| (20..w - 20).contains(&(i % w));
+            let all = (0..w * h).filter(inside);
+            let all = all.map(|i| (got[i][1] - wanted[i][1] as f32 / 65535.0).abs());
+            all.sum::<f32>() / ((w - 40) * h) as f32
+        };
+        (count, off)
+    };
+    let (count, _) = export(None);
+    assert_eq!(count, 3);
+    let (count, mut off) = export(Some(Between::Nearest));
+    assert_eq!(count, 6);
+    assert!(off(0, 0.0) < 1e-4 && off(1, 0.0) < 1e-4 && off(2, 1.0) < 1e-4);
+    let repeated = off(3, 1.5);
+    let (_, mut off) = export(Some(Between::Blend));
+    assert!(off(2, 1.0) < 1e-4 && off(5, 2.0) < 1e-4);
+    let blended = off(3, 1.5);
+    let (_, mut off) = export(Some(Between::Motion));
+    assert!(off(2, 1.0) < 1e-4);
+    let moved = off(3, 1.5);
+    assert!(blended < repeated, "{blended} {repeated}");
+    // The film is what was exported, after its gap.
+    let film = s.film(&[clip]).unwrap();
+    assert_eq!((film.length(), film.size()), (3 + 6, [w as u32, h as u32]));
+    assert_eq!(film.at(2), None);
+    let mut file = Media::open(&dir.0.join("Some(Motion).####.png")).unwrap();
+    for n in [0, 1, 3] {
+        let f = s.render_film(&film, 3 + n, &Default::default()).unwrap();
+        let shown = s.read(&f).unwrap();
+        let written = file.read(n).unwrap().to_image();
+        let pairs = shown.pixels.iter().zip(&written.pixels);
+        let most = pairs.flat_map(|(a, b)| [0, 1, 2].map(|c| (a[c] - b[c]).abs()));
+        let most = most.fold(0.0, f32::max);
+        assert!(most < 2e-3, "{n}: {most}");
+    }
+    // Without a graphics card they are blended.
+    if s.device_name() != "CPU" {
+        assert!(moved < blended * 0.25, "{moved} {blended} {repeated}");
+    }
+}
+
+#[test]
 fn exports_show_text_and_a_logo() {
     let dir = Dir::new("burn");
     let (w, h) = (640, 360);
@@ -131,6 +240,7 @@ fn exports_show_text_and_a_logo() {
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
         burn_in,
+        at_speed: false,
         overwrite: false,
     };
     let finish = |job: std::sync::Arc<ExportJob>| {
@@ -788,6 +898,7 @@ fn every_clip_gets_a_file_of_its_own_in_turn() {
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
         burn_in: BurnIn::default(),
+        at_speed: false,
         overwrite: false,
     };
     let jobs = s.export_each(&clips, &request).unwrap();
@@ -851,6 +962,7 @@ fn exports_match_the_viewer_and_protect_files() {
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
         burn_in: BurnIn::default(),
+        at_speed: false,
         overwrite,
     };
     let png = ExportFormat::Still(StillFormat::Png16);
@@ -1174,6 +1286,7 @@ fn hdr10_videos_name_their_display_and_light() {
         eyes: Eyes::default(),
         light,
         burn_in: BurnIn::default(),
+        at_speed: false,
         overwrite: false,
     };
     let nits = |v: f32| (crispen::core::Transfer::Pq.decode(v) * 100.0).round();
@@ -1445,6 +1558,7 @@ fn ai_noise_reduction_over_time_is_the_same_in_exports() {
             eyes: Eyes::default(),
             light: LightInfo::Unknown,
             burn_in: BurnIn::default(),
+            at_speed: false,
             overwrite: false,
         };
         assert_eq!(wait(&s.start_export(request).unwrap()), JobState::Done);
@@ -1938,6 +2052,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
         burn_in: BurnIn::default(),
+        at_speed: false,
         overwrite: false,
     };
     let job = s.start_export(request).unwrap();
@@ -1970,6 +2085,7 @@ fn an_edit_list_becomes_trimmed_clips() {
         eyes: Eyes::default(),
         light: LightInfo::Unknown,
         burn_in: BurnIn::default(),
+        at_speed: false,
         overwrite: false,
     };
     let trimmed = ExportRequest {
@@ -2249,6 +2365,7 @@ fn an_xml_edit_plays_with_speeds_dissolves_and_sound() {
             eyes: Eyes::default(),
             light: LightInfo::Unknown,
             burn_in: BurnIn::default(),
+            at_speed: false,
             overwrite: false,
         })
         .unwrap();

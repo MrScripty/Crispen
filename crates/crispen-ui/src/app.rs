@@ -14,10 +14,10 @@ use crispen::core::grade::{Corrector, INPUT, Interpolation, NodeId, NodeKind, SC
 use crispen::gpu::{Context, wgpu};
 use crispen::io::{MediaInfo, StillFormat, VideoFormat};
 use crispen::{
-    BurnIn, BurnText, CUT_THRESHOLD, Clip, ClipFilter, ClipId, DeadPixelSearch, ExportFormat,
-    ExportRequest, Eyes, Facts, GradeSource, JobState, Keeper, LightInfo, LightMeter, Lost,
-    MarkColor, Marker, NodePlacement, Place, Project, Scope, Session, Stereo, StillId, Target,
-    TrackMotions, WindowTracker,
+    Between, BurnIn, BurnText, CUT_THRESHOLD, Clip, ClipFilter, ClipId, DeadPixelSearch,
+    ExportFormat, ExportRequest, Eyes, Facts, GradeSource, JobState, Keeper, LightInfo, LightMeter,
+    Lost, MarkColor, Marker, NodePlacement, Place, Placement, Project, Scope, Session, Stereo,
+    StillId, Target, TrackMotions, WindowTracker,
 };
 use crispen_rpc::{Server, Shared};
 
@@ -154,7 +154,9 @@ pub struct App {
     pub scope: Scope,
     pub node: NodeId,
     pub frame: u32,
+    /// When it started, and from which place.
     pub(crate) playing: Option<(f64, u32)>,
+    pub(crate) reel: crate::reel::Reel,
     pub(crate) viewer: Viewer,
     pub left_tab: usize,
     pub primary: usize,
@@ -242,6 +244,33 @@ pub struct App {
     /// Knobs and buttons outside of the computer.
     pub surface: Surface,
     pub(crate) now: f64,
+}
+
+/// How fast a clip plays, and what it shows between its frames.
+fn speed(ui: &mut Ui, r: &mut Rect, place: &mut Placement) {
+    let before = (place.speed * 100.0) as f32;
+    let mut percent = before;
+    let n = number(-10_000.0, 10_000.0, 100.0).decimals(1).speed(0.5);
+    ui.field(r.take_top(ROW), "Speed %", "edit speed", &mut percent, &n);
+    // A clip cannot stand still, so dragging passes over zero.
+    if percent != before && percent.abs() >= 0.05 {
+        place.speed = percent as f64 / 100.0;
+    }
+    if place.speed == 1.0 && place.between == Between::Nearest {
+        return;
+    }
+    let all = [
+        ("Repeat frames", Between::Nearest),
+        ("Blend frames", Between::Blend),
+        ("Follow movement", Between::Motion),
+    ];
+    let now = all.iter().position(|a| a.1 == place.between);
+    let names = || all.map(|a| a.0.to_owned()).to_vec();
+    let shown = all[now.unwrap_or(0)].0;
+    if let Some(i) = ui.dropdown(r.take_top(24.0), "between", shown, names, now) {
+        place.between = all[i].1;
+    }
+    r.take_top(4.0);
 }
 
 /// Text on exported pictures, as the Export tab offers it.
@@ -366,6 +395,7 @@ impl App {
             node: 1,
             frame: 0,
             playing: None,
+            reel: Default::default(),
             viewer: Viewer::default(),
             left_tab: 0,
             primary: 0,
@@ -766,8 +796,10 @@ impl App {
                     true => LightInfo::Measure,
                     false => LightInfo::Unknown,
                 };
+                let at_speed = !each && !joined && s.project().clip(clip)?.placement.speed != 1.0;
                 let request = ExportRequest {
                     clip,
+                    at_speed,
                     followed_by,
                     path: first.clone(),
                     format,
@@ -1636,7 +1668,14 @@ impl App {
             self.export_eyes = i;
         }
         match what {
-            ExportWhat::Clip => ui.check(r.take_top(ROW), "All frames", &mut self.export_all),
+            ExportWhat::Clip => {
+                if let Some(c) = self.clip.and_then(|c| s.project().clip(c).ok()) {
+                    let (id, mut place) = (c.id, c.placement);
+                    speed(ui, &mut r, &mut place);
+                    self.place(ui, s, id, place);
+                }
+                ui.check(r.take_top(ROW), "All frames", &mut self.export_all)
+            }
             ExportWhat::Each => false,
             ExportWhat::Joined => {
                 self.placement(ui, s, &mut r);
@@ -1778,7 +1817,10 @@ impl App {
             frame: self.frame,
             start: info.timecode.as_deref(),
             fps: info.fps,
-            film: (self.frame, info.fps),
+            film: match self.reel.film() {
+                Some(f) => (self.reel.at, f.fps()),
+                None => (self.frame, info.fps),
+            },
         };
         for t in self.burn.request().texts {
             let text = t.fill(&facts);
@@ -1826,14 +1868,7 @@ impl App {
         r.take_top(4.0);
         ui.note(r.take_top(18.0), "Selected clip", Align::Left);
         let mut place = clip.placement;
-        let before = (place.speed * 100.0) as f32;
-        let mut percent = before;
-        let n = number(-10_000.0, 10_000.0, 100.0).decimals(1).speed(0.5);
-        ui.field(r.take_top(ROW), "Speed %", "edit speed", &mut percent, &n);
-        // A clip cannot stand still, so dragging passes over zero.
-        if percent != before && percent.abs() >= 0.05 {
-            place.speed = percent as f64 / 100.0;
-        }
+        speed(ui, r, &mut place);
         for (name, frames) in [
             ("Black before", &mut place.gap),
             ("Dissolve in", &mut place.dissolve),
@@ -1845,15 +1880,21 @@ impl App {
             ui.field(r.take_top(ROW), name, &id, &mut v, &n);
             *frames = v.round() as u32;
         }
-        if place != clip.placement {
-            let (id, merge) = (clip.id, Self::merge_key(ui));
-            let done = s.edit(merge.as_deref(), |p| {
-                p.clip_mut(id)?.placement = place;
-                Ok(())
-            });
-            if let Err(e) = done {
-                self.say(e);
-            }
+        let id = clip.id;
+        self.place(ui, s, id, place);
+    }
+
+    fn place(&mut self, ui: &Ui, s: &mut Session, id: ClipId, place: Placement) {
+        if s.project().clip(id).is_ok_and(|c| c.placement == place) {
+            return;
+        }
+        let merge = Self::merge_key(ui);
+        let done = s.edit(merge.as_deref(), |p| {
+            p.clip_mut(id)?.placement = place;
+            Ok(())
+        });
+        if let Err(e) = done {
+            self.say(e);
         }
     }
 
@@ -2168,12 +2209,15 @@ impl App {
             (Key::Char('x'), _, _, true) => self.trim(None),
             (Key::Space, ..) => self.toggle_play(used),
             (Key::Left, ..) => {
-                let to = self.frame.saturating_sub(if m.shift { 10 } else { 1 });
-                self.go(to.max(used[0]))
+                let to = self.here().saturating_sub(if m.shift { 10 } else { 1 });
+                self.go_to(to.max(self.played(used)[0]))
             }
-            (Key::Right, ..) => self.go((self.frame + if m.shift { 10 } else { 1 }).min(used[1])),
-            (Key::Home, ..) => self.go(used[0]),
-            (Key::End, ..) => self.go(used[1]),
+            (Key::Right, ..) => {
+                let to = self.here() + if m.shift { 10 } else { 1 };
+                self.go_to(to.min(self.played(used)[1]))
+            }
+            (Key::Home, ..) => self.go_to(self.played(used)[0]),
+            (Key::End, ..) => self.go_to(self.played(used)[1]),
             (Key::Up | Key::Down, _, true, _) => self.next_mark(s, used, k == Key::Down),
             (Key::Char('m'), false, false, false) => self.mark(),
             (Key::Char('g'), false, false, false) => {
@@ -2218,13 +2262,14 @@ impl App {
         self.playing = None;
     }
 
-    pub(crate) fn toggle_play(&mut self, [first, last]: [u32; 2]) {
+    pub(crate) fn toggle_play(&mut self, used: [u32; 2]) {
+        let [first, last] = self.played(used);
         self.playing = match self.playing {
             None if last > first => {
-                let at = if self.frame >= last {
+                let at = if self.here() >= last {
                     first
                 } else {
-                    self.frame
+                    self.here()
                 };
                 Some((self.now, at))
             }
@@ -2854,11 +2899,22 @@ impl Shell {
             }
         }
         app.settle(s);
+        app.settle_reel(s);
         let info = app.clip.and_then(|c| s.media_info(c).ok());
-        let used @ [first, last] = app.clip.map_or([0, 0], |c| span(s, c));
+        let mut used = app.clip.map_or([0, 0], |c| span(s, c));
         if let (Some((t0, f0)), Some(i)) = (app.playing, &info) {
-            let run = (f0.max(first) - first) as f64 + (input.time - t0) * i.fps;
-            app.frame = first + (run as u64 % (last - first + 1) as u64) as u32;
+            let [first, last] = app.played(used);
+            let fps = app.reel.film().map_or(i.fps, |f| f.fps());
+            let run = (f0.max(first) - first) as f64 + (input.time - t0) * fps;
+            let at = first + (run as u64 % (last - first + 1) as u64) as u32;
+            match app.reel.film() {
+                Some(_) => {
+                    app.seek(at);
+                    app.settle(s);
+                    used = app.clip.map_or([0, 0], |c| span(s, c));
+                }
+                None => app.frame = at,
+            }
             busy = true;
         }
 

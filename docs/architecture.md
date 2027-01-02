@@ -116,6 +116,11 @@ from their neighbours at each brightness tells how strong the noise is there, an
 network gets that as an input. The network for video is Crispen's own, see
 `noise-network.md`.
 
+`between.rs` and `between.wgsl` make the frames between two others for slow clips: a search
+for the best match gives the start, and small networks improve it at a growing size. See
+`between-network.md`. `film.rs` in `crispen` puts clips together as an edit plays them,
+for exports, the viewer and agents alike.
+
 Without the file for that, or without a graphics card, `memory.rs` in `crispen-segment`
 does the work with less. It keeps what the first half found at some places on it, and at the places elsewhere that resemble it most. If the
 object goes out of sight, these tell where in the next frames it may be back. That

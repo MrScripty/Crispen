@@ -16,8 +16,8 @@ use crispen::core::{Image, edl};
 use crispen::gpu::wgpu;
 use crispen::io::MediaInfo;
 use crispen::{
-    ClipId, Eyes, FrameOptions, FrameView, Level, Marker, NodePlacement, Project, Rendered, Scope,
-    Session, StillId,
+    ClipId, Eyes, Film, FrameOptions, FrameView, Level, Marker, NodePlacement, Project, Rendered,
+    Scope, Session, StillId,
 };
 
 use crate::app::{App, End, span, substitute_display};
@@ -77,6 +77,8 @@ struct Request {
     revision: u64,
     clip: ClipId,
     frame: u32,
+    /// The place in the edit, where that shows more than the clip's frame.
+    edit: Option<u32>,
     size: [u32; 2],
     view: FrameView,
     reference: Option<Option<StillId>>,
@@ -333,10 +335,16 @@ impl App {
         self.viewer_header(ui, s, &p, head, [info.width, info.height]);
         let p = s.snapshot();
         let markers = p.clip(clip).map_or(&[][..], |c| &c.markers);
-        self.transport(ui, foot, span(s, clip), &info, markers);
+        let edit = self.has_edit(s);
+        self.transport(ui, foot, span(s, clip), &info, markers, edit);
 
         // Placement on the panel.
-        let source = [info.width as f32, info.height as f32];
+        let edit = self.edit_shown();
+        let size = match &edit {
+            Some((film, _)) => film.size(),
+            None => [info.width, info.height],
+        };
+        let source = size.map(|v| v as f32);
         let scale = ui.d.scale;
         let room = r.inset(8.0);
         let fit = (room.w / source[0]).min(room.h / source[1]);
@@ -378,10 +386,8 @@ impl App {
         );
 
         // Render only the detail that can be seen.
-        let need = [0, 1].map(|i| {
-            ((source[i] * k * scale).ceil() as u32).clamp(1, [info.width, info.height][i])
-        });
-        self.render(s, &p, clip, need);
+        let need = [0, 1].map(|i| ((source[i] * k * scale).ceil() as u32).clamp(1, size[i]));
+        self.render(s, &p, clip, need, edit.as_ref());
         if let Some(e) = &self.viewer.error {
             ui.d.text(r.inset(20.0), e, NORMAL, WARN, Align::Center);
             return;
@@ -408,9 +414,13 @@ impl App {
                 .any(|g| g.alpha.is_some())
         });
         ui.d.picture(r, image, mode, wipe, clear);
-        self.overlays(ui, s, &p, image);
-        self.point_at_picture(ui, s, image);
-        if self.viewer.picker == Picker::None && !ui.i.mods.alt {
+        // What belongs to the clip has no place on a picture of another shape.
+        let own = size == [info.width, info.height];
+        if own {
+            self.overlays(ui, s, &p, image);
+            self.point_at_picture(ui, s, image);
+        }
+        if own && self.viewer.picker == Picker::None && !ui.i.mods.alt {
             self.move_in_scene(ui, s, &p, r, image, &info);
         }
         if let Some(scale) = self.viewer.false_color() {
@@ -428,8 +438,25 @@ impl App {
         ui.d.pop_clip();
     }
 
-    fn render(&mut self, s: &mut Session, p: &Project, clip: ClipId, size: [u32; 2]) {
-        let (scope, node) = (self.scope, self.node);
+    /// The edit at this moment, where it shows more than the clip's own frame or keeps running.
+    fn edit_shown(&self) -> Option<(Arc<Film>, u32)> {
+        let (film, at) = (self.reel.film()?, self.reel.at);
+        let v = &self.viewer;
+        let plain = v.look == Look::Final && !v.bypass && v.compare.is_none();
+        let plain = plain && !matches!(self.scope, Scope::Textures(_));
+        let more = self.playing.is_some() || !film.is_plain(at);
+        (plain && more).then(|| (film.clone(), at))
+    }
+
+    fn render(
+        &mut self,
+        s: &mut Session,
+        p: &Project,
+        clip: ClipId,
+        size: [u32; 2],
+        edit: Option<&(Arc<Film>, u32)>,
+    ) {
+        let (scope, node, place) = (self.scope, self.node, self.here());
         // Mattes and highlights are aids, not pictures with a brightness.
         let stand_in = if self.viewer.is_aid() {
             substitute_display(&p.color.output)
@@ -451,6 +478,7 @@ impl App {
             revision: s.revision(),
             clip,
             frame: self.frame,
+            edit: edit.map(|(_, t)| *t),
             size,
             view,
             reference: v.compare,
@@ -470,7 +498,11 @@ impl App {
         o.eyes = v.eyes;
         v.pixels = None;
         let mut failed = Vec::new();
-        match s.render(clip, self.frame, &o.clone().view(view)) {
+        let image = match edit {
+            Some((film, t)) => s.render_film(film, *t, &o),
+            None => s.render(clip, self.frame, &o.clone().view(view)),
+        };
+        match image {
             Ok(f) => v.image = Some(f),
             Err(e) => {
                 v.image = None;
@@ -498,7 +530,7 @@ impl App {
             v.again = Some(self.now + 0.05);
             // Playback goes on when this frame is complete.
             if let Some(from) = &mut self.playing {
-                *from = (self.now, self.frame);
+                *from = (self.now, place);
             }
         } else if had_trouble {
             // These had no memory either.
@@ -615,10 +647,10 @@ impl App {
         used: [u32; 2],
         info: &MediaInfo,
         markers: &[Marker],
+        edit: bool,
     ) {
         let mut r = rect(r.x + 6.0, r.y + 4.0, r.w - 12.0, r.h - 8.0);
-        let [first, last] = used;
-        if info.frames > 1 {
+        if info.frames > 1 || edit {
             let label = if self.playing.is_some() {
                 "Pause"
             } else {
@@ -627,7 +659,16 @@ impl App {
             if ui.button(r.take_left(62.0), label) {
                 self.toggle_play(used);
             }
+            if edit {
+                r.take_left(4.0);
+                if ui.toggle(r.take_left(40.0), "Edit", self.reel.on) {
+                    self.reel.on ^= true;
+                    self.playing = None;
+                }
+            }
             r.take_left(10.0);
+            let film = self.reel.film().cloned();
+            let ([first, last], [from, to]) = (used, self.played(used));
             let start = info.timecode.as_deref().unwrap_or("00:00:00:00");
             let time = edl::frames_at(start, info.fps)
                 .and_then(|n| edl::timecode(n + self.frame, info.fps, start.contains(';')))
@@ -635,7 +676,7 @@ impl App {
             ui.d.text(r.take_right(74.0), &time, SMALL, DIM, Align::Right);
             ui.d.text(
                 r.take_right(96.0),
-                &format!("{} / {}", self.frame - first + 1, last - first + 1),
+                &format!("{} / {}", self.here() - from + 1, to - from + 1),
                 SMALL,
                 TEXT,
                 Align::Right,
@@ -650,18 +691,25 @@ impl App {
                 self.trim(Some(End::In));
             }
             r.take_right(12.0);
-            let length = (last - first).max(1) as f32;
             let res = ui.interact(id("scrub"), r);
             if res.held {
                 let at = ((ui.i.mouse[0] - r.x) / r.w).clamp(0.0, 1.0);
-                self.go(first + (at * (last - first) as f32).round() as u32);
+                self.go_to(from + (at * (to - from) as f32).round() as u32);
             }
             let y = r.center()[1];
-            let x = r.x + (self.frame - first) as f32 / length * r.w;
+            let along = |f: u32| r.x + (f - from) as f32 / (to - from).max(1) as f32 * r.w;
+            let x = along(self.here());
             ui.d.fill(rect(r.x, y - 1.5, r.w, 3.0), 1.5, FIELD);
             ui.d.fill(rect(r.x, y - 1.5, x - r.x, 3.0), 1.5, DIM);
+            for cut in film.iter().flat_map(|f| f.cuts()).filter(|c| *c <= to) {
+                ui.d.fill(rect(along(cut) - 0.5, y - 5.0, 1.0, 10.0), 0.0, DIM);
+            }
             for m in markers.iter().filter(|m| (first..=last).contains(&m.frame)) {
-                let x = r.x + (m.frame - first) as f32 / length * r.w;
+                let place = match (&film, self.clip) {
+                    (Some(f), Some(c)) => f.when(c, m.frame),
+                    _ => Some(m.frame),
+                };
+                let Some(x) = place.map(along) else { continue };
                 ui.d.fill(rect(x - 1.5, y - 9.0, 3.0, 6.0), 1.0, mark(m.color));
             }
             ui.d.disc(

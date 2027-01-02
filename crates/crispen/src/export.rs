@@ -1,4 +1,3 @@
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -18,9 +17,10 @@ use crispen_core::yuv::YuvFormat;
 
 use crate::burn::{BurnIn, Burner, Facts};
 use crate::engine::{Arrived, Engine, FrameOptions, Pending, Rendered, fit};
+use crate::film::{Pair, Values};
 use crate::project::ClipId;
 use crate::session::{Session, shot};
-use crate::timeline::Timeline;
+use crate::timeline::{Moment, Placement, Shown, Timeline};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +89,9 @@ pub struct ExportRequest {
     /// play at their natural speed bring their first sound track. Numbered stills
     /// count from 0.
     pub followed_by: Vec<ClipId>,
+    /// Play a single clip at the speed of its placement too, at the project's frame rate if
+    /// that is set. Gaps and fades are left out.
+    pub at_speed: bool,
     /// A video file, or a name with `####` for one file per frame.
     pub path: PathBuf,
     pub format: ExportFormat,
@@ -192,8 +195,9 @@ impl ExportJob {
         s: &mut Session,
         before: Option<Arc<Self>>,
     ) -> Result<Arc<Self>> {
-        let joined = !r.followed_by.is_empty();
-        if joined && r.range.is_some() {
+        let several = !r.followed_by.is_empty();
+        let joined = several || r.at_speed;
+        if several && r.range.is_some() {
             let e = "a range applies to a single clip; trim the clips instead";
             return Err(Error::Invalid(e.into()));
         }
@@ -207,7 +211,20 @@ impl ExportJob {
             for clip in std::iter::once(&r.clip).chain(&r.followed_by) {
                 let own = s.media_info(*clip)?;
                 let c = s.project().clip(*clip)?;
-                timeline.push(*clip, c.span(own.frames), own.frames, c.placement);
+                let placement = match several {
+                    true => c.placement,
+                    false => Placement {
+                        speed: c.placement.speed,
+                        between: c.placement.between,
+                        ..Placement::default()
+                    },
+                };
+                let span = r.range.unwrap_or_else(|| c.span(own.frames));
+                if span[0] > span[1] || span[1] >= own.frames {
+                    let e = format!("the range must lie within 0 to {}", own.frames - 1);
+                    return Err(Error::Invalid(e));
+                }
+                timeline.push(*clip, span, own.frames, placement);
                 sound.push(own);
             }
         }
@@ -245,9 +262,9 @@ impl ExportJob {
             }
         }
         let measure = r.light == LightInfo::Measure;
-        let burner = match r.burn_in.is_empty() {
+        let mut burner = match r.burn_in.is_empty() {
             true => None,
-            false => Some(RefCell::new(Burner::new(r.burn_in.clone(), space)?)),
+            false => Some(Burner::new(r.burn_in.clone(), space)?),
         };
         s.guard_export(&r.path, r.format, [first, last], r.overwrite)?;
         let job = Arc::new(Self {
@@ -278,7 +295,6 @@ impl ExportJob {
                     return;
                 }
                 let mut engine = engine;
-                let encoder = engine.sibling();
                 let size = [info.width, info.height];
                 let canvas = joined.then(|| r.fit.map_or(size, |f| fit(size, f)));
                 let bits = match r.format {
@@ -294,12 +310,10 @@ impl ExportJob {
                     ExportFormat::Still(_) => None,
                 };
                 let colors = crispen_io::code_points(space);
-                // Whether the last frame has its text already.
-                let drawn = Cell::new(false);
                 // What burned-in text tells about a frame of the export, and where it is from.
-                let facts = |f: u32, source: Option<(ClipId, u32)>| {
+                let facts = |f: u32, source: Option<Shown>| {
                     let film = (f - first, fps);
-                    let known = source.and_then(|(clip, at)| Some((about.get(&clip)?, at)));
+                    let known = source.and_then(|s| Some((about.get(&s.clip)?, s.frame)));
                     match known {
                         Some(((clip, start, fps), frame)) => Facts {
                             clip,
@@ -316,79 +330,65 @@ impl ExportJob {
                         },
                     }
                 };
-                // Pictures that are mixed with others stay RGBA, and get their text later.
-                #[cfg_attr(not(feature = "gpu"), expect(unused_variables))]
-                let mut render = |f: u32, clip, at, mixed: bool| {
-                    let o = FrameOptions {
-                        eyes: r.eyes,
-                        fit: r.fit,
-                        canvas,
-                        output: r.output.clone(),
-                        ..Default::default()
-                    };
-                    let out = engine.render(&shot(&project, &luts, &masks, clip, at)?, &o)?;
-                    #[cfg(feature = "gpu")]
-                    let out = match burner.as_ref().filter(|_| !mixed) {
-                        Some(b) => {
-                            let mut b = b.borrow_mut();
-                            let mut all = b.patches(out.size(), &facts(f, Some((clip, at))));
-                            let laid = engine.lay_over(&out, &mut all, bits < 32)?;
-                            drawn.set(laid.is_some());
-                            laid.unwrap_or(out)
-                        }
-                        None => out,
-                    };
-                    if let Some(l) = coded.as_ref().filter(|_| !mixed)
-                        && let Some(code) = engine.start_prores(&out, l, colors)?
-                    {
-                        return Ok::<_, Error>((out.size(), Ready::Pending(None, code)));
-                    }
-                    if let Some(l) = layout.as_ref().filter(|_| !mixed)
-                        && let Some(planes) = engine.start_yuv(&out, l)?
-                    {
-                        return Ok((out.size(), Ready::Pending(Some(*l), planes)));
-                    }
-                    let px = pixels(&engine, &out, bits)?;
-                    Ok((out.size(), Ready::Pixels(px)))
+                let options = FrameOptions {
+                    eyes: r.eyes,
+                    fit: r.fit,
+                    canvas,
+                    output: r.output.clone(),
+                    ..Default::default()
                 };
+                let mut one = |engine: &mut Engine, clip, at| {
+                    engine.render(&shot(&project, &luts, &masks, clip, at)?, &options)
+                };
+                let values = Values {
+                    light: space.transfer == Transfer::Linear,
+                    limited: bits < 32,
+                };
+                let mut pair = Pair::new();
                 // `plain` frames are pixels, to be looked at.
                 let mut frame = |f: u32, plain: bool| {
-                    drawn.set(false);
-                    let (size, mut picture, source) = match canvas {
-                        None => {
-                            let (size, picture) = render(f, r.clip, f, plain)?;
-                            (size, picture, Some((r.clip, f)))
-                        }
-                        Some(size) => {
-                            let now = timeline.at(f);
-                            let mixed = plain || now.under.is_some();
-                            let mut show = |source: Option<(ClipId, u32)>| match source {
-                                Some((clip, at)) => Ok::<_, Error>(render(f, clip, at, mixed)?.1),
-                                None => Ok(Ready::Pixels(black(size, bits))),
-                            };
-                            let mut picture = show(now.picture)?;
-                            if let Some((under, part)) = now.under
-                                && let (Ready::Pixels(over), Ready::Pixels(under)) =
-                                    (&mut picture, &show(under)?)
-                            {
-                                dissolve(over, under, part);
-                            }
-                            (size, picture, now.picture)
-                        }
+                    let moment = match canvas {
+                        None => Moment {
+                            picture: Some(Shown::whole(r.clip, f)),
+                            under: None,
+                        },
+                        Some(_) => timeline.at(f),
                     };
-                    if let (Some(b), Ready::Pixels(pixels)) = (&burner, &mut picture)
-                        && !drawn.get()
-                    {
-                        b.borrow_mut().draw(pixels, size, &facts(f, source));
+                    let size = canvas.unwrap_or(size);
+                    #[cfg_attr(not(feature = "gpu"), expect(unused_mut))]
+                    let mut out = engine.show(&moment, size, values, &mut pair, &mut one)?;
+                    let size = out.size();
+                    // Text goes on the picture where it is, or else on its pixels.
+                    #[cfg_attr(not(feature = "gpu"), expect(unused_mut))]
+                    let mut text = burner.as_mut().map(|b| (b, facts(f, moment.picture)));
+                    #[cfg(feature = "gpu")]
+                    if let Some((b, facts)) = &mut text {
+                        let laid = {
+                            let mut patches = b.patches(size, facts);
+                            engine.lay_over(&out, &mut patches, bits < 32)?
+                        };
+                        if let Some(laid) = laid {
+                            out = laid;
+                            text = None;
+                        }
                     }
-                    if !plain
-                        && let (Some(l), Ready::Pixels(PixelBuffer::U16(pixels))) =
-                            (&coded, &picture)
-                        && let Some(code) = encoder.encode_pixels(size, pixels, l, colors)?
-                    {
-                        picture = Ready::Coded(code);
+                    if text.is_none() && !plain {
+                        if let Some(l) = &coded
+                            && let Some(code) = engine.start_prores(&out, l, colors)?
+                        {
+                            return Ok::<_, Error>((size, Ready::Pending(None, code)));
+                        }
+                        if let Some(l) = &layout
+                            && let Some(planes) = engine.start_yuv(&out, l)?
+                        {
+                            return Ok((size, Ready::Pending(Some(*l), planes)));
+                        }
                     }
-                    Ok((size, picture))
+                    let mut px = pixels(&engine, &out, bits)?;
+                    if let Some((b, facts)) = text {
+                        b.draw(&mut px, size, &facts);
+                    }
+                    Ok((size, Ready::Pixels(px)))
                 };
                 let info = MediaInfo { fps, ..info };
                 let range = first..=last;
@@ -618,35 +618,6 @@ fn sounds(timeline: &Timeline, infos: &[MediaInfo], fps: f64) -> Vec<SoundPart> 
         });
     }
     parts
-}
-
-fn black([w, h]: [u32; 2], bits: u32) -> PixelBuffer {
-    let n = w as usize * h as usize;
-    match bits {
-        8 => PixelBuffer::U8(vec![[0, 0, 0, u8::MAX]; n]),
-        16 => PixelBuffer::U16(vec![[0, 0, 0, u16::MAX]; n]),
-        _ => PixelBuffer::F32(vec![[0.0, 0.0, 0.0, 1.0]; n]),
-    }
-}
-
-/// Let `part` of `under` show through a picture of the same kind and size.
-fn dissolve(picture: &mut PixelBuffer, under: &PixelBuffer, part: f32) {
-    let mix = |a: f32, b: f32| a + (b - a) * part;
-    match (picture, under) {
-        (PixelBuffer::U8(a), PixelBuffer::U8(b)) => {
-            let all = a.as_flattened_mut().iter_mut().zip(b.as_flattened());
-            all.for_each(|(a, b)| *a = mix(*a as f32, *b as f32).round() as u8);
-        }
-        (PixelBuffer::U16(a), PixelBuffer::U16(b)) => {
-            let all = a.as_flattened_mut().iter_mut().zip(b.as_flattened());
-            all.for_each(|(a, b)| *a = mix(*a as f32, *b as f32).round() as u16);
-        }
-        (PixelBuffer::F32(a), PixelBuffer::F32(b)) => {
-            let all = a.as_flattened_mut().iter_mut().zip(b.as_flattened());
-            all.for_each(|(a, b)| *a = mix(*a, *b));
-        }
-        _ => unreachable!("both were read back alike"),
-    }
 }
 
 /// Replace a run of `#` in the file name with the frame number.
