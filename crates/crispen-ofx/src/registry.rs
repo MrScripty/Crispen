@@ -211,7 +211,16 @@ impl Registry {
         }
         match found.refused.iter().find(|(name, _)| name == id) {
             Some((_, why)) => Err(OfxError::Unusable(why.clone())),
-            None => Err(OfxError::NotFound(id.to_owned())),
+            // It may be in a file that did not load, which has only a file name.
+            None => {
+                let files = found.refused.iter().filter(|(n, _)| n.ends_with(".ofx"));
+                let files: Vec<_> = files.map(|(n, why)| format!("{n} ({why})")).collect();
+                let files = match files.is_empty() {
+                    true => String::new(),
+                    false => format!(", but these files did not load: {}", files.join(", ")),
+                };
+                Err(OfxError::NotFound(id.to_owned(), files))
+            }
         }
     }
 

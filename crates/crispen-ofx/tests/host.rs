@@ -120,10 +120,14 @@ fn mistakes_and_failures_are_explained() {
         fx.run(id, &params, &job(4, 4, 1.0), &More::default(), &mut pixels)
             .unwrap_err()
     };
-    assert!(matches!(
-        run("nothing", "gain", json!(1)),
-        OfxError::NotFound(_)
-    ));
+    // It could be in the file that did not load.
+    let missing = run("nothing", "gain", json!(1));
+    assert!(matches!(missing, OfxError::NotFound(..)));
+    let text = missing.to_string();
+    assert!(
+        text.contains("`nothing`") && text.contains("broken.ofx ("),
+        "{text}"
+    );
     assert!(matches!(
         run(ID, "gian", json!(1)),
         OfxError::UnknownParam(_)
