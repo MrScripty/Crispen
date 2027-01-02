@@ -154,6 +154,8 @@ crispen-rpc call get_exports
   true, "softness": 0.25, "color_softness": 0.7, "wobble": 0.25, "tracking": 0.4, "dropouts":
   0.4}`. A weak aerial: `{"enabled": true, "noise": 0.4, "ghost": 0.35, "roll_speed": 40}`. An
   old tube: `{"enabled": true, "lines": 0.6, "line_count": 240, "curve": 0.5}`.
+- `compression` leaves what a bad JPEG file has: `{"enabled": true, "quality": 10}`. A larger
+  `size` is that of a small file that was enlarged, such as 0.03.
 - `prism` spreads red and blue away from a `center`, and blurs: `{"distance": 0.02}`.
 - `original_detail` brings back fine detail of the picture as it came into the grade, after
   noise reduction, smoothing or a style took it: `{"amount": 1.0}`. Set `size` to several

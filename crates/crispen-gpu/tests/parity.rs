@@ -662,6 +662,11 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.original_detail;
             (t.amount, t.size, t.color, t.keep) = (1.0, 0.02, 0.3, 1.0);
         }),
+        Case::new("compression", |c| c.compression.enabled = true),
+        Case::new("compression in large squares", |c| {
+            let t = &mut c.compression;
+            (t.enabled, t.quality, t.size, t.width) = (true, 30.0, 0.15, 1.6);
+        }),
         Case::new("old television", |c| {
             let t = &mut c.tv;
             (t.enabled, t.ghost, t.wobble, t.tracking) = (true, 0.4, 0.8, 0.7);

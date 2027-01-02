@@ -254,6 +254,10 @@ pub enum Op {
     DetailFrom,
     DetailLack,
     DetailAdd,
+    /// What compression leaves. See `jpeg.rs`.
+    JpegWaves,
+    JpegRound,
+    JpegJoin,
     /// What is left of a television signal, and the screen that shows it. See `tv.rs`.
     TvBand,
     Tv,
@@ -1855,6 +1859,31 @@ impl<'a> Builder<'a> {
             signal(0.9),
         ];
         self.pass(Op::Stylize, &[picture, base, soft], self.size(), &u, &f)
+    }
+
+    fn compress(&mut self, t: &Compression, space: ColorSpace, picture: TexId) -> TexId {
+        let whole = self.size();
+        let f = [0.0, 1.0].map(|v| space.transfer.encode(v));
+        let table = super::jpeg::tables(t.quality);
+        let at = self.block(table.len());
+        self.put(at, &table);
+        let size = super::jpeg::samples(t, whole);
+        let small = if size == whole {
+            picture
+        } else {
+            let factor = whole[0].div_ceil(size[0]).max(whole[1].div_ceil(size[1]));
+            self.pass(Op::Down, &[picture], size, &[factor.min(32)], &[])
+        };
+        let half = size.map(|s| s / 2);
+        let color = self.pass(Op::Down, &[small], half, &[2], &[]);
+        let [light, color] = [(small, size), (color, half)].map(|(tex, size)| {
+            let rows = self.pass(Op::JpegWaves, &[tex], size, &[0, 0, 1], &f);
+            let waves = self.pass(Op::JpegWaves, &[rows], size, &[1, 0, 0], &f);
+            let rounded = self.pass(Op::JpegRound, &[waves], size, &[at as u32], &[]);
+            let rows = self.pass(Op::JpegWaves, &[rounded], size, &[1, 1, 0], &f);
+            self.pass(Op::JpegWaves, &[rows], size, &[0, 1, 0], &f)
+        });
+        self.pass(Op::JpegJoin, &[picture, light, color], whole, &[], &f)
     }
 
     fn television(&mut self, t: &Television, space: ColorSpace, picture: TexId) -> TexId {
@@ -3828,6 +3857,10 @@ impl<'a> Builder<'a> {
             let space = c.color_space.unwrap_or(self.rq.timeline);
             g = self.television(&c.tv, space, g);
         }
+        if c.compression.enabled {
+            let space = c.color_space.unwrap_or(self.rq.timeline);
+            g = self.compress(&c.compression, space, g);
+        }
 
         let whole = c.flare.follow_window && selects;
         if c.flare.amount > 0.0 && !whole {
@@ -4796,6 +4829,7 @@ fn is_spatial(c: &Corrector) -> bool {
         || c.sky.is_active()
         || c.damage.is_active()
         || c.tv.enabled
+        || c.compression.enabled
         || c.mosaic.size > 0.0
         || c.glow.amount > 0.0
         || c.rays.amount > 0.0

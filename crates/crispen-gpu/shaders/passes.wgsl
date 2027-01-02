@@ -2519,6 +2519,57 @@ fn detail_add(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(own.rgb + k * (light + A.f0.y * (d - light)), own.a));
 }
 
+// What JPEG compression leaves. See `jpeg.rs`.
+fn jpeg_wave(k: u32, n: u32) -> f32 {
+    let scale = select(0.5, 0.35355339, k == 0u);
+    return scale * cos(f32((2u * n + 1u) * k) * TAU / 32.0);
+}
+
+fn jpeg_levels(v: vec3<f32>) -> vec3<f32> {
+    let c = (v - A.f0.x) / (A.f0.y - A.f0.x) * 255.0;
+    let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    return vec3<f32>(y - 128.0, (c.b - y) / 1.772, (c.r - y) / 1.402);
+}
+
+@compute @workgroup_size(8, 8)
+fn jpeg_waves(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let along = select(id.y, id.x, A.u0.x == 0u);
+    let here = along % 8u;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < 8u; i++) {
+        let at = along - here + i;
+        let p = select(vec2<u32>(id.x, at), vec2<u32>(at, id.y), A.u0.x == 0u);
+        var c = load(t0, vec2<i32>(p)).rgb;
+        if A.u0.z != 0u { c = jpeg_levels(c); }
+        sum += c * select(jpeg_wave(i, here), jpeg_wave(here, i), A.u0.y == 0u);
+    }
+    put(id, vec4<f32>(sum, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn jpeg_round(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let at = A.u0.x + (id.y % 8u) * 8u + id.x % 8u;
+    let step = vec3<f32>(P[at], vec2<f32>(P[at + 64u]));
+    let v = textureLoad(t0, vec2<i32>(id.xy), 0).rgb / step;
+    let low = floor(v);
+    let near = low + clamp((v - low - 0.5) * 50.0 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    put(id, vec4<f32>(near * step, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn jpeg_join(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let light = soft(t1, id).r + 128.0;
+    let color = soft(t2, id).gb;
+    let r = light + 1.402 * color.y;
+    let b = light + 1.772 * color.x;
+    let o = vec3<f32>(r, (light - 0.299 * r - 0.114 * b) / 0.587, b) / 255.0;
+    let v = A.f0.x + o * (A.f0.y - A.f0.x);
+    put(id, vec4<f32>(v, textureLoad(t0, vec2<i32>(id.xy), 0).a));
+}
+
 // Old television. See `tv.rs`.
 fn tv_along(p: vec2<i32>, reach: i32, step: i32, sigma: f32) -> vec3<f32> {
     var sum = vec4<f32>(0.0);

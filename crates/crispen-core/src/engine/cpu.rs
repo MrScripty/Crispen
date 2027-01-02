@@ -474,6 +474,12 @@ fn run(plan: &Plan, p: &Pass, src: [&Image; 4]) -> Image {
                 let d = 0.5 * away * down.signum();
                 [d, d, d, 1.0]
             }
+            Op::JpegWaves => super::jpeg::waves(src[0], p, x, y),
+            Op::JpegRound => {
+                let table = &plan.params[p.u[0] as usize..][..super::jpeg::TABLES];
+                super::jpeg::round(src[0], table, x, y)
+            }
+            Op::JpegJoin => super::jpeg::join(src, p, x, y),
             Op::TvBand => super::tv::band(src[0], p, x, y),
             Op::Tv => {
                 let sheet = &plan.params[p.u[0] as usize..][..super::tv::SHEET];

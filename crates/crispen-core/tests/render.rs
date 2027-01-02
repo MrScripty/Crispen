@@ -3732,6 +3732,65 @@ fn detail_comes_back_in_the_look_of_the_grade() {
 }
 
 #[test]
+fn compression_leaves_what_a_jpeg_file_has() {
+    // The same picture, saved by libjpeg with quality 20 and halved color: position and levels.
+    let file: [([u32; 2], [u8; 3]); 12] = [
+        ([25, 2], [156, 108, 86]),
+        ([5, 7], [57, 117, 105]),
+        ([5, 25], [102, 136, 119]),
+        ([27, 18], [185, 70, 51]),
+        ([1, 3], [44, 163, 69]),
+        ([10, 13], [85, 116, 98]),
+        ([19, 15], [124, 102, 88]),
+        ([8, 5], [33, 66, 57]),
+        ([22, 23], [123, 97, 64]),
+        ([1, 3], [44, 163, 69]),
+        ([14, 12], [127, 113, 87]),
+        ([28, 16], [184, 93, 66]),
+    ];
+    let src = Image::from_fn(32, 32, |x, y| {
+        let g = if (x / 5 + y / 7) % 2 == 0 { 180 } else { 70 };
+        let c = [(x * 5 + y * 2) % 200 + 30, g, (x * y) % 90 + 60];
+        let [r, g, b] = c.map(|v| v as f32 / 255.0);
+        [r, g, b, 1.0]
+    });
+    let render = |f: &dyn Fn(&mut Compression)| {
+        let set = |c: &mut Corrector| {
+            c.color_space = Some(ColorSpace::SRGB);
+            c.compression.enabled = true;
+            (c.compression.quality, c.compression.size) = (20.0, 8.0 / 32.0);
+            f(&mut c.compression);
+        };
+        srgb(&edited(set), &src)
+    };
+    let out = render(&|_| ());
+    // A wave halfway between two steps may be rounded the other way.
+    let mut sum = 0.0;
+    for ([x, y], levels) in file {
+        for (is, want) in out.at(x, y).into_iter().zip(levels) {
+            let off = (is.clamp(0.0, 1.0) * 255.0 - f32::from(want)).abs();
+            assert!(off < 8.0, "{x} {y}: {is} {want}");
+            sum += off / 36.0;
+        }
+    }
+    assert!(sum < 2.0, "{sum}");
+    // The best quality changes hardly anything but fine color.
+    let grey = |p: [f32; 4]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+    let best = render(&|t| t.quality = 100.0);
+    for i in 0..32 * 32 {
+        let (x, y) = (i % 32, i / 32);
+        assert!(
+            (grey(best.at(x, y)) - grey(src.at(x, y))).abs() < 0.03,
+            "{x} {y}"
+        );
+    }
+    // Squares twice as large are those of a picture with half as many samples.
+    let large = render(&|t| (t.quality, t.size) = (1.0, 0.5));
+    assert!((grey(large.at(3, 3)) - grey(large.at(12, 12))).abs() < 0.25);
+    assert_ne!(large.pixels, render(&|t| t.quality = 1.0).pixels);
+}
+
+#[test]
 fn a_picture_comes_from_an_old_television() {
     // A red square on grey.
     let (w, h) = (320u32, 200u32);
