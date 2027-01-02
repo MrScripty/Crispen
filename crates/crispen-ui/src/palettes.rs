@@ -2565,8 +2565,12 @@ impl App {
             o.invert ^= true;
         }
         // Selects with the larger network.
-        if ui.toggle(row.column(4, 6, 6.0), "Better", o.better) {
-            o.better ^= true;
+        let better = !o.better;
+        if ui.toggle(row.column(4, 6, 6.0), "Better", o.better)
+            && let Some(t) = self.target()
+        {
+            let node = self.node;
+            self.act(move |_, s| s.select_better(t, node, better).map(drop));
         }
         // Finds fine edges with a network of their own.
         if ui.toggle(row.column(5, 6, 6.0), "Hair", o.hair) {

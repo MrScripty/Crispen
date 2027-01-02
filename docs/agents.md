@@ -47,7 +47,8 @@ crispen-rpc call get_exports
 - `select_object` limits a node to the person or thing at a point, and
   `track_object` follows it through the shot, also when it is hidden for a while. A
   long track goes on in the background; `get_object` reports on it. View `highlight` to
-  check, above all where it comes back.
+  check, above all where it comes back. If it took the wrong outline, set `object.better`
+  and select again: what was found before stays until then.
 - For a color that is hard to separate, use `pick_qualifier` with `mode` `3d` and
   several points on the thing. Then look at the matte, and call it again with `how`
   `add` on what is missing and `subtract` on what should not be there.

@@ -2280,6 +2280,15 @@ fn an_object_is_graded_alone_after_a_click() {
     d.shot("25-object-hair");
     let object = d.grade().object;
     assert!(object.hair && object.points.len() == 1);
+    // "Better" finds the same one again.
+    d.click(1079.0, 671.0);
+    d.settle();
+    let jobs = lock(&d.session).object_jobs().len();
+    let again = d.grade().object;
+    assert!(again.better && again.points == object.points && again.mask != object.mask);
+    assert_eq!(jobs, 2);
+    d.key(Key::Char('z'), ctrl());
+    assert_eq!(d.grade().object, object);
 }
 
 #[cfg(feature = "objects")]
