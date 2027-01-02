@@ -2248,6 +2248,60 @@ fn motion_blur(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(encode(timeline, sum), own.a));
 }
 
+// How far a point is outside of a rectangle with round corners. See `gate.rs`.
+fn off_opening(at: vec2<f32>, opening: vec2<f32>, radius: f32) -> f32 {
+    let d = abs(at) - opening + radius;
+    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - radius;
+}
+
+@compute @workgroup_size(8, 8)
+fn gate_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let middle = vec2<f32>(A.size.xy) * 0.5;
+    let most = max(A.f0.yz - 0.5, vec2<f32>(0.0));
+    put(id, bilinear(t0, middle + clamp((site(id) - middle) / A.f0.x, -most, most)));
+}
+
+@compute @workgroup_size(8, 8)
+fn gate(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let timeline = tf(A.u0.x + N_TL_TF);
+    let b = A.u0.y;
+    let p = vec2<i32>(id.xy);
+    let middle = vec2<f32>(A.size.xy) * 0.5;
+    let at = site(id) - middle;
+    let opening = vec2<f32>(P[b], P[b + 1u]);
+    let radius = P[b + 2u];
+    let front = decode(timeline, bilinear(t0, middle + at / P[b + 4u]).rgb);
+    let color = vec3<f32>(P[b + 10u], P[b + 11u], P[b + 12u]);
+    var back = decode(timeline, textureLoad(t1, p, 0).rgb);
+    back += (color - back) * P[b + 5u];
+    let shade = vec2<f32>(P[b + 7u], P[b + 8u]);
+    let deep = clamp(0.5 - off_opening(at - shade, opening, radius) / max(P[b + 9u], 1.0), 0.0, 1.0);
+    back *= 1.0 - P[b + 6u] * deep * deep * (3.0 - 2.0 * deep);
+    let there = clamp(0.5 - off_opening(at, opening, radius) / max(P[b + 3u], 1.0), 0.0, 1.0);
+    let out = encode(timeline, back + (front - back) * there);
+    put(id, vec4<f32>(out, textureLoad(t0, p, 0).a));
+}
+
+@compute @workgroup_size(8, 8)
+fn prism(@builtin(global_invocation_id) id: vec3<u32>) {
+    if outside(id) { return; }
+    let timeline = tf(A.u0.x + N_TL_TF);
+    let n = max(A.u0.y, 1u);
+    let center = A.f0.xy;
+    let at = site(id) - center;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < n; i++) {
+        let along = (f32(i) + 0.5) / f32(n) * 2.0 - 1.0;
+        for (var c = 0; c < 3; c++) {
+            let larger = 1.0 + f32(c - 1) * A.f0.z + along * A.f0.w;
+            sum[c] += decode(timeline, bilinear(t0, center + at / larger).rgb)[c];
+        }
+    }
+    put(id, vec4<f32>(encode(timeline, sum / f32(n)), textureLoad(t0, vec2<i32>(id.xy), 0).a));
+}
+
 // Whether a value is over the least one. 0 takes everything.
 fn over_least(value: f32, least: f32) -> f32 {
     return select(1.0, clamp((value - least) * 10.0 + 0.5, 0.0, 1.0), least > 0.0);

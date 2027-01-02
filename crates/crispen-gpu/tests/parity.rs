@@ -629,6 +629,20 @@ fn every_tool_matches_the_reference() {
             let t = &mut c.distort;
             (t.kind, t.angle, t.edge) = (DistortKind::Kaleidoscope, 20.0, DistortEdge::Stretch);
         }),
+        Case::new("prism", |c| {
+            let t = &mut c.prism;
+            (t.distance, t.smear, t.blur, t.center) = (0.06, 0.6, 0.004, [0.3, 0.6]);
+        }),
+        Case::new("gate", |c| {
+            let t = &mut c.gate;
+            (t.enabled, t.ratio, t.scale, t.round) = (true, 1.1, 0.8, 0.3);
+            (t.soft, t.color) = (0.02, [0.05, 0.1, 0.2]);
+            (t.shadow, t.shadow_distance) = (0.6, 0.05);
+        }),
+        Case::new("filled bars", |c| {
+            let t = &mut c.gate;
+            (t.enabled, t.ratio, t.fill) = (true, 1.0, GateFill::Picture);
+        }),
         Case::new("paint with outlines", |c| {
             let t = &mut c.stylize;
             (t.kind, t.size, t.steps, t.outline) = (StylizeKind::Paint, 0.03, 8, 0.8);

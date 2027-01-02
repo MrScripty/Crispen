@@ -146,6 +146,11 @@ crispen-rpc call get_exports
   both sides, or `steps`, which hold each picture for `frames`, as in stop motion. For lights
   that draw lines: `{"kind": "trails", "frames": 10, "fade": 1.0, "blend": "lighter",
   "brighter": 0.5}`. Each frame that is looked at takes as long as one to decode.
+- `gate` shows the picture in an opening. Film with round corners: `{"enabled": true,
+  "ratio": 1.375, "round": 0.06}`. An old picture with black bars, filled with itself:
+  `{"enabled": true, "ratio": 1.333, "fill": "picture"}`. Above a background: `{"enabled":
+  true, "scale": 0.8, "color": [0.2, 0.2, 0.2], "shadow": 0.6}`.
+- `prism` spreads red and blue away from a `center`, and blurs: `{"distance": 0.02}`.
 - `contrast_pop` is strong. Start at an `amount` of 0.1 to 0.2 and look for halos.
 - `steady_light` matches every frame of a shot to one, where the camera changed its
   exposure or white balance by itself. Do it in a node before the grade, and call it

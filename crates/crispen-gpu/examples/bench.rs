@@ -125,6 +125,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bands", |c| c.repair.bands = 0.004),
         ("stylize, paint", |c| c.stylize.kind = StylizeKind::Paint),
         ("stylize, sketch", |c| c.stylize.kind = StylizeKind::Sketch),
+        ("prism", |c| c.prism.distance = 0.02),
+        ("gate, filled", |c| {
+            (c.gate.enabled, c.gate.ratio, c.gate.fill) = (true, 1.33, GateFill::Picture)
+        }),
         ("trails, 4 copies of one frame", |c| {
             (c.trails.kind, c.trails.same_frame) = (TrailKind::Trails, true)
         }),

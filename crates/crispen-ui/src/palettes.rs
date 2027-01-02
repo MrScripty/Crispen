@@ -7,13 +7,13 @@ use crispen::core::grade::curve::Domain;
 use crispen::core::grade::{
     Adaptation, BlendMode, BlurSharpen, CameraBlur, CameraShake, ColorSlice, ColorWarper,
     ContrastPop, Corrector, Curve, Curves, Dehaze, Despill, Distort, DistortEdge, DistortKind,
-    EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, GhostShape, Glow, Grain,
-    HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
+    EvenOut, ExternalMatte, ExtraZone, FilmDamage, FilmLook, Flare, Gate, GateFill, GhostShape,
+    Glow, Grain, HdrWheels, HdrZone, HueCurves, KeyOutput, KeyShape, LensBlur, LogWheels, LutRef,
     MAX_EXTRA_ZONES, MatteChannel, Mist, Mosaic, MosaicCells, MotionBlur, NodeSizing,
-    NoiseReduction, Patch, PatchFill, Primaries, Qualifier, QualifierMode, Rays, Reflections,
-    RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst, SteadyLight, Stylize,
-    StylizeKind, Texture, TrailBlend, TrailKind, Trails, WarpPin, Wheel, Window, WindowMode,
-    WindowShape,
+    NoiseReduction, Patch, PatchFill, Primaries, Prism, Qualifier, QualifierMode, Rays,
+    Reflections, RgbMixer, ScreenKey, SkinSmoothing, SoftClip, SpaceTransform, Starburst,
+    SteadyLight, Stylize, StylizeKind, Texture, TrailBlend, TrailKind, Trails, WarpPin, Wheel,
+    Window, WindowMode, WindowShape,
 };
 use crispen::core::math::{apply, to_f32};
 use crispen::core::{ColorSpace, Stabilizer, Steadiness};
@@ -2263,7 +2263,13 @@ impl App {
             c.dehaze.color = [0.0; 3];
         }
         // Three headings, twelve rows and what lies between them, and the last tools.
-        let height = 3.0 * 22.0 + 12.0 * 24.0 + 4.0 * 3.0 + STYLIZE_HEIGHT + TRAILS_HEIGHT;
+        let height = 3.0 * 22.0
+            + 12.0 * 24.0
+            + 6.0 * 3.0
+            + STYLIZE_HEIGHT
+            + TRAILS_HEIGHT
+            + PRISM_HEIGHT
+            + GATE_HEIGHT;
         let offset = ui.scroll("effects", right, height);
         ui.d.push_clip(right);
         let shown = if height > right.h { 8.0 } else { 0.0 };
@@ -2427,7 +2433,11 @@ impl App {
         right.take_top(3.0);
         stylize(ui, right.take_top(STYLIZE_HEIGHT), &mut c.stylize);
         right.take_top(3.0);
-        trails(ui, right, &mut c.trails);
+        trails(ui, right.take_top(TRAILS_HEIGHT), &mut c.trails);
+        right.take_top(3.0);
+        prism(ui, right.take_top(PRISM_HEIGHT), &mut c.prism);
+        right.take_top(3.0);
+        gate(ui, right, &mut c.gate);
         ui.d.pop_clip();
     }
 
@@ -4315,6 +4325,125 @@ fn trails(ui: &mut Ui, mut r: Rect, t: &mut Trails) {
         &mut t.turn,
         &n,
     );
+}
+
+/// A heading and four rows.
+const PRISM_HEIGHT: f32 = 22.0 + 4.0 * 24.0;
+
+fn prism(ui: &mut Ui, mut r: Rect, t: &mut Prism) {
+    if heading(ui, r.take_top(22.0), "Prism blur", "prism") {
+        *t = Prism::default();
+    }
+    let small = |most, usual| number(0.0, most, usual).decimals(4).speed(0.0001);
+    let distance = number(-0.1, 0.1, 0.0).decimals(4).speed(0.0002);
+    for (label, path, v, n) in [
+        ("Colors", "prism.distance", &mut t.distance, distance),
+        ("Smear", "prism.smear", &mut t.smear, number(0.0, 1.0, 0.5)),
+        ("Blur", "prism.blur", &mut t.blur, small(0.03, 0.0)),
+    ] {
+        ui.slider(r.take_top(24.0), label, path, v, &n);
+    }
+    let row = r.take_top(24.0);
+    for (i, name) in ["X", "Y"].into_iter().enumerate() {
+        let n = number(-4.0, 5.0, 0.5).decimals(3).speed(0.001);
+        let path = format!("prism.center.{i}");
+        ui.field(row.column(i, 2, 8.0), name, &path, &mut t.center[i], &n);
+    }
+}
+
+/// Shapes of film, television and phones.
+const SHAPES: [(&str, f32); 11] = [
+    ("Shape of the clip", 0.0),
+    ("Square", 1.0),
+    ("4:3", 4.0 / 3.0),
+    ("1.375 Academy", 1.375),
+    ("1.66", 5.0 / 3.0),
+    ("16:9", 16.0 / 9.0),
+    ("1.85", 1.85),
+    ("2.0", 2.0),
+    ("2.39 Scope", 2.39),
+    ("2.76 Ultra Panavision", 2.76),
+    ("9:16", 9.0 / 16.0),
+];
+/// A heading and seven rows.
+const GATE_HEIGHT: f32 = 22.0 + 7.0 * 24.0;
+
+fn gate(ui: &mut Ui, mut r: Rect, t: &mut Gate) {
+    if heading(ui, r.take_top(22.0), "Frame", "gate") {
+        *t = Gate::default();
+    }
+    let mut pair = || {
+        let row = r.take_top(24.0);
+        [row.column(0, 2, 8.0), row.column(1, 2, 8.0)]
+    };
+    let share = |usual| number(0.0, 1.0, usual);
+    let small = |most, usual| number(0.0, most, usual).decimals(3).speed(0.0005);
+    let [left, right] = pair();
+    ui.check(left, "In an opening", &mut t.enabled);
+    let now = SHAPES.iter().position(|s| (s.1 - t.ratio).abs() < 0.001);
+    let names = || SHAPES.map(|s| s.0.to_owned()).to_vec();
+    let name = now.map_or("Other shape", |i| SHAPES[i].0);
+    if let Some(i) = ui.dropdown(right, "gate-shape", name, names, now) {
+        (t.ratio, t.enabled) = (SHAPES[i].1, true);
+    }
+    let [left, right] = pair();
+    let n = number(0.0, 10.0, 0.0).decimals(3).speed(0.002);
+    ui.field(left, "Ratio", "gate.ratio", &mut t.ratio, &n);
+    let n = number(0.05, 1.0, 1.0);
+    ui.field(right, "Size", "gate.scale", &mut t.scale, &n);
+    let [left, right] = pair();
+    ui.field(left, "Round", "gate.round", &mut t.round, &share(0.0));
+    ui.field(right, "Soft", "gate.soft", &mut t.soft, &small(0.5, 0.0));
+    let [left, right] = pair();
+    let fills = [
+        ("A color around it", GateFill::Color),
+        ("Filled with the picture", GateFill::Picture),
+    ];
+    let now = (t.fill == GateFill::Picture) as usize;
+    let names = || fills.map(|f| f.0.to_owned()).to_vec();
+    if let Some(i) = ui.dropdown(left, "gate-fill", fills[now].0, names, Some(now)) {
+        t.fill = fills[i].1;
+    }
+    if t.fill == GateFill::Picture {
+        let (fade, blur) = (right.column(0, 2, 4.0), right.column(1, 2, 4.0));
+        ui.field(fade, "Tint", "gate.fade", &mut t.fade, &share(0.3));
+        ui.field(blur, "Blur", "gate.blur", &mut t.blur, &small(0.25, 0.03));
+    }
+    let row = r.take_top(24.0);
+    for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+        let n = number(0.0, 4.0, 0.0).decimals(3).speed(0.001);
+        let path = format!("gate.color.{i}");
+        ui.field(row.column(i, 3, 8.0), name, &path, &mut t.color[i], &n);
+    }
+    ui.slider(
+        r.take_top(24.0),
+        "Shadow",
+        "gate.shadow",
+        &mut t.shadow,
+        &share(0.0),
+    );
+    let row = r.take_top(24.0);
+    let way = number(-180.0, 180.0, -45.0).decimals(0).speed(0.5);
+    for (i, (label, path, v, n)) in [
+        ("Way", "gate.shadow_angle", &mut t.shadow_angle, way),
+        (
+            "Far",
+            "gate.shadow_distance",
+            &mut t.shadow_distance,
+            small(0.5, 0.01),
+        ),
+        (
+            "Soft",
+            "gate.shadow_blur",
+            &mut t.shadow_blur,
+            small(0.5, 0.02),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.field(row.column(i, 3, 8.0), label, path, v, &n);
+    }
 }
 
 const DISTORTIONS: [(&str, DistortKind); 7] = [

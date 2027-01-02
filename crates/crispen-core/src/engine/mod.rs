@@ -4,6 +4,7 @@ pub mod block;
 pub mod cpu;
 pub mod distort;
 pub mod edges;
+mod gate;
 pub mod plan;
 pub mod point;
 mod shape;
